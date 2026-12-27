@@ -5,59 +5,79 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace XBufferNet {
-    // A container head in the image (docs/WIRE_FORMAT.md): the data lies `delta` bytes from the head.
-    [StructLayout(LayoutKind.Sequential)]
-    internal struct XHead {
-        public int delta;
-        public uint size, capacity;
+    // The head of a string or container. The lowest two bits of `word` are its state; the others are the distance from the head
+    // to its first element, or the characters of a short string.
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    internal unsafe struct XHead {
+        public ulong word;
+        public uint size;
+
+        internal const uint Short = 2, Roomy = 3;   // states
+
+        [MethodImpl(XT.Inline)]
+        internal static byte* Data(byte* head) => head + (long)(((XHead*)head)->word & ~3UL);
+        // Of a container that has room to spare: how many elements its block has room for, and what lies in front of it.
+        [MethodImpl(XT.Inline)]
+        internal static uint Room(byte* data) => *(uint*)(data - 8);
+        [MethodImpl(XT.Inline)]
+        internal static uint Front(byte* data) => *(uint*)(data - 4);
+
+        // Is there a place behind the last element? Then the core would do nothing but write there.
+        [MethodImpl(XT.Inline)]
+        internal static bool HasPlace(byte* head, uint size) =>
+            ((uint)((XHead*)head)->word & 3) == Roomy && size < Room(Data(head));
+
+        [MethodImpl(XT.Inline)]
+        internal static ReadOnlySpan<byte> Text(byte* head) {
+            uint start = (uint)((XHead*)head)->word;
+            return (start & 3) == Short ? new ReadOnlySpan<byte>(head + 1, (int)(start >> 2 & 63))
+                                        : new ReadOnlySpan<byte>(Data(head), (int)((XHead*)head)->size);
+        }
     }
 
-    // What C# and the native core share about one buffer. Offsets count from the image's first byte.
-    // The memory is never given back to the system: a view that outlives its buffer finds a newer
-    // version here and throws. Used by generated code only.
+    // What C# and the native core share about one buffer: XCtl in xbuffer_core.h. The memory is never given back to the system,
+    // so a view that outlives its buffer finds another version here and throws. Used by generated code only.
     [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public unsafe struct XCtl {
-        internal byte* image;       // may move at every call into the core
-        internal uint version;      // one more for each move of elements a view may name
-        internal uint rootEnd;      // offsets below lie in the root object and never move; 0: no root
-        internal uint error;        // the XErrc of the last failed call
+        internal byte* root;
+        internal uint version;
+        internal uint writing;      // the version while an Edit is open, else 0
+        internal uint checks;
+        internal uint error;
         internal void* core;        // null: disposed
         internal void* next;
 
-        // The address, or the offset, of what a view named at `version`.
+        // The place of a view that is going to be read, or changed.
         [MethodImpl(XT.Inline)]
-        public static byte* At(XCtl* c, uint offset, uint version) =>
-            c->image + (c->version == version ? offset : Follow(c, offset, version));
-
+        public static byte* Read(XCtl* c, byte* place, uint version) {
+            if (c->version != version) Check(c, place, version);
+            return place;
+        }
         [MethodImpl(XT.Inline)]
-        internal static uint Offset(XCtl* c, uint offset, uint version) =>
-            c->version == version ? offset : Follow(c, offset, version);
-
-        [MethodImpl(XT.Inline)]
-        internal static XHead* Head(XCtl* c, uint offset, uint version) => (XHead*)At(c, offset, version);
-
-        internal const uint Failed = uint.MaxValue, Removed = uint.MaxValue - 1;
+        public static byte* Write(XCtl* c, byte* place, uint version) {
+            if (c->writing != version) CheckWrite(c, place, version);
+            return place;
+        }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        static uint Follow(XCtl* c, uint offset, uint version) {
-            uint at = c->core == null ? Failed : Native.xc_follow(c, offset, version);
-            if (at < Removed) return at;
+        static void CheckWrite(XCtl* c, byte* place, uint version) {
+            if (c->version == version)
+                throw new InvalidOperationException("XBuffer: change a buffer inside buffer.Edit(...), through the root that it passes");
+            Check(c, place, version);
+        }
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static void Check(XCtl* c, byte* place, uint version) {
+            bool editing = c->core != null && c->writing != 0;
+            uint ended = editing && c->checks != 0 ? Native.xc_ended(c, place, version) : 2;
+            if (ended == 0) return;
             throw new InvalidOperationException(
                 c == Nothing ? "XBuffer: there is nothing here (TryGetValue returned false)" :
                 c->core == null ? "XBuffer: the buffer of this view is disposed" :
-                at == Removed ? "XBuffer: the element of this view was removed" :
-                Native.xc_follow(c, 0, version) == 0 ? "XBuffer: this view is too old, too much moved since it was taken; take it from Root again" :
-                "XBuffer: the content of this view was replaced; take it from Root again");
+                ended == 1 ? "XBuffer: this element was removed, or its container has moved it; take it from the container again" :
+                editing ? "XBuffer: this view is from before the Edit; take it from the root that Edit passes" :
+                "XBuffer: the buffer has changed since this view was taken; take it from Root again");
         }
-
-        // The container that a loop goes through, as it lies now: each step follows only what moved
-        // since the step before.
-        [MethodImpl(XT.Inline)]
-        internal static V Now<V>(V container, XCtl* c, uint offset, uint version) where V : struct, IXView<V> =>
-            c->version == version ? container : container.At(c, Follow(c, offset, version), c->version);
-        [MethodImpl(XT.Inline)]
-        internal static int Size(XCtl* c, uint head) => (int)((XHead*)(c->image + head))->size;
 
         // The block of views that name nothing.
         internal static readonly XCtl* Nothing = MakeNothing();
@@ -67,57 +87,24 @@ namespace XBufferNet {
             c->version = 1;
             return c;
         }
+    }
 
-        // Calls into the core; `type` is the container whose head is at `head`.
+#pragma warning disable 0649
+    // What every view consists of: CopyFrom looks at one through this.
+    internal readonly unsafe struct XView {
+        internal readonly XCtl* c;
+        internal readonly byte* p;
+        internal readonly uint v;
+    }
+#pragma warning restore 0649
 
-        static uint Done(XCtl* c, uint result) {
-            if (result == Failed) ThrowFailed(c);
-            return result;
-        }
-
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        static void ThrowFailed(XCtl* c) => throw new XBufferException((XError)c->error);
-
-        // Room for one more element at `index`, zeroed; returns its offset.
-        internal static uint Open(XCtl* c, XType* type, uint head, uint index) {
-            if (index > ((XHead*)(c->image + head))->size) XThrow.Index();
-            return Done(c, Native.xc_open(c, type, head, index));
-        }
-
-        // The same for a set or map entry that starts with a string key.
-        internal static uint OpenText(XCtl* c, XType* type, uint head, uint index, ReadOnlySpan<byte> key) {
-            fixed (byte* k = key) return Done(c, Native.xc_open_text(c, type, head, index, k, (uint)key.Length));
-        }
-
-        internal static void Remove(XCtl* c, XType* type, uint head, uint index) {
-            if (index >= ((XHead*)(c->image + head))->size) XThrow.Index();
-            Done(c, Native.xc_remove(c, type, head, index));
-        }
-
-        internal static void Reserve(XCtl* c, XType* type, uint head, int capacity) {
-            if (capacity < 0) XThrow.Index();
-            Done(c, Native.xc_reserve(c, type, head, (uint)capacity));
-        }
-
-        internal static void Assign(XCtl* c, XType* type, uint head, void* source, int count) =>
-            Done(c, Native.xc_assign(c, type, head, source, (uint)count));
-
-        internal static void Clear(XCtl* c, XType* type, uint head) => Done(c, Native.xc_clear(c, type, head));
-
-        // Every container in the value at `offset` ends, its bytes become 0.
-        internal static void Reset(XCtl* c, XType* type, uint offset) => Done(c, Native.xc_destroy(c, type, offset));
-
-        internal static void SetText(XCtl* c, uint head, ReadOnlySpan<byte> text) {
-            fixed (byte* t = text) Done(c, Native.xc_set_text(c, head, t, (uint)text.Length));
-        }
-
-        // The bytes of the string whose head is at `h`: in the head itself up to 10.
-        [MethodImpl(XT.Inline)]
-        internal static ReadOnlySpan<byte> Text(byte* h) {
-            uint capacity = ((XHead*)h)->capacity;
-            return (capacity >> 31) != 0
-                ? new ReadOnlySpan<byte>(h, (int)(capacity >> 24) & 0x7F)
-                : new ReadOnlySpan<byte>(h + ((XHead*)h)->delta, (int)((XHead*)h)->size);
+    public static unsafe class XViews {
+        // The content of `from` in place of what is here, as `to = from` in C++; it can come from another buffer.
+        public static void CopyFrom<V>(this V to, V from) where V : unmanaged, IXView<V> {
+            XView t = *(XView*)&to, f = *(XView*)&from;
+            XCtl.Write(t.c, t.p, t.v);
+            XCtl.Read(f.c, f.p, f.v);
+            Native.xc_copy_value(t.c, default(V).Type.P, t.p, f.p);
         }
     }
 
@@ -129,8 +116,14 @@ namespace XBufferNet {
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static void Disposed() => throw new ObjectDisposedException("XBuffer", "XBuffer: the buffer is disposed");
         [MethodImpl(MethodImplOptions.NoInlining)]
-        internal static void NoRoot() => throw new InvalidOperationException("XBuffer: the buffer holds no message; receive one, or call Reset for an empty one");
+        internal static void NoValue() => throw new InvalidOperationException("XBuffer: no value");
         [MethodImpl(MethodImplOptions.NoInlining)]
-        internal static void NaN() => throw new ArgumentException("XBuffer: NaN cannot be a key, it has no place in the order");
+        internal static void ChangedByMatch() =>
+            throw new InvalidOperationException("XBuffer: the function that RemoveAll asks has changed the list");
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static void NoSpan() =>
+            throw new NotSupportedException("XBuffer: elements with an XOptional are changed one by one, with Set");
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static void Failed(XError error) => throw new XBufferException(error);
     }
 }

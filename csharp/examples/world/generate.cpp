@@ -1,9 +1,9 @@
-// Writes World.g.cs, the C# code of the messages in examples/game_protocol.hpp.
+// Writes World.g.cs, the C# code of the messages in protocol.hpp.
 //   generate World.g.cs
-#include "../../../examples/game_protocol.hpp"
-#include "../../xbuffer_csharp.hpp"
+#include "protocol.hpp"
+
+#include <xbuffer/ext/csharp.hpp>
 
 int main(int argc, char** argv) {
-    if (argc != 2) return 2;
-    return xbuffer::csharp::generate<WorldView, MoveOrder>(argv[1], {.name_space = "Game"});
+    return argc == 2 ? xbuffer::csharp::generate<WorldView, MoveOrder>(argv[1], {.name_space = "Game"}) : 2;
 }

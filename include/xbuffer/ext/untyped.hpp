@@ -135,41 +135,60 @@ inline const Table& make_message(const Message& message) noexcept {
 // ---------------------------------------------------------------- checks
 
 // inspect_elements() of walk.hpp for a table that is known only now. `key` is NO_KEY if the elements are not entries.
-XBUFFER_NOINLINE bool inspect_elements(Inspection& inspection, const std::byte* element, std::uint32_t count, const Table& table,
-                                       const Type& key) noexcept {
-    for (std::uint32_t i = 0; i != count; ++i, element += table.size) {
-        for (const Gap *gap = table.gaps, *const end = gap + table.gap_count; gap != end; ++gap) {
-            inspection.bad |= inspect_gap(element, *gap);
+bool inspect_elements(Inspection& inspection, const std::byte* element, std::uint32_t count, const Table& table,
+                      const Type& key) noexcept;
+
+// ONLY_HEADS: there is nothing to look at but the heads of the containers, as in most records. The rest needs so many registers
+// that it would take as long as the heads do, even where there is none of it.
+template <bool ONLY_HEADS>
+bool inspect_elements_as(Inspection& outer, const std::byte* element, std::uint32_t count, const Table& table,
+                         const Type& key) noexcept {
+    // A copy, so that the compiler can keep it in registers: it has to take the bytes of the message for a part of `outer`.
+    Inspection inspection = outer;
+    const std::uint32_t stride = table.size;
+    const Slot *const slots = table.slots, *const slots_end = slots + table.slot_count;
+    for (std::uint32_t i = 0; i != count; ++i, element += stride) {
+        for (std::uint32_t gap = 0; !ONLY_HEADS && gap != table.gap_count; ++gap) {
+            inspection.bad |= inspect_gap(element, table.gaps[gap]);
         }
-        for (const Flag *flag = table.flags, *const end = flag + table.flag_count; flag != end; ++flag) {
-            inspection.bad |= inspect_flag(element, *flag);
+        for (std::uint32_t flag = 0; !ONLY_HEADS && flag != table.flag_count; ++flag) {
+            inspection.bad |= inspect_flag(element, table.flags[flag]);
         }
-        for (const Slot *slot = table.slots, *const end = slot + table.slot_count; slot != end; ++slot) {
+        for (const Slot* slot = slots; slot != slots_end; ++slot) {
             const std::byte* data;
             std::uint32_t size;
             const Found found = inspect_head(inspection, *slot, element + slot->offset, data, size);
             if (found == Found::done) {
                 continue;
             }
-            if (found == Found::stray) {
+            outer = inspection;
+            if (found == Found::stray) [[unlikely]] {
                 return false;
             }
             if (slot->sorted && slot->key->kind != Kind::string) {
                 for (std::uint32_t entry = 1; entry < size; ++entry) {
                     const std::byte* const at = data + std::size_t{entry} * slot->stride;
-                    inspection.bad |= compare_keys(*slot->key, at - slot->stride, at) >= 0;
+                    outer.bad |= compare_keys(*slot->key, at - slot->stride, at) >= 0;
                 }
             }
             if ((!slot->plain || slot->element->gap_count != 0 || slot->element->flag_count != 0) &&
-                !inspect_elements(inspection, data, size, *slot->element, *slot->key)) {
+                !inspect_elements(outer, data, size, *slot->element, *slot->key)) {
                 return false;
             }
+            inspection = outer;
         }
-        if (key.kind == Kind::string && i != 0 && inspection.bad == 0) {
-            inspection.bad = compare_keys(key, element - table.size, element) >= 0;
+        if (!ONLY_HEADS && key.kind == Kind::string && i != 0 && inspection.bad == 0) {
+            inspection.bad = compare_keys(key, element - stride, element) >= 0;
         }
     }
+    outer = inspection;
     return true;
+}
+inline bool inspect_elements(Inspection& inspection, const std::byte* element, std::uint32_t count, const Table& table,
+                             const Type& key) noexcept {
+    const bool only_heads = table.gap_count == 0 && table.flag_count == 0 && key.kind != Kind::string;
+    return only_heads ? inspect_elements_as<true>(inspection, element, count, table, key)
+                      : inspect_elements_as<false>(inspection, element, count, table, key);
 }
 // inspect_content() of walk.hpp: steps 6 and 7 of the table in docs/rewrite/API.md, "Receiving".
 XBUFFER_NOINLINE XErrc inspect_content(XBytes message, const Table& table) noexcept {

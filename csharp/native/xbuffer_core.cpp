@@ -1,282 +1,605 @@
-// The native library under the C# version: what xbuffer_core.h declares, for every message type. No exception
-// leaves a function here.
+// The native library of the C# version. It has no knowledge of its own: xbuffer/ext/untyped.hpp and untyped_content.hpp do the
+// work, and this file gives them a C interface.
+#include "xbuffer_core.h"
 
-#include "containers.hpp"
+#include <xbuffer/ext/delta.hpp>
+#include <xbuffer/ext/handshake.hpp>
+#include <xbuffer/ext/untyped_content.hpp>
+#include <xbuffer/image.hpp>
 
+#include <algorithm>
+#include <atomic>
+#include <cstring>
+#include <limits>
 #include <mutex>
-#include <type_traits>
+#include <new>
+#include <span>
+#include <utility>
+#include <vector>
 
-#if XBUFFER_NO_EXCEPTIONS
-#error "XBuffer: the C# library is built with exceptions"
+#include "../../xbuffer_version.hpp"
+
+#if defined(__x86_64__) || defined(__i386__)
+#define XC_X86 1
+#elif defined(_M_X64) || defined(_M_IX86)
+#define XC_X86 1
+#include <immintrin.h>
+#include <intrin.h>
+#else
+#define XC_X86 0
 #endif
 
-using namespace xbuffer;
-using xbuffer::csharp::Core;
-using xbuffer::csharp::Place;
+namespace {
 
-struct XBase {
-    XDeltaBaseline baseline;
-    std::string delta;
+using namespace xbuffer::image;
+using xbuffer::XBytes;
+using xbuffer::XErrc;
+using xbuffer::XWire;
+
+// ---------------------------------------------------------------- registers
+
+// A C# method that has copied 32 bytes at once can leave the upper halves of the vector registers in use when it calls another
+// one that calls us (.NET 11). This library is compiled for processors without them, and its instructions wait for these halves:
+// removing an element took 130 ns instead of 20. So whatever changes, reads or writes content puts them out of use first.
+#if XC_X86
+bool has_upper_halves() noexcept {
+#if defined(_MSC_VER) && !defined(__clang__)
+    int cpu[4];
+    __cpuid(cpu, 1);
+    constexpr int SAVED_BY_SYSTEM = 1 << 27, AVX = 1 << 28;
+    return (cpu[2] & SAVED_BY_SYSTEM) != 0 && (cpu[2] & AVX) != 0 && (_xgetbv(0) & 6) == 6;
+#else
+    __builtin_cpu_init();
+    return __builtin_cpu_supports("avx") != 0;
+#endif
+}
+const bool gUpperHalves = has_upper_halves();
+inline void clean_registers() noexcept {
+    if (gUpperHalves) {
+#if defined(_MSC_VER) && !defined(__clang__)
+        _mm256_zeroupper();
+#else
+        __asm__ volatile("vzeroupper");
+#endif
+    }
+}
+#else
+inline void clean_registers() noexcept {}
+#endif
+
+// ---------------------------------------------------------------- types
+
+const MadeType& type_of(const XType* type) noexcept { return *reinterpret_cast<const MadeType*>(type); }
+const XType* handle_of(const MadeType& type) noexcept { return reinterpret_cast<const XType*>(&type); }
+const Type* described_by(const XType* type) noexcept { return type != nullptr ? &type_of(type).type : nullptr; }
+const Table& message_of(const XMessage* message) noexcept { return *reinterpret_cast<const Table*>(message); }
+
+const Field* copy_of(const XField* fields, std::uint32_t count) noexcept {
+    Field* const result = take_constants<Field>(count);
+    for (std::uint32_t i = 0; i != count; ++i) {
+        char* const name = take_constants<char>(fields[i].name_length + std::size_t{1});
+        std::memcpy(name, fields[i].name, fields[i].name_length);
+        new (result + i) Field{{name, fields[i].name_length}, fields[i].offset, described_by(fields[i].type)};
+    }
+    return result;
+}
+
+// ---------------------------------------------------------------- buffers
+
+// A place that a view must not use any more if it was taken before this version.
+struct Ended {
+    std::uintptr_t start, end;
+    std::uint32_t version;
 };
 
-namespace {
-// The layouts that C# declares too (XTypeTable.cs, XControl.cs).
-constexpr std::size_t pointer = sizeof(void*);
-static_assert(offsetof(XType, order) == 12 && offsetof(XType, headCount) == 24 &&
-              offsetof(XType, elem) == (pointer == 8 ? 32u : 28u) &&
-              offsetof(XType, headType) == offsetof(XType, elem) + 4 * pointer);
-static_assert(offsetof(XCtl, version) == pointer && offsetof(XCtl, rootEnd) == pointer + 4u &&
-              offsetof(XCtl, error) == pointer + 8u && offsetof(XCtl, core) == (pointer == 8 ? 24u : 16u) &&
-              offsetof(XCtl, next) == offsetof(XCtl, core) + pointer);
+struct Core {
+    explicit Core(const Table& table, std::uint32_t limit) noexcept : buffer(table, limit), incoming{Buffer(table, limit)} {}
+    Core(const Core&) = delete;
+    Core& operator=(const Core&) = delete;
+    ~Core() { std::free(packed); }
 
-Core& core_of(XCtl* c) noexcept { return *static_cast<Core*>(c->core); }
+    Buffer buffer;
+    Incoming incoming;
+    Scope scope;
+    std::byte* packed = nullptr;   // the last message of xc_pack()
+    std::size_t packed_room = 0;
+    std::uint32_t first = 0;       // the version with which the edit began
+    std::vector<Ended> ended;      // since then
+};
+Core& core_of(const XCtl* c) noexcept { return *static_cast<Core*>(c->core); }
 
-// The blocks of freed buffers.
-class Spares {
+// The control blocks of freed buffers.
+std::mutex gUnusedLock;
+XCtl* gUnused = nullptr;
+
+void next_version(XCtl* c) noexcept {
+    c->version += c->version != std::numeric_limits<std::uint32_t>::max() ? 1 : 2;   // 0 is no version
+}
+// The buffer has changed, or its memory is another one.
+std::uint32_t changed(XCtl* c, XErrc result = XErrc::ok) noexcept {
+    const Buffer& buffer = core_of(c).buffer;
+    const std::byte* const start = buffer.data != nullptr ? buffer.data : bytes_at(buffer.table->empty);
+    c->root = reinterpret_cast<std::uint8_t*>(const_cast<std::byte*>(start)) + sizeof(Header);
+    next_version(c);
+    return static_cast<std::uint32_t>(result);
+}
+// Laying out the content for a peer can have to join it first, which moves the root: the views of before end then.
+class WatchLayout {
 public:
-    XCtl* take() noexcept {
-        const std::lock_guard lock(mutex_);
-        XCtl* const c = first_;
-        if (c) first_ = c->next;
-        return c;
-    }
-    void give(XCtl* c) noexcept {
-        const std::lock_guard lock(mutex_);
-        c->next = first_;
-        first_ = c;
+    explicit WatchLayout(XCtl* c) noexcept
+        : mControl(c), mBuffer(core_of(c).buffer), mBefore(mBuffer.data), mChange(mBuffer.change), mPieces(mBuffer.pieces != nullptr) {}
+    WatchLayout(const WatchLayout&) = delete;
+    WatchLayout& operator=(const WatchLayout&) = delete;
+    ~WatchLayout() {
+        if (mControl->writing == 0 && (mPieces || mBuffer.data != mBefore || mBuffer.change != mChange)) {
+            changed(mControl);
+        }
     }
 
 private:
-    std::mutex mutex_;
-    XCtl* first_ = nullptr;
+    XCtl* const mControl;
+    const Buffer& mBuffer;
+    const std::byte* const mBefore;
+    const std::uint64_t mChange;
+    const bool mPieces;
 };
-Spares& spares() noexcept {
-    static Spares& all = *new Spares;   // never destroyed: a buffer may be freed while the process ends
-    return all;
+const void* message_or_null(XCtl* c, const XWire& wire, std::uint32_t* bytes) noexcept {
+    c->error = static_cast<std::uint32_t>(wire.status().code());
+    *bytes = static_cast<std::uint32_t>(wire.size());
+    return wire ? wire.data() : nullptr;
 }
 
-// step(): its code, or that of what it throws.
-template <class Step>
-XErrc run(Step&& step) noexcept {
-    try {
-        return step();
-    } catch (const XException& e) {
-        return e.code();
-    } catch (const std::bad_alloc&) {
-        return XErrc::host_allocation_failed;
-    } catch (...) {
-        return XErrc::unspecified;
+// ---------------------------------------------------------------- checks
+
+// Collects the places that a change of a buffer with checks takes away from their elements. Views of all other places stay.
+class Watch {
+public:
+    explicit Watch(XCtl* c) noexcept : mControl(c->checks != 0 ? c : nullptr) { clean_registers(); }
+    Watch(const Watch&) = delete;
+    Watch& operator=(const Watch&) = delete;
+    ~Watch() {
+        if (mEnded) {
+            next_version(mControl);
+            mControl->writing = mControl->version;
+        }
     }
-}
-template <class Result>
-XErrc code_of(const Result& result) noexcept {
-    return result ? XErrc::ok : result.error().code;
+
+    void ends(const std::byte* place, std::size_t bytes) noexcept {
+        if (mControl != nullptr && bytes != 0) {
+            core_of(mControl).ended.push_back({address_of(place), address_of(place) + bytes, mControl->version});
+            mEnded = true;
+        }
+    }
+    // What lies in blocks below these elements. Before the change.
+    void ends_below(const std::byte* element, std::uint32_t count, const Table& table) noexcept {
+        for (; mControl != nullptr && count != 0 && table.slot_count != 0; --count, element += table.size) {
+            for (std::uint32_t i = 0; i != table.slot_count; ++i) {
+                const Slot& slot = table.slots[i];
+                const Head& head = *object_at<Head>(element + slot.offset);
+                if (slot.text == 0 && head.in_block()) {
+                    ends_below(head.data(), head.size, *slot.element);
+                    ends(head.data(), std::size_t{head.size} * slot.stride);
+                }
+            }
+        }
+    }
+
+private:
+    XCtl* const mControl;
+    bool mEnded = false;
+};
+// The same for a change of one container.
+class WatchElements : public Watch {
+public:
+    WatchElements(XCtl* c, const Head& head, const Table& element) noexcept
+        : Watch(c), mHead(head), mElement(element), mData(head.data()), mSize(head.size) {}
+
+    // Before the change: these elements go.
+    void removes(std::uint32_t index, std::uint32_t count) noexcept {
+        ends_below(mData + std::size_t{index} * mElement.size, count, mElement);
+    }
+    // After the change: the elements from this one on have moved, or all of them if they are in another block now.
+    void moves_from(std::uint32_t index) noexcept {
+        index = mHead.data() != mData ? 0 : index;
+        ends(mData + std::size_t{index} * mElement.size, std::size_t{mSize - index} * mElement.size);
+    }
+    std::uint32_t size() const noexcept { return mSize; }   // before the change
+
+private:
+    const Head& mHead;
+    const Table& mElement;
+    const std::byte* const mData;
+    const std::uint32_t mSize;
+};
+
+Head& head_of(void* head) noexcept { return *static_cast<Head*>(head); }
+std::byte* at(void* place) noexcept { return static_cast<std::byte*>(place); }
+const std::byte* at(const void* place) noexcept { return static_cast<const std::byte*>(place); }
+
+}  // namespace
+
+// ---------------------------------------------------------------- the interface
+
+uint64_t XC_CALL xc_abi(void) {
+    return std::uint64_t{XC_INTERFACE} << 32 | XBUFFER_VERSION_MAJOR << 16 | XBUFFER_VERSION_MINOR << 8 | XBUFFER_VERSION_PATCH;
 }
 
-// What C# reads, as a call leaves it. A failure recorded in the buffer is reported once, by the call it
-// happened in.
-XErrc finish(XCtl* c, XErrc code) noexcept {
-    Core& core = core_of(c);
-    c->image = reinterpret_cast<std::uint8_t*>(core.image());
-    if (code == XErrc::ok) return code;
-    if (core.error() != XErrc::ok) core.clear_error();
-    c->error = std::uint32_t(code);
-    return code;
+const XType* XC_CALL xc_type(const XDescription* d) {
+    Type type{static_cast<Kind>(d->kind), d->size, d->align, d->count, described_by(d->element), described_by(d->value)};
+    if (d->fields != nullptr) {
+        type.fields = copy_of(d->fields, d->count);
+    }
+    type.evolves = d->before != nullptr;
+    type.evolves_from = described_by(d->before);
+    return handle_of(make_type(type, at(d->start)));
 }
-// After a call that may have replaced the content.
-std::uint32_t received(XCtl* c, XErrc code) noexcept {
-    Core& core = core_of(c);
-    core.moves.replaced(*c);
-    c->rootEnd = core.has_root() ? std::uint32_t(csharp::Walks::root_end(csharp::Walks::type_of(core))) : 0u;
-    return std::uint32_t(finish(c, code));
+void XC_CALL xc_entry(const XType* map, XEntry* entry) {
+    const MadeType& type = type_of(map);
+    *entry = {type.entries.size, value_offset(type.type), type.entries.signpost};
 }
-std::uint32_t changed(XCtl* c, XErrc code) noexcept { return finish(c, code) == XErrc::ok ? 0u : XC_FAILED; }
-
-std::size_t used_of(const Core& core) noexcept {
-    const auto* const arena = core.arena();
-    return arena ? static_cast<std::size_t>(arena->used_end) : 0u;
+const XMessage* XC_CALL xc_message(const char* name, uint32_t length, const XType* root, uint32_t to_players,
+                                   uint64_t* fingerprint) {
+    char* const copy = take_constants<char>(length + std::size_t{1});
+    std::memcpy(copy, name, length);
+    const Table* const table = &make_message({{copy, length}, described_by(root), to_players != 0});
+    *fingerprint = table->fingerprint;
+    return reinterpret_cast<const XMessage*>(table);
 }
 
-std::span<const std::byte> bytes_of(const void* data, std::uint32_t bytes) noexcept {
-    return {static_cast<const std::byte*>(data), bytes};
-}
-} // namespace
+// ---------------------------------------------------------------- buffers
 
-extern "C" {
-std::uint64_t XC_CALL xc_abi(void) {
-    return std::uint64_t(XC_INTERFACE) << 32 | std::uint32_t(XBUFFER_VERSION_MAJOR) << 16 |
-           std::uint32_t(XBUFFER_VERSION_MINOR) << 8 | std::uint32_t(XBUFFER_VERSION_PATCH);
-}
-
-XCtl* XC_CALL xc_new(const XType* root, std::uint64_t schemaHash, std::uint64_t rootTypeId, std::uint32_t maximumCapacity) {
-    XCtl* c = spares().take();
-    if (!c) c = new (std::nothrow) XCtl{};
-    if (!c) return nullptr;
-    Core* const core = new (std::nothrow) Core(*c, *root, schemaHash, rootTypeId, maximum_capacity(maximumCapacity));
-    if (!core) {
-        spares().give(c);
+XCtl* XC_CALL xc_new(const XMessage* message, uint32_t limit, uint32_t checks) {
+    Core* const core = new (std::nothrow) Core(message_of(message), limit);
+    if (core == nullptr) {
         return nullptr;
     }
+    XCtl* c;
+    {
+        const std::lock_guard<std::mutex> lock(gUnusedLock);
+        c = gUnused;
+        if (c != nullptr) {
+            gUnused = c->next;
+        }
+    }
+    if (c == nullptr) {
+        c = static_cast<XCtl*>(std::calloc(1, sizeof(XCtl)));
+        if (c == nullptr) {
+            delete core;
+            return nullptr;
+        }
+    }
     c->core = core;
-    c->error = 0;
-    (void)received(c, XErrc::ok);
+    c->checks = checks;
+    changed(c);
     return c;
 }
-
 void XC_CALL xc_free(XCtl* c) {
-    if (!c || !c->core) return;
     delete &core_of(c);
     c->core = nullptr;
-    c->image = nullptr;
-    c->rootEnd = 0;
-    ++c->version;
-    spares().give(c);
+    c->root = nullptr;
+    c->writing = 0;
+    next_version(c);
+    const std::lock_guard<std::mutex> lock(gUnusedLock);
+    c->next = gUnused;
+    gUnused = c;
 }
 
-std::uint32_t XC_CALL xc_reset(XCtl* c) {
-    return received(c, run([&] {
-        core_of(c).reset();
-        return XErrc::ok;
-    }));
-}
-
-std::uint32_t XC_CALL xc_load(XCtl* c, const void* wire, std::uint32_t bytes, std::int32_t full) {
-    return received(c, run([&] {
-        const auto data = bytes_of(wire, bytes);
-        return code_of(full ? core_of(c).reload<false>(data) : core_of(c).reload<true>(data));
-    }));
-}
-
-void* XC_CALL xc_prepare(XCtl* c, std::uint32_t bytes, std::int32_t full) {
-    void* room = nullptr;
-    const std::uint32_t code = received(c, run([&] {
-        const auto to = full ? core_of(c).prepare<false>(bytes) : core_of(c).prepare<true>(bytes);
-        if (to) room = to->data();
-        return code_of(to);
-    }));
-    return code == 0 ? room : nullptr;
-}
-std::uint32_t XC_CALL xc_commit(XCtl* c, std::uint32_t bytes, std::int32_t full) {
-    return received(c, run([&] {
-        return code_of(full ? core_of(c).commit<false>(bytes) : core_of(c).commit<true>(bytes));
-    }));
-}
-
-std::uint32_t XC_CALL xc_apply(XCtl* c, const void* delta, std::uint32_t bytes) {
+uint32_t XC_CALL xc_begin(XCtl* c) {
     Core& core = core_of(c);
-    const auto data = bytes_of(delta, bytes);
-    const bool had_root = core.has_root();
-    core.changes.before(*c);
-    const XErrc code = run([&] { return code_of(core.apply_delta(data, core.cursor)); });
-    // A refused change leaves the content as it was, unless it was a whole one.
-    if (code != XErrc::ok ? core.has_root() != had_root : (std::to_integer<unsigned>(data[3]) & XDELTA_FLAG_KEY) != 0) {
-        (void)received(c, code);
-    } else {
-        if (code == XErrc::ok) core.moves.moved(*c, c->rootEnd, XBufferCore::MAX_PAYLOAD - c->rootEnd, csharp::Moves::gone);
-        (void)finish(c, code);
+    const XErrc error = begin(core.scope, core.buffer);
+    if (error == XErrc::ok) {
+        changed(c);
+        c->writing = c->version;
+        core.first = c->version;
+        core.ended.clear();
     }
-    if (code == XErrc::ok) core.changes.applied(*c, csharp::Walks::type_of(core), used_of(core), data, core.cursor);
-    return std::uint32_t(code);
+    return static_cast<std::uint32_t>(error);
 }
-std::uint32_t XC_CALL xc_changed(XCtl* c, std::uint32_t first, std::uint32_t stride, std::uint32_t count, std::uint32_t from,
-                                 std::uint32_t* end) {
-    if (c->core) return core_of(c).changes.next(*c, first, stride, count, from, *end);
-    *end = count;
-    return (std::min)(from, count);
+uint32_t XC_CALL xc_end(XCtl* c) {
+    clean_registers();
+    c->writing = 0;
+    return changed(c, end(core_of(c).scope));
 }
-void XC_CALL xc_clear_changes(XCtl* c) {
+
+const void* XC_CALL xc_borrow(XCtl* c, uint32_t* bytes) {
+    clean_registers();
+    const WatchLayout watch(c);
+    return message_or_null(c, borrow(core_of(c).buffer), bytes);
+}
+const void* XC_CALL xc_pack(XCtl* c, uint32_t* bytes) {
+    clean_registers();
     Core& core = core_of(c);
-    core.changes.clear(*c, csharp::Walks::type_of(core), used_of(core), core.cursor);
+    const std::size_t room = size_bytes(core.buffer) + COPY_SLACK;
+    if (room > core.packed_room) {
+        std::free(core.packed);
+        core.packed = static_cast<std::byte*>(std::malloc(room));
+        core.packed_room = core.packed != nullptr ? room : 0;
+    }
+    return message_or_null(c, core.packed != nullptr ? pack_into(core.buffer, core.packed, core.packed_room) : XWire(XErrc::no_memory),
+                           bytes);
+}
+uint32_t XC_CALL xc_pack_into(XCtl* c, void* out, uint32_t* bytes) {
+    clean_registers();
+    const XWire wire = pack_into(core_of(c).buffer, at(out), *bytes);
+    *bytes = static_cast<std::uint32_t>(wire.size());
+    return static_cast<std::uint32_t>(wire.status().code());
 }
 
-std::uint32_t XC_CALL xc_verify(XCtl* c) {
-    return std::uint32_t(finish(c, run([&] {
-        core_of(c).verify_image();
-        return XErrc::ok;
-    })));
+uint32_t XC_CALL xc_load(XCtl* c, const void* message, uint32_t bytes, uint32_t care, uint32_t limit) {
+    clean_registers();
+    const XErrc error = load(core_of(c).buffer, XBytes(at(message), bytes), static_cast<Care>(care), limit);
+    return error == XErrc::ok ? changed(c) : static_cast<std::uint32_t>(error);
 }
-std::uint32_t XC_CALL xc_relayout(XCtl* c) {
+uint32_t XC_CALL xc_prepare(XCtl* c, uint32_t bytes, uint32_t limit, void** memory) {
     Core& core = core_of(c);
-    core.laying_out = true;
-    const XErrc code = run([&] { return code_of(core.relayout()); });
-    core.laying_out = false;
-    return std::uint32_t(finish(c, code));
+    Incoming incoming{Buffer(*core.buffer.table, limit)};
+    *memory = nullptr;
+    if (const XErrc error = prepare(incoming, core.buffer, bytes); error != XErrc::ok) {
+        return static_cast<std::uint32_t>(error);
+    }
+    core.incoming = std::move(incoming);
+    *memory = core.incoming.memory.data;
+    return changed(c);
 }
-std::uint32_t XC_CALL xc_shrink(XCtl* c) {
-    return std::uint32_t(finish(c, run([&] {
-        core_of(c).shrink_to_fit();
-        return core_of(c).error();
-    })));
-}
-
-const void* XC_CALL xc_wire(XCtl* c, std::uint32_t* bytes) {
-    std::span<const char> wire;
-    const XErrc code = run([&] {
-        const auto saved = core_of(c).save(core_of(c).wire);
-        if (saved) wire = *saved;
-        return code_of(saved);
-    });
-    *bytes = std::uint32_t(wire.size());
-    return finish(c, code) == XErrc::ok ? wire.data() : nullptr;
+uint32_t XC_CALL xc_commit(XCtl* from, XCtl* to, uint32_t bytes, uint32_t care) {
+    clean_registers();
+    const XErrc error = commit(core_of(from).incoming, core_of(to).buffer, bytes, static_cast<Care>(care));
+    return error == XErrc::ok ? changed(to) : static_cast<std::uint32_t>(error);
 }
 
-XBase* XC_CALL xc_base_new(void) { return new (std::nothrow) XBase; }
-void XC_CALL xc_base_free(XBase* b) { delete b; }
-const void* XC_CALL xc_save_delta(XCtl* c, XBase* b, std::int32_t digest, std::uint32_t* bytes) {
-    XDeltaOptions options;
-    options.digest = digest != 0;
-    b->delta.clear();
-    const XErrc code = run([&] { return code_of(core_of(c).save_delta(b->delta, b->baseline, options)); });
-    *bytes = code == XErrc::ok ? std::uint32_t(b->delta.size()) : 0u;
-    return finish(c, code) == XErrc::ok ? b->delta.data() : nullptr;
+uint32_t XC_CALL xc_clear(XCtl* c) {
+    const XErrc error = clear(core_of(c).buffer);
+    return error == XErrc::ok ? changed(c) : static_cast<std::uint32_t>(error);
+}
+uint32_t XC_CALL xc_reserve(XCtl* c, uint32_t bytes) {
+    const XErrc error = reserve(core_of(c).buffer, bytes);
+    return error == XErrc::ok ? changed(c) : static_cast<std::uint32_t>(error);
+}
+uint32_t XC_CALL xc_copy(XCtl* to, XCtl* from) {
+    clean_registers();
+    const XErrc error = copy(core_of(to).buffer, core_of(from).buffer);
+    return error == XErrc::ok ? changed(to) : static_cast<std::uint32_t>(error);
+}
+void XC_CALL xc_set_limit(XCtl* c, uint32_t limit) { core_of(c).buffer.limit = std::min(limit, MAX_USED); }
+uint32_t XC_CALL xc_size(XCtl* c) { return static_cast<std::uint32_t>(size_bytes(core_of(c).buffer)); }
+uint64_t XC_CALL xc_memory(XCtl* c) {
+    const Core& core = core_of(c);
+    return memory_bytes(core.buffer) + memory_bytes(core.incoming.memory) + core.packed_room;
 }
 
-std::uint32_t XC_CALL xc_follow(XCtl* c, std::uint32_t offset, std::uint32_t version) {
-    return c->core ? core_of(c).moves.follow({offset, 1}, version, c->rootEnd).offset : XC_FAILED;
-}
-std::uint32_t XC_CALL xc_follow_run(XCtl* c, std::uint32_t offset, std::uint32_t version, std::uint32_t* bytes) {
-    if (!c->core) return XC_FAILED;
-    const auto now = core_of(c).moves.follow({offset, *bytes}, version, c->rootEnd);
-    *bytes = now.bytes;
-    return now.offset;
+// ---------------------------------------------------------------- deltas
+
+struct XSender {
+    XSender() noexcept = default;
+    XSender(const XSender&) = delete;
+    XSender& operator=(const XSender&) = delete;
+    ~XSender() { std::free(memory); }
+
+    DeltaSender sender;
+    std::byte* memory = nullptr;   // the last frame
+    std::size_t room = 0;
+};
+
+namespace {
+
+// `write` makes a frame in the room it gets, or says how much it needs.
+template <class Write>
+std::uint32_t frame_of(XSender& sender, XFrame* out, Write write) noexcept {
+    xbuffer::XDeltaFrame frame = write(std::span(sender.memory, sender.room));
+    if (frame.status().code() == XErrc::no_space) {
+        std::free(sender.memory);
+        sender.room = frame.size() + frame.size() / 2;
+        sender.memory = static_cast<std::byte*>(std::malloc(sender.room));
+        sender.room = sender.memory != nullptr ? sender.room : 0;
+        frame = sender.memory != nullptr ? write(std::span(sender.memory, sender.room)) : xbuffer::XDeltaFrame(XErrc::no_memory, 0);
+    }
+    *out = {sender.memory, frame ? static_cast<std::uint32_t>(frame.size()) : 0, frame.whole(), frame.empty()};
+    return static_cast<std::uint32_t>(frame.status().code());
 }
 
-std::uint32_t XC_CALL xc_open(XCtl* c, const XType* type, std::uint32_t head, std::uint32_t index) {
-    std::uint32_t at = 0;
-    return changed(c, csharp::open(core_of(c), *type, head, index, nullptr, at)) == 0 ? at : XC_FAILED;
+}  // namespace
+
+XSender* XC_CALL xc_new_sender(void) { return new (std::nothrow) XSender; }
+void XC_CALL xc_free_sender(XSender* sender) { delete sender; }
+uint32_t XC_CALL xc_next(XSender* sender, XCtl* c, XFrame* frame) {
+    clean_registers();
+    const WatchLayout watch(c);
+    return frame_of(*sender, frame, [&](std::span<std::byte> room) { return sender->sender.next(core_of(c).buffer, room); });
 }
-std::uint32_t XC_CALL xc_open_text(XCtl* c, const XType* type, std::uint32_t head, std::uint32_t index, const void* key,
-                                   std::uint32_t length) {
-    std::uint32_t at = 0;
-    const std::string_view text(static_cast<const char*>(key), length);
-    return changed(c, csharp::open(core_of(c), *type, head, index, &text, at)) == 0 ? at : XC_FAILED;
+uint32_t XC_CALL xc_whole(XSender* sender, XFrame* frame) {
+    clean_registers();
+    return frame_of(*sender, frame, [&](std::span<std::byte> room) { return sender->sender.whole(room); });
 }
-std::uint32_t XC_CALL xc_remove(XCtl* c, const XType* type, std::uint32_t head, std::uint32_t index) {
-    const csharp::Elements e(*type->elem);
-    csharp::Container(core_of(c), e, Place(core_of(c), head).head()).remove(index);
+void XC_CALL xc_restart(XSender* sender) { sender->sender.restart(); }
+uint32_t XC_CALL xc_apply(XCtl* c, XStream* stream, const void* frame, uint32_t bytes, uint32_t limit) {
+    clean_registers();
+    Buffer& buffer = core_of(c).buffer;
+    const std::uint64_t change = change_of(buffer);
+    DeltaReceiver receiver;
+    receiver.stream = stream->id;
+    receiver.change = stream->change;
+    receiver.next = stream->next;
+    const xbuffer::XStatus status = receiver.apply(buffer, XBytes(at(frame), bytes), limit);
+    *stream = {receiver.stream, receiver.change, receiver.next};
+    if (status && change_of(buffer) != change) {
+        changed(c);
+    }
+    return static_cast<std::uint32_t>(status.code());
+}
+
+// ---------------------------------------------------------------- the handshake
+
+namespace {
+
+struct Greetings {
+    Greetings(const XMessage* const* messages, std::uint32_t count) : added(count) {
+        for (std::uint32_t i = 0; i != count; ++i) {
+            const Table& table = message_of(messages[i]);
+            auto found = [&](std::uint64_t hash) { added[i].push_back(hash); };
+            each_added_field(*table.message->type, {}, found);
+            std::sort(added[i].begin(), added[i].end());
+            all.push_back({table.message->name, table.fingerprint, added[i]});
+        }
+    }
+    std::vector<std::vector<std::uint64_t>> added;
+    std::vector<Greeting> all;
+};
+
+}  // namespace
+
+uint32_t XC_CALL xc_hello(const XMessage* const* messages, uint32_t count, void* out, uint32_t* bytes) {
+    const std::string hello = write_hello(Greetings(messages, count).all);
+    const bool fits = hello.size() <= *bytes;
+    if (fits) {
+        std::memcpy(out, hello.data(), hello.size());
+    }
+    *bytes = static_cast<std::uint32_t>(hello.size());
+    return static_cast<std::uint32_t>(fits ? XErrc::ok : XErrc::no_space);
+}
+uint32_t XC_CALL xc_check_hello(const XMessage* const* messages, uint32_t count, const void* hello, uint32_t bytes,
+                                uint8_t* different) {
+    std::vector<std::string_view> names;
+    const Greetings greetings(messages, count);
+    const XErrc result = read_hello(greetings.all, XBytes(at(hello), bytes), &names).code();
+    for (std::uint32_t i = 0; i != count; ++i) {
+        different[i] = std::find(names.begin(), names.end(), greetings.all[i].name) != names.end();
+    }
+    return static_cast<std::uint32_t>(result);
+}
+
+// ---------------------------------------------------------------- content
+
+void* XC_CALL xc_add(XCtl* c, const XType* list, void* head) {
+    const MadeType& element = made_of(*type_of(list).type.element);
+    WatchElements watch(c, head_of(head), element.table);
+    std::byte* const place = append(head_of(head), element);
+    watch.moves_from(watch.size());
+    return place;
+}
+void* XC_CALL xc_insert(XCtl* c, const XType* list, void* head, uint32_t index) {
+    const MadeType& element = made_of(*type_of(list).type.element);
+    WatchElements watch(c, head_of(head), element.table);
+    std::byte* const place = insert(head_of(head), element, index);
+    watch.moves_from(index);
+    return place;
+}
+void XC_CALL xc_erase(XCtl* c, const XType* list, void* head, uint32_t index, uint32_t count) {
+    const Table& element = elements_of(type_of(list));
+    WatchElements watch(c, head_of(head), element);
+    watch.removes(index, count);
+    erase(head_of(head), element, index, count);
+    watch.moves_from(index);
+}
+void XC_CALL xc_erase_marked(XCtl* c, const XType* list, void* head, const uint64_t* gone) {
+    const Table& element = elements_of(type_of(list));
+    WatchElements watch(c, head_of(head), element);
+    std::uint32_t first = watch.size();
+    for (std::uint32_t i = first; c->checks != 0 && i-- != 0;) {
+        if ((gone[i / 64] >> i % 64 & 1) != 0) {
+            watch.removes(i, 1);
+            first = i;
+        }
+    }
+    erase_marked(head_of(head), element, gone);
+    watch.moves_from(first);
+}
+void XC_CALL xc_resize(XCtl* c, const XType* list, void* head, uint32_t count) {
+    const MadeType& element = made_of(*type_of(list).type.element);
+    WatchElements watch(c, head_of(head), element.table);
+    const std::uint32_t kept = std::min(count, watch.size());
+    watch.removes(kept, watch.size() - kept);
+    resize(head_of(head), element, count);
+    watch.moves_from(kept);
+}
+void XC_CALL xc_append(XCtl*, const XType* list, void* head, const void* from, uint32_t count) {
+    clean_registers();
+    append_block(head_of(head), elements_of(type_of(list)), from, count);
+}
+void XC_CALL xc_assign(XCtl*, const XType* list, void* head, const void* from, uint32_t count) {
+    clean_registers();
+    assign_block(head_of(head), elements_of(type_of(list)), from, count);
+}
+
+void* XC_CALL xc_insert_entry(XCtl* c, const XType* map, void* head, uint32_t index, const void* key, uint32_t length) {
+    const MadeType& type = type_of(map);
+    WatchElements watch(c, head_of(head), type.entries);
+    std::byte* const place = insert_entry(head_of(head), type, index, {at(key), length});
+    watch.moves_from(0);    // the rule, whether they have moved or not
+    return place;
+}
+void XC_CALL xc_erase_entry(XCtl* c, const XType* map, void* head, uint32_t index) {
+    const MadeType& type = type_of(map);
+    const Table& entry = type.entries;
+    WatchElements watch(c, head_of(head), entry);
+    watch.ends_below(entry_at(head_of(head), entry, index), 1, entry);
+    erase_entry(head_of(head), type, index);
+    watch.moves_from(0);
+}
+
+void XC_CALL xc_reserve_elements(XCtl* c, const XType* container, void* head, uint32_t count) {
+    const MadeType& type = type_of(container);
+    WatchElements watch(c, head_of(head), elements_of(type));
+    if (type.type.kind == Kind::map) {
+        reserve_entries(head_of(head), type, count);
+    } else {
+        reserve_elements(head_of(head), elements_of(type), count);
+    }
+    watch.moves_from(watch.size());
+}
+void XC_CALL xc_clear_elements(XCtl* c, const XType* container, void* head) {
+    const Table& element = elements_of(type_of(container));
+    WatchElements watch(c, head_of(head), element);
+    watch.removes(0, watch.size());
+    clear(head_of(head), element);
+    watch.moves_from(0);
+}
+
+void XC_CALL xc_set_text(XCtl*, void* head, const void* text, uint32_t length) {
+    clean_registers();
+    set_string(head_of(head), {static_cast<const char*>(text), length});
+}
+void XC_CALL xc_clear_text(XCtl*, void* head) {
+    clean_registers();
+    clear_string(head_of(head));
+}
+void XC_CALL xc_append_text(XCtl*, void* head, const void* text, uint32_t length) {
+    clean_registers();
+    append_string(head_of(head), {static_cast<const char*>(text), length});
+}
+
+void* XC_CALL xc_emplace(XCtl* c, const XType* optional, void* place) {
+    const MadeType& value = made_of(*type_of(optional).type.element);
+    Watch watch(c);
+    watch.ends_below(at(place), 1, value.table);
+    return emplace(at(place), value);
+}
+void XC_CALL xc_reset(XCtl* c, const XType* optional, void* place) {
+    const MadeType& value = made_of(*type_of(optional).type.element);
+    Watch watch(c);
+    watch.ends_below(at(place), 1, value.table);
+    // The value starts where its XOptional starts, and maybe a record around both: views of that place stay.
+    watch.ends(at(place) + 1, value.type.size - 1);
+    reset(at(place), value);
+}
+
+void XC_CALL xc_copy_value(XCtl* c, const XType* type, void* to, const void* from) {
+    Watch watch(c);
+    watch.ends_below(at(to), 1, type_of(type).table);
+    assign(at(to), at(from), type_of(type).type);
+}
+void XC_CALL xc_clean(const XType* type, void* values, uint32_t count) {
+    clean_values(at(values), count, type_of(type).table);
+}
+
+uint32_t XC_CALL xc_ended(XCtl* c, const void* place, uint32_t version) {
+    const Core& core = core_of(c);
+    if (c->writing == 0 || version < core.first) {
+        return 2;
+    }
+    for (auto ended = core.ended.rbegin(); ended != core.ended.rend() && ended->version >= version; ++ended) {
+        if (address_of(place) - ended->start < ended->end - ended->start) {
+            return 1;
+        }
+    }
     return 0;
 }
-std::uint32_t XC_CALL xc_reserve(XCtl* c, const XType* type, std::uint32_t head, std::uint32_t capacity) {
-    return changed(c, csharp::reserve(core_of(c), *type, head, capacity));
-}
-std::uint32_t XC_CALL xc_assign(XCtl* c, const XType* type, std::uint32_t head, const void* source, std::uint32_t count) {
-    return changed(c, csharp::assign(core_of(c), *type, head, source, count));
-}
-std::uint32_t XC_CALL xc_clear(XCtl* c, const XType* type, std::uint32_t head) {
-    const csharp::Elements e(*type->elem);
-    csharp::Container(core_of(c), e, Place(core_of(c), head).head()).clear();
-    return 0;
-}
-std::uint32_t XC_CALL xc_destroy(XCtl* c, const XType* type, std::uint32_t offset) {
-    char* const at = core_of(c).image() + offset;
-    csharp::Container::release(core_of(c), *type, at);
-    std::memset(at, 0, std::uint32_t(type->size));
-    return 0;
-}
-std::uint32_t XC_CALL xc_set_text(XCtl* c, std::uint32_t head, const void* text, std::uint32_t length) {
-    Core& core = core_of(c);
-    XRef<XString, Place> string(proxy_detail::Anchor(core.control()), Place(core, head));
-    const bool done = string.assign(std::string_view(static_cast<const char*>(text), length));
-    return changed(c, done ? XErrc::ok : core.error());
-}
-} // extern "C"

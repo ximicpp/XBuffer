@@ -7,8 +7,8 @@ interface are in [tests/api/samples](../../tests/api/samples).
 
 The library is being written on the branch `rewrite/core`. It shares neither the message format nor the interface with the
 headers in the root of the repository. The core works: everything that `<xbuffer/xbuffer.hpp>` includes. So do transactions,
-deltas, the handshake, type evolution, fixed messages, messages without a C++ type and big-endian hosts. The C# library comes
-later.
+deltas, the handshake, type evolution, fixed messages, messages without a C++ type, big-endian hosts and the
+[C# library](../CSHARP.md).
 
 ## Headers and targets
 
@@ -24,6 +24,7 @@ A program includes `<xbuffer/xbuffer.hpp>` and, for each extension it uses, one 
 | `xbuffer/ext/evolution.hpp` | `XBuffer::evolution` | `XBUFFER_EVOLVES` | core |
 | `xbuffer/ext/fixed.hpp` | `XBuffer::fixed` | `write_fixed()`, `view_fixed()` | core |
 | `xbuffer/ext/big_endian.hpp` | `XBuffer::big_endian` | `to_little_endian()`, `to_host_order()` for [hosts with the highest byte first](#big-endian-hosts) | core |
+| `xbuffer/ext/csharp.hpp` | `XBuffer::csharp` | for a small program of the build: it writes the C# code of the messages ([C#](../CSHARP.md)) | core |
 | `xbuffer/ext/untyped.hpp`, `xbuffer/ext/untyped_content.hpp` | `XBuffer::untyped` | nothing for a program: C# is built on it | core |
 | `xbuffer/ext/reflection.hpp` | `XBuffer::reflection` | records without `XBUFFER_RECORD` lines | core, C++26 |
 

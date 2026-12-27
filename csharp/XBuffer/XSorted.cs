@@ -2,115 +2,133 @@ using System;
 using System.Runtime.CompilerServices;
 
 namespace XBufferNet {
-    // The binary search of sets and maps. The order is C++'s: numbers and enums by value, strings by
-    // bytes.
-    internal static unsafe class XSorted {
-        interface ILess<K> { bool Less(K a, K b); }
-        struct I8 : ILess<sbyte> { [MethodImpl(XT.Inline)] public bool Less(sbyte a, sbyte b) => a < b; }
-        struct U8 : ILess<byte> { [MethodImpl(XT.Inline)] public bool Less(byte a, byte b) => a < b; }
-        struct I16 : ILess<short> { [MethodImpl(XT.Inline)] public bool Less(short a, short b) => a < b; }
-        struct U16 : ILess<ushort> { [MethodImpl(XT.Inline)] public bool Less(ushort a, ushort b) => a < b; }
-        struct I32 : ILess<int> { [MethodImpl(XT.Inline)] public bool Less(int a, int b) => a < b; }
-        struct U32 : ILess<uint> { [MethodImpl(XT.Inline)] public bool Less(uint a, uint b) => a < b; }
-        struct I64 : ILess<long> { [MethodImpl(XT.Inline)] public bool Less(long a, long b) => a < b; }
-        struct U64 : ILess<ulong> { [MethodImpl(XT.Inline)] public bool Less(ulong a, ulong b) => a < b; }
-        struct F32 : ILess<float> { [MethodImpl(XT.Inline)] public bool Less(float a, float b) => a < b; }
-        struct F64 : ILess<double> { [MethodImpl(XT.Inline)] public bool Less(double a, double b) => a < b; }
+    // The entries of a map in the order of their keys, which is that of C++: numbers and enums by value, strings by bytes. They
+    // lie in this order themselves; or, in a map whose values have containers, signposts in front of the block do: each has the
+    // key, or its first 8 bytes, and at its end the distance from the first entry to its own. docs/rewrite/API.md, "Maps".
+    internal readonly unsafe struct XSorted {
+        readonly byte* data;        // the first entry in the block
+        readonly byte* first;       // where the first key is found
+        readonly long stride;       // from there to the next one
+        readonly int size, sign;    // sign: the size of a signpost, 0 without them
 
-        // The index of the first element whose key is not below `key`. The keys start the elements, which
-        // are `stride` bytes apart.
-        internal static uint Find<K>(XHead* head, int stride, K key, out bool found) where K : unmanaged {
-            switch (XKey<K>.Order) {
-                case XScalar.I8: return Find<sbyte, I8>(head, stride, *(sbyte*)&key, out found);
-                case XScalar.U8: return Find<byte, U8>(head, stride, *(byte*)&key, out found);
-                case XScalar.I16: return Find<short, I16>(head, stride, *(short*)&key, out found);
-                case XScalar.U16: return Find<ushort, U16>(head, stride, *(ushort*)&key, out found);
-                case XScalar.I32: return Find<int, I32>(head, stride, *(int*)&key, out found);
-                case XScalar.U32: return Find<uint, U32>(head, stride, *(uint*)&key, out found);
-                case XScalar.I64: return Find<long, I64>(head, stride, *(long*)&key, out found);
-                case XScalar.U64: return Find<ulong, U64>(head, stride, *(ulong*)&key, out found);
-                case XScalar.F32:
-                    if (!float.IsNaN(*(float*)&key)) return Find<float, F32>(head, stride, *(float*)&key, out found);
-                    break;
-                default:
-                    if (!double.IsNaN(*(double*)&key)) return Find<double, F64>(head, stride, *(double*)&key, out found);
-                    break;
+        [MethodImpl(XT.Inline)]
+        internal XSorted(byte* head, int entry, int signpost) {
+            size = (int)((XHead*)head)->size;
+            data = first = XHead.Data(head);
+            stride = entry;
+            sign = 0;
+            if (signpost != 0 && ((uint)((XHead*)head)->word & 3) == XHead.Roomy && (XHead.Front(data) & 1) != 0) {
+                sign = signpost;
+                stride = -signpost;
+                first = data - 8 - signpost;
             }
+        }
+
+        [MethodImpl(XT.Inline)]
+        internal byte* Entry(int index) {
+            byte* at = first + index * stride;
+            return sign == 0 ? at : data + *(uint*)(at + sign - 4);
+        }
+
+        // The index of the entry with this key, or where it belongs.
+        [MethodImpl(XT.Inline)]
+        internal int Find<K>(K key, out bool found) where K : unmanaged {
+            int index = 0;
             found = false;
-            return NaN;
-        }
-        const uint NaN = uint.MaxValue;     // no place in the order
-
-        static uint Find<K, L>(XHead* head, int stride, K key, out bool found) where K : unmanaged where L : struct, ILess<K> {
-            byte* data = (byte*)head + head->delta;
-            uint low = 0, high = head->size;
-            while (low < high) {
-                uint mid = (low + high) / 2;
-                if (default(L).Less(*(K*)(data + (long)mid * stride), key)) low = mid + 1;
-                else high = mid;
+            if (size == 0) return 0;
+            for (int count = size; count > 1;) {
+                int half = count >> 1, middle = index + half;
+                if (!Below(key, *(K*)(first + middle * stride))) index = middle;
+                count -= half;
             }
-            found = low < head->size && !default(L).Less(key, *(K*)(data + (long)low * stride));
-            return low;
+            K last = *(K*)(first + index * stride);
+            if (Below(last, key)) return index + 1;
+            found = !Below(key, last);
+            return index;
         }
 
-        internal static uint Find(XHead* head, int stride, ReadOnlySpan<byte> key, out bool found) {
-            byte* data = (byte*)head + head->delta;
-            uint low = 0, high = head->size;
+        [MethodImpl(XT.Inline)]
+        static bool Below<K>(K a, K b) where K : unmanaged {
+            if (XKey<K>.Signed) {
+                return sizeof(K) == 1 ? *(sbyte*)&a < *(sbyte*)&b : sizeof(K) == 2 ? *(short*)&a < *(short*)&b :
+                       sizeof(K) == 4 ? *(int*)&a < *(int*)&b : *(long*)&a < *(long*)&b;
+            }
+            return sizeof(K) == 1 ? *(byte*)&a < *(byte*)&b : sizeof(K) == 2 ? *(ushort*)&a < *(ushort*)&b :
+                   sizeof(K) == 4 ? *(uint*)&a < *(uint*)&b : *(ulong*)&a < *(ulong*)&b;
+        }
+
+        internal int Find(ReadOnlySpan<byte> key, out bool found) {
+            ulong start = Start(key);
+            int low = 0, high = size;
             while (low < high) {
-                uint mid = (low + high) / 2;
-                int order = XCtl.Text(data + (long)mid * stride).SequenceCompareTo(key);
+                int middle = (low + high) / 2;
+                byte* at = first + middle * stride;
+                // The first 8 bytes decide most comparisons. Behind the end of a string there are zeros.
+                ulong there = Highest(sign != 0 ? *(ulong*)at : FirstBytes(at));
+                int order = there != start ? (there < start ? -1 : 1) : XHead.Text(Entry(middle)).SequenceCompareTo(key);
                 if (order == 0) {
                     found = true;
-                    return mid;
+                    return middle;
                 }
-                if (order < 0) low = mid + 1;
-                else high = mid;
+                if (order < 0) low = middle + 1;
+                else high = middle;
             }
             found = false;
             return low;
         }
-
-        // The offset of the element with this key; made, with the rest of it zero, when there is none.
-        internal static uint Make<K>(XCtl* c, XType* type, uint head, int stride, K key, out bool made) where K : unmanaged {
-            var h = (XHead*)(c->image + head);
-            uint i = Find(h, stride, key, out bool found);
-            made = !found;
-            if (found) return head + (uint)(h->delta + (int)i * stride);
-            if (i == NaN) XThrow.NaN();
-            uint at = XCtl.Open(c, type, head, i);
-            *(K*)(c->image + at) = key;
-            return at;
+        static ulong FirstBytes(byte* head) =>
+            *(ulong*)(((uint)((XHead*)head)->word & 3) == XHead.Short ? head + 1 : XHead.Data(head));
+        static ulong Start(ReadOnlySpan<byte> key) {
+            ulong start = 0;
+            var bytes = new Span<byte>(&start, 8);
+            key.Slice(0, Math.Min(key.Length, 8)).CopyTo(bytes);
+            return Highest(start);
         }
-        internal static uint Make(XCtl* c, XType* type, uint head, int stride, ReadOnlySpan<byte> key, out bool made) {
-            var h = (XHead*)(c->image + head);
-            uint i = Find(h, stride, key, out bool found);
-            made = !found;
-            return found ? head + (uint)(h->delta + (int)i * stride) : XCtl.OpenText(c, type, head, i, key);
-        }
-
-        // Not on the first element of a zeroed head, whose data has no place.
-        [MethodImpl(XT.Inline)]
-        internal static uint Element(XCtl* c, uint head, int stride, int index) {
-            var h = (XHead*)(c->image + head);
-            if ((uint)index >= h->size) XThrow.Index();
-            return head + (uint)(h->delta + index * stride);
-        }
-
-        internal static int Up(int offset, int align) => (offset + align - 1) & -align;
+        static ulong Highest(ulong firstByteLowest) => System.Buffers.Binary.BinaryPrimitives.ReverseEndianness(firstByteLowest);
     }
 
-    // A key type of C#: a number or an enum.
-    internal static unsafe class XKey<K> where K : unmanaged {
-        internal static readonly XTypeRef Type = Choose();
-        internal static readonly XScalar Order = Type.P->order;
-        static XTypeRef Choose() {
-            var t = typeof(K).IsEnum ? Enum.GetUnderlyingType(typeof(K)) : typeof(K);
-            return t == typeof(sbyte) ? XT.I8 : t == typeof(byte) ? XT.U8 :
-                   t == typeof(short) ? XT.I16 : t == typeof(ushort) ? XT.U16 :
-                   t == typeof(int) ? XT.I32 : t == typeof(uint) ? XT.U32 :
-                   t == typeof(long) ? XT.I64 : t == typeof(ulong) ? XT.U64 :
-                   t == typeof(float) ? XT.F32 : t == typeof(double) ? XT.F64 :
-                   throw new XBufferException("XBuffer: " + typeof(K) + " cannot be a key; keys are numbers, enums and strings");
+    // A key type of C#: an integer or an enum.
+    internal static class XKey<K> where K : unmanaged {
+        internal static readonly bool Signed = XT.IsSigned(typeof(K));
+    }
+
+    // A type of map, with what C# has to know of its entries.
+    internal readonly unsafe struct XMapType {
+        internal readonly XTypeRef Type;
+        internal readonly int Signpost;
+        // Throws if the entries lie in another way than C# has them.
+        internal XMapType(XTypeRef key, XTypeRef value, int entry, int valueAt) {
+            Type = XT.Map(key, value);
+            XEntry e;
+            Native.xc_entry(Type.P, &e);
+            if (e.size != entry || e.value != valueAt)
+                throw new XBufferException("XBuffer: an entry of a map has another layout than in C++");
+            Signpost = (int)e.signpost;
+        }
+        internal static XMapType Of<K>(XTypeRef value, int entry, int valueAt) where K : unmanaged {
+            var kind = typeof(K).IsEnum ? typeof(K).GetEnumUnderlyingType() : typeof(K);
+            if (kind == typeof(float) || kind == typeof(double) || typeof(IXValue).IsAssignableFrom(kind) || kind == typeof(XBool))
+                throw new XBufferException("XBuffer: " + typeof(K) + " cannot be a key; keys are integers, enums and strings");
+            return new XMapType(XType<K>.Ref, value, entry, valueAt);
+        }
+    }
+
+    // What the maps with string keys do with a C# string, and both kinds in the same way.
+    internal static unsafe class XMaps {
+        [MethodImpl(XT.Inline)]
+        internal static byte* Insert<K>(XCtl* c, in XMapType type, byte* head, int index, K key) where K : unmanaged =>
+            Native.xc_insert_entry(c, type.Type.P, head, (uint)index, &key, (uint)sizeof(K));
+        internal static byte* Insert(XCtl* c, in XMapType type, byte* head, int index, ReadOnlySpan<byte> key) {
+            fixed (byte* k = key) return Native.xc_insert_entry(c, type.Type.P, head, (uint)index, k, (uint)key.Length);
+        }
+        internal static bool Remove(XCtl* c, in XMapType type, byte* head, int index, bool found) {
+            if (found) Native.xc_erase_entry(c, type.Type.P, head, (uint)index);
+            return found;
+        }
+        [MethodImpl(XT.Inline)]
+        internal static int Checked(byte* head, int index) {
+            if ((uint)index >= ((XHead*)head)->size) XThrow.Index();
+            return index;
         }
     }
 }

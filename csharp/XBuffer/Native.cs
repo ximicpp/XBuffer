@@ -1,3 +1,4 @@
+using System;
 using System.Runtime.InteropServices;
 
 namespace XBufferNet {
@@ -7,76 +8,120 @@ namespace XBufferNet {
         const CallingConvention Call = CallingConvention.Winapi;  // XC_CALL
 
         // XC_INTERFACE of that file, and the release both sides come from.
-        const uint Interface = 3, Version = 2 << 16 | 5 << 8 | 0;
+        const uint Interface = 4, Version = 2 << 16 | 5 << 8 | 0;
 
-        // Throws when the loaded library belongs to another version of this package, such as one left
-        // beside the program.
-        internal static XTypeRef Checked(XTypeRef root) {
+        // Throws when the loaded library belongs to another version of this package, such as one left beside the program.
+        internal static void CheckVersion() {
+            if (!BitConverter.IsLittleEndian)
+                throw new PlatformNotSupportedException("XBuffer: C# needs a little-endian processor");
             ulong core = xc_abi();
             if (core != ((ulong)Interface << 32 | Version))
                 throw new XBufferException("XBuffer: the C# code is version " + Name(Version) + " (interface " + Interface +
                                            "), but the native library that is loaded is version " + Name((uint)core) +
                                            " (interface " + (core >> 32) + "); update both");
-            return root;
         }
         static string Name(uint version) => (version >> 16) + "." + (version >> 8 & 0xFF) + "." + (version & 0xFF);
 
         [DllImport(Library, CallingConvention = Call)]
         static extern ulong xc_abi();
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern void* xc_type(XDescription* description);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern void xc_entry(void* map, XEntry* entry);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern void* xc_message(byte* name, uint length, void* root, uint toPlayers, ulong* fingerprint);
 
         [DllImport(Library, CallingConvention = Call)]
-        internal static extern XCtl* xc_new(XType* root, ulong schemaHash, ulong rootTypeId, uint maximumCapacity);
+        internal static extern XCtl* xc_new(void* message, uint limit, uint checks);
         [DllImport(Library, CallingConvention = Call)]
         internal static extern void xc_free(XCtl* c);
-        [DllImport(Library, CallingConvention = Call)]
-        internal static extern uint xc_reset(XCtl* c);
-        [DllImport(Library, CallingConvention = Call)]
-        internal static extern uint xc_load(XCtl* c, byte* wire, uint bytes, int full);
-        [DllImport(Library, CallingConvention = Call)]
-        internal static extern byte* xc_prepare(XCtl* c, uint bytes, int full);
-        [DllImport(Library, CallingConvention = Call)]
-        internal static extern uint xc_commit(XCtl* c, uint bytes, int full);
-        [DllImport(Library, CallingConvention = Call)]
-        internal static extern uint xc_apply(XCtl* c, byte* delta, uint bytes);
-        [DllImport(Library, CallingConvention = Call)]
-        internal static extern uint xc_changed(XCtl* c, uint first, uint stride, uint count, uint from, uint* end);
-        [DllImport(Library, CallingConvention = Call)]
-        internal static extern void xc_clear_changes(XCtl* c);
-        [DllImport(Library, CallingConvention = Call)]
-        internal static extern uint xc_verify(XCtl* c);
-        [DllImport(Library, CallingConvention = Call)]
-        internal static extern uint xc_relayout(XCtl* c);
-        [DllImport(Library, CallingConvention = Call)]
-        internal static extern uint xc_shrink(XCtl* c);
-        [DllImport(Library, CallingConvention = Call)]
-        internal static extern byte* xc_wire(XCtl* c, uint* bytes);
-        [DllImport(Library, CallingConvention = Call)]
-        internal static extern void* xc_base_new();
-        [DllImport(Library, CallingConvention = Call)]
-        internal static extern void xc_base_free(void* b);
-        [DllImport(Library, CallingConvention = Call)]
-        internal static extern byte* xc_save_delta(XCtl* c, void* b, int digest, uint* bytes);
 
-        // Those that return an offset return uint.MaxValue when they failed, with the reason in XCtl.error.
         [DllImport(Library, CallingConvention = Call)]
-        internal static extern uint xc_follow(XCtl* c, uint offset, uint version);
+        internal static extern void* xc_new_sender();
         [DllImport(Library, CallingConvention = Call)]
-        internal static extern uint xc_follow_run(XCtl* c, uint offset, uint version, uint* bytes);
+        internal static extern void xc_free_sender(void* sender);
         [DllImport(Library, CallingConvention = Call)]
-        internal static extern uint xc_open(XCtl* c, XType* type, uint head, uint index);
+        internal static extern void xc_restart(void* sender);
+
+        // Those that return an XError.
         [DllImport(Library, CallingConvention = Call)]
-        internal static extern uint xc_open_text(XCtl* c, XType* type, uint head, uint index, byte* key, uint length);
+        internal static extern XError xc_begin(XCtl* c);
         [DllImport(Library, CallingConvention = Call)]
-        internal static extern uint xc_remove(XCtl* c, XType* type, uint head, uint index);
+        internal static extern XError xc_end(XCtl* c);
         [DllImport(Library, CallingConvention = Call)]
-        internal static extern uint xc_reserve(XCtl* c, XType* type, uint head, uint capacity);
+        internal static extern XError xc_pack_into(XCtl* c, byte* to, uint* bytes);
         [DllImport(Library, CallingConvention = Call)]
-        internal static extern uint xc_assign(XCtl* c, XType* type, uint head, void* source, uint count);
+        internal static extern XError xc_load(XCtl* c, byte* message, uint bytes, uint care, uint limit);
         [DllImport(Library, CallingConvention = Call)]
-        internal static extern uint xc_clear(XCtl* c, XType* type, uint head);
+        internal static extern XError xc_prepare(XCtl* c, uint bytes, uint limit, byte** memory);
         [DllImport(Library, CallingConvention = Call)]
-        internal static extern uint xc_destroy(XCtl* c, XType* type, uint offset);
+        internal static extern XError xc_commit(XCtl* from, XCtl* to, uint bytes, uint care);
         [DllImport(Library, CallingConvention = Call)]
-        internal static extern uint xc_set_text(XCtl* c, uint head, byte* text, uint length);
+        internal static extern XError xc_clear(XCtl* c);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern XError xc_reserve(XCtl* c, uint bytes);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern XError xc_copy(XCtl* to, XCtl* from);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern XError xc_next(void* sender, XCtl* c, XFrame* frame);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern XError xc_whole(void* sender, XFrame* frame);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern XError xc_apply(XCtl* c, XStream* stream, byte* frame, uint bytes, uint limit);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern XError xc_hello(void** messages, uint count, byte* to, uint* bytes);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern XError xc_check_hello(void** messages, uint count, byte* hello, uint bytes, byte* different);
+
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern byte* xc_borrow(XCtl* c, uint* bytes);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern byte* xc_pack(XCtl* c, uint* bytes);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern void xc_set_limit(XCtl* c, uint limit);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern uint xc_size(XCtl* c);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern ulong xc_memory(XCtl* c);
+
+        // Content; `type` is that of the container whose head is at `head`.
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern byte* xc_add(XCtl* c, void* type, byte* head);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern byte* xc_insert(XCtl* c, void* type, byte* head, uint index);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern void xc_erase(XCtl* c, void* type, byte* head, uint index, uint count);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern void xc_erase_marked(XCtl* c, void* type, byte* head, ulong* gone);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern void xc_resize(XCtl* c, void* type, byte* head, uint count);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern void xc_append(XCtl* c, void* type, byte* head, void* from, uint count);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern void xc_assign(XCtl* c, void* type, byte* head, void* from, uint count);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern byte* xc_insert_entry(XCtl* c, void* type, byte* head, uint index, void* key, uint length);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern void xc_erase_entry(XCtl* c, void* type, byte* head, uint index);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern void xc_reserve_elements(XCtl* c, void* type, byte* head, uint count);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern void xc_clear_elements(XCtl* c, void* type, byte* head);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern void xc_set_text(XCtl* c, byte* head, byte* text, uint length);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern void xc_clear_text(XCtl* c, byte* head);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern void xc_append_text(XCtl* c, byte* head, byte* text, uint length);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern byte* xc_emplace(XCtl* c, void* type, byte* place);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern void xc_reset(XCtl* c, void* type, byte* place);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern void xc_copy_value(XCtl* c, void* type, byte* to, byte* from);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern void xc_clean(void* type, byte* values, uint count);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern uint xc_ended(XCtl* c, byte* place, uint version);
     }
 }

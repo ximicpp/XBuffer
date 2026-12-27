@@ -1,7 +1,7 @@
 # The interface of include/xbuffer/: every header by itself, programs written against it, the fingerprints of
 # docs/rewrite/FINGERPRINT.md, and what must not compile. Everything here is compiled and nothing is linked.
 set(extensions XBuffer::transact XBuffer::delta XBuffer::handshake XBuffer::evolution XBuffer::fixed XBuffer::untyped
-    XBuffer::big_endian)
+    XBuffer::big_endian XBuffer::csharp)
 
 function(xbuffer_api_objects name)
     add_library(${name} OBJECT ${ARGN})
@@ -145,7 +145,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_6
     set(programs ../../bench/core/operations.cpp ../../bench/core/characters.cpp ../../bench/core/small.cpp)
     file(GLOB extension_headers RELATIVE ${PROJECT_SOURCE_DIR}/include CONFIGURE_DEPENDS
          ${PROJECT_SOURCE_DIR}/include/xbuffer/ext/*.hpp)
-    list(REMOVE_ITEM extension_headers xbuffer/ext/reflection.hpp)  # it describes the records in place of the lines
+    # The first describes the records in place of the lines, and the second is in no program but the one that writes C# code.
+    list(REMOVE_ITEM extension_headers xbuffer/ext/reflection.hpp xbuffer/ext/csharp.hpp)
     foreach(name IN ITEMS api_core_alone api_core_extended)
         add_library(${name} OBJECT ${programs})
         target_link_libraries(${name} PRIVATE XBuffer::core)
