@@ -1,6 +1,8 @@
 // What the programs measure against: XBuffer 2.x, from the root of a checkout of afee66e2.
 #pragma once
 
+#define BENCH_2X 1
+
 #include "xbuffer.hpp"
 #include "xbuffer_receiver.hpp"
 
@@ -44,6 +46,8 @@ public:
         mBuffer.raw().template reload_verified<T>(message);
         return mBuffer.ok();
     }
+
+    xbuffer::XBuffer<T>& buffer() { return mBuffer; }
 
 private:
     xbuffer::XBuffer<T> mBuffer;

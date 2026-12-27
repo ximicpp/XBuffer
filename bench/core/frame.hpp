@@ -107,6 +107,7 @@ void cell(const std::string& name, F&& run) {
 
 }  // namespace bench
 
+#ifndef BENCH_OWN_MAIN
 void cells();
 
 int main(int argc, char** argv) {
@@ -123,5 +124,6 @@ int main(int argc, char** argv) {
     cells();
     return 0;
 }
+#endif
 
 #include BENCH_SUBJECT

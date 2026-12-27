@@ -25,6 +25,7 @@ import tomllib
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 PROGRAMS = ("characters", "small", "operations")
+# changes.cpp, transactions and deltas, joins them when the new library has these two.
 LIMITS = tomllib.loads((HERE / "limits.toml").read_text())
 
 # glibc copies long blocks with `rep movsb`, which callgrind counts as one instruction per byte.
@@ -45,6 +46,7 @@ def family(compiler):
 
 
 def limit(cell):
+    """0 for a cell that has none."""
     return next(value for pattern, value in LIMITS["time"].items() if fnmatch.fnmatchcase(cell, pattern))
 
 
@@ -102,6 +104,10 @@ def run(command, environment):
     return result
 
 
+def ratio(times):
+    return statistics.median(times[1]) / statistics.median(times[0])
+
+
 def spread(values):
     """The distance of the quartiles as a part of the median."""
     if len(values) < 4:
@@ -135,18 +141,26 @@ def show_times(options, build, cells):
         cores.put(core)
     print(f"\n{build.name:24}{'2.x ns':>12}{'new ns':>12}{'ratio':>8}{'limit':>7}   spread")
     over = 0
+
+    def measure(cell):
+        """One run, or three if that is over the limit: one alone can be off by 7%, the middle one of three by 1%."""
+        generator = random.Random(cell)
+        runs = [time_cell(cell, build.cell_files(cell), options.runs, cores, generator)]
+        if ratio(runs[0]) > (limit(cell) or 1e9):
+            runs += [time_cell(cell, build.cell_files(cell), options.runs, cores, generator) for _ in range(2)]
+        return sorted(runs, key=ratio)[len(runs) // 2]
+
     with concurrent.futures.ThreadPoolExecutor(options.cores) as pool:
-        jobs = [pool.submit(time_cell, cell, build.cell_files(cell), options.runs, cores, random.Random(cell))
-                for cell in cells]
-        for cell, job in zip(cells, jobs):
-            times = job.result()
+        for cell, times in zip(cells, pool.map(measure, cells)):
             old, new = map(statistics.median, times)
             spreads = [spread(t) for t in times]
             allowed = limit(cell)
             unsteady = max(spreads) > 0.10
-            verdict = "" if new <= old * allowed else "  OVER" if not unsteady else "  over, but too unsteady to tell"
+            verdict = "" if not allowed or new <= old * allowed else "  OVER"
+            if verdict and unsteady:
+                verdict = "  over, but too unsteady to tell"
             over += verdict == "  OVER"
-            print(f"{cell:24}{old:12.1f}{new:12.1f}{new / old:8.2f}{allowed:7.2f}   "
+            print(f"{cell:24}{old:12.1f}{new:12.1f}{new / old:8.2f}{f'{allowed:.2f}' if allowed else '-':>7}   "
                   f"{spreads[0]:.0%} {spreads[1]:.0%}{verdict}", flush=True)
     return over
 
@@ -170,20 +184,28 @@ def show_counts(options, build, cells):
     return 0
 
 
+def add_options(parser):
+    parser.add_argument("--new", type=pathlib.Path, default=ROOT, help="the tree of the new library (this one)")
+    parser.add_argument("--out", type=pathlib.Path, default=ROOT / "build" / "bench-core", help="where the programs go")
+    parser.add_argument("--cxx", nargs="+", default=["g++", "clang++"])
+
+
+def resolved(options):
+    options.base, options.new, options.out = (p.resolve() for p in (options.base, options.new, options.out))
+    options.out.mkdir(parents=True, exist_ok=True)
+    return options
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("base", type=pathlib.Path)
     parser.add_argument("what", choices=("time", "count"))
     parser.add_argument("cells", nargs="*", metavar="CELL")
-    parser.add_argument("--new", type=pathlib.Path, default=ROOT, help="the tree of the new library (this one)")
-    parser.add_argument("--out", type=pathlib.Path, default=ROOT / "build" / "bench-core", help="where the programs go")
-    parser.add_argument("--cxx", nargs="+", default=["g++", "clang++"])
+    add_options(parser)
     parser.add_argument("--marked", action="store_true", help="messages exchanged with players, against XBUFFER_SCRUB=1")
     parser.add_argument("--runs", type=int, default=9, help="processes per cell and program")
     parser.add_argument("--cores", type=int, default=1, help="cells measured at the same time")
-    options = parser.parse_args()
-    options.base, options.new = options.base.resolve(), options.new.resolve()
-    options.out.mkdir(parents=True, exist_ok=True)
+    options = resolved(parser.parse_args())
 
     builds = [Build(options, compiler, options.marked) for compiler in options.cxx]
     with concurrent.futures.ThreadPoolExecutor(max(1, os.cpu_count() // 2)) as pool:

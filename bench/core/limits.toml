@@ -1,6 +1,7 @@
 # What the new library may cost at most, against 2.x at the commit `base`: the limits of the rewrite's design, section 9.2.
 # They are the same for GCC and Clang, and for messages that players exchange, which run against 2.x built with
-# XBUFFER_SCRUB=1. compare.py reads this file and takes the first pattern that fits.
+# XBUFFER_SCRUB=1. compare.py reads this file and takes the first pattern that fits. It measures a cell that is
+# over its limit two more times and judges the middle one.
 base = "afee66e2"
 
 # Time of the new library divided by that of 2.x.
@@ -21,7 +22,11 @@ base = "afee66e2"
 "read.*" = 1.05
 "map.walk*" = 1.05
 "nested.walk" = 1.05
-"message.view*" = 1.05
+"message.view_checked" = 0  # no limit: 2.x checks less there
+"message.view" = 1.05
+# Several changes as one, and deltas: the change, comparing and sending together, and what a receiver does.
+"transact.*" = 1.05
+"delta.*" = 1.05
 # What takes memory or moves elements.
 "*.fill" = 1.10
 "*.fill_grow" = 1.10
@@ -37,3 +42,28 @@ base = "afee66e2"
 "buffer.*" = 1.10
 # Everything else.
 "*" = 1.05
+
+# The rest is for cost.py. Memory of a process with many objects divided by that with 2.x, and the part in page tables.
+[memory]
+grow = 1.05
+edits = 1.05
+page_tables = 0.01
+
+# A message that was edited many times, divided by the packed one.
+[bytes]
+edited = 1.35
+# The bytes of a delta divided by those of 2.x. When only the places named by a transaction are compared, a frame may have
+# this many bytes more on top, a quarter of what one exchanged item may add: every fourth frame exchanges one.
+delta = 1.05
+declared_more = 22.5
+
+# What one more message type adds, and the lines of include/xbuffer without its extensions.
+[code]
+kilobytes = 16
+seconds = 0.5
+lines = 4500
+lines_of_a_file = 800
+
+# Time inside a shared library divided by that inside a program.
+[shared]
+ratio = 1.20
