@@ -18,11 +18,11 @@ difference is a mistake in the new library or in the test.
 | Moving a buffer inside its own `edit()` | reads freed memory at the end | the open `edit()` goes along | `test_buffer` |
 | Reasons for refusing a message | one code per cause | `wrong_type`, `damaged`, `not_compact`, `over_limit`, `misaligned` | adapter |
 | Untrusted link | takes every message whose structure is right, images too | only what `pack()` writes | `test_receive` |
-| Messages for players | cleared if the whole program is built with `XBUFFER_SCRUB=1` | cleared for the marked types, always | |
-| Bytes that are not content | may come from elsewhere in the process | only padding inside records of unmarked types may | |
+| Messages for players | cleared if the whole program is built with `XBUFFER_SCRUB=1` | cleared for the marked types, always | `test_traces` |
+| Bytes that are not content | may come from elsewhere in the process | only padding inside records of unmarked types may | `test_traces` |
 | Failure inside a container | exception, or an error that the buffer remembers | no error: the memory handler, or the program ends | `test_no_memory` |
 | Empty buffer, moved-from buffer | has no root; reading it fails | reads `T{}`, takes no memory | adapter |
-| Containers outside a buffer | short texts work | end the program | |
+| Containers outside a buffer | short texts work | end the program | `test_ends_program` |
 | Keys | also floating point | integers, enums, strings, records of these | `tests/api/refused.cpp` |
 | `XMap::erase(key)` | returns the number of entries | returns `bool` | |
 | `XVector::emplace(at)` | not there | a new element in place | `game.hpp` |

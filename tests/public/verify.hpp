@@ -69,9 +69,8 @@ void verify_image(const std::string_view image, const checker::Value& content) {
 #endif
 }
 
-template <class T, class Model>
-void verify(lib::XBuffer<T>& buffer, const Model& model) {
-    const checker::Value content = content_of(model);
+template <class T>
+void verify_content(lib::XBuffer<T>& buffer, const checker::Value& content) {
     EXPECT(content_in(buffer) == content);
     const std::string message = packed(buffer);
     EXPECT(message.size() <= buffer.pack_room());
@@ -86,6 +85,15 @@ void verify(lib::XBuffer<T>& buffer, const Model& model) {
     REQUIRE(wire);
     EXPECT(ON_2X || wire.size() == buffer.size_bytes());
     verify_image<T>(text_of(wire), content);
+}
+template <class T, class Model>
+void verify(lib::XBuffer<T>& buffer, const Model& model) {
+    verify_content(buffer, content_of(model));
+}
+// For content that no model has: all ways to read and send it agree.
+template <class T>
+void verify_itself(lib::XBuffer<T>& buffer) {
+    verify_content(buffer, content_in(buffer));
 }
 
 }  // namespace test
