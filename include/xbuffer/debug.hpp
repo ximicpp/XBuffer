@@ -39,6 +39,25 @@ XBUFFER_COLD int compare_keys(const Type& key, const std::byte* a, const std::by
     }
 }
 
+// Do the signposts of a map lead to each entry once, in the order of the keys? The entries themselves are right.
+XBUFFER_COLD bool signs_are_sound(const std::byte* data, std::uint32_t size, const Table& entry, const Type& key) noexcept {
+    const std::byte* before = nullptr;
+    for (std::uint32_t i = 0; i != size; ++i) {
+        const std::byte* const sign = signpost_at(data, i, entry.signpost);
+        const std::uint32_t place = entry_of(sign, entry.signpost);
+        if (place >= std::uint64_t{size} * entry.size || place % entry.size != 0) {
+            return false;
+        }
+        const std::byte* const at = data + place;
+        const std::byte* const copied = key.kind == Kind::string ? bytes_at(text_at(at).data()) : at;
+        if (std::memcmp(sign, copied, entry.signpost - 4) != 0 || (before != nullptr && compare_keys(key, before, at) >= 0)) {
+            return false;
+        }
+        before = at;
+    }
+    return true;
+}
+
 // The bytes of all blocks below these elements, or more than `end` if something in them is wrong: a block that is not in the
 // message, a flag that is not 0 or 1, a text without its final zero, keys that do not ascend.
 XBUFFER_COLD std::uint64_t sound_bytes(const std::byte* message, std::uint64_t end, const std::byte* element, std::uint32_t count,
@@ -69,12 +88,20 @@ XBUFFER_COLD std::uint64_t sound_bytes(const std::byte* message, std::uint64_t e
             }
             const std::byte* const data = message + at + room;
             const std::uint64_t capacity = room != 0 ? load<std::uint32_t>(message + at) : std::uint64_t{size} + slot->text;
+            const std::uint64_t front = room != 0 ? front_at(data) : 0;
+            const bool has_signs = room != 0 && has_signs_at(data);
             const std::uint64_t bytes = room + round_up(capacity * slot->stride);
-            if (bytes > end - at || std::uint64_t{size} + slot->text > capacity ||
+            if (bytes > end - at || std::uint64_t{size} + slot->text > capacity || front > at - sizeof(Header) ||
+                ((front != 0 || has_signs) &&
+                 (slot->element->signpost == 0 || front != front_size(capacity, slot->element->signpost))) ||
                 (slot->text != 0 && load<std::uint8_t>(data + size) != 0)) {
                 return wrong;
             }
-            all += bytes + sound_bytes(message, end, data, size, *slot->element, slot->sorted ? *slot->key : NO_KEY);
+            all += front + bytes +
+                   sound_bytes(message, end, data, size, *slot->element, slot->sorted && !has_signs ? *slot->key : NO_KEY);
+            if (all <= end && has_signs && !signs_are_sound(data, size, *slot->element, *slot->key)) {
+                return wrong;
+            }
         }
         if (bad != 0 || all > end || (&key != &NO_KEY && i != 0 && compare_keys(key, element - table.size, element) >= 0)) {
             return wrong;

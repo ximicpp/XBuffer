@@ -4,7 +4,7 @@
 # Each test is a program test_NAME on the new library and test_NAME_on_2x. As long as the library is being written, a test
 # only runs once it is in `linking`; the others are compiled, so that they follow the interface.
 set(linking test_buffer test_buffer_bare test_damaged_messages test_debug test_ends_program test_evolution test_fixed
-    test_handshake test_held_scopes test_libraries test_model test_no_memory test_operations test_operations_bare
+    test_handshake test_held_scopes test_libraries test_maps test_model test_no_memory test_operations test_operations_bare
     test_operations_reflected test_receive test_receive_bare test_same_bytes test_same_bytes_reflected test_scopes
     test_threads test_traces test_wide_records)
 set(XBUFFER_2X_DIR ${PROJECT_SOURCE_DIR} CACHE PATH "The checkout of 2.x that the tests of the public interface also run on")
@@ -119,6 +119,7 @@ xbuffer_public_test(test_evolution NEW_ONLY EXTENSIONS evolution)
 xbuffer_public_test(test_fixed NEW_ONLY EXTENSIONS fixed evolution)
 xbuffer_public_test(test_handshake NEW_ONLY EXTENSIONS handshake evolution)
 xbuffer_public_test(test_held_scopes NEW_ONLY HEAP)
+xbuffer_public_test(test_maps NEW_ONLY HEAP)
 xbuffer_public_test(test_model)
 xbuffer_public_test(test_no_memory NEW_ONLY HEAP)
 xbuffer_public_test(test_operations)

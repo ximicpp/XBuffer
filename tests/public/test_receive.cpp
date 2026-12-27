@@ -241,6 +241,7 @@ void rolling_upgrade() {
     const std::string secrets[] = {"a secret name, longer than the record", "another secret in the list", "SECRET-KEY-0123456789"};
     const auto start = [&](auto& unit) {
         fill(unit, 12);
+        unit.steps.resize(1000);  // much that stays, so that the image is not laid out again
         unit.name = secrets[0];
         unit.lines.emplace_back() = secrets[1];
         unit.lines.emplace_back() = "stays";

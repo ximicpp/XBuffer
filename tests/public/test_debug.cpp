@@ -8,10 +8,12 @@
 
 #include <xbuffer/image.hpp>
 
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 struct Padded {
@@ -20,6 +22,17 @@ struct Padded {
 };
 XBUFFER_RECORD(Padded, small, large)
 XBUFFER_MESSAGE(Padded, "test.Padded")
+
+// The entries of a map stay where they are when their values have containers.
+struct Named {
+    lib::XString name;
+};
+struct Crowd {
+    lib::XMap<std::uint32_t, Named> named;
+};
+XBUFFER_RECORD(Named, name)
+XBUFFER_RECORD(Crowd, named)
+XBUFFER_MESSAGE(Crowd, "test.Crowd")
 
 namespace {
 
@@ -30,6 +43,15 @@ using Message = game::Unit<game::Lib>;
 using Buffer = lib::XBuffer<Message>;
 
 constexpr const char* LONG = "a text that is longer than the record";
+
+// Its order is that of the signposts: the key 0 comes last.
+void fill_crowd(Crowd& crowd) {
+    crowd.named.reserve(200);
+    for (std::uint32_t key = 1; key != 101; ++key) {
+        crowd.named[key].name = "someone";
+    }
+    crowd.named[0].name = "the last one";
+}
 
 template <class T>
 void use(const T& value) {
@@ -90,6 +112,26 @@ const Case STALE[] = {
              std::int64_t& count = unit.counts[7];
              unit.counts[3] = 1;
              use(count);
+         });
+     }},
+    {"entry_after_insert_with_signposts",
+     [] {
+         lib::XBuffer<Crowd> buffer;
+         (void)buffer.edit([](Crowd& crowd) {
+             fill_crowd(crowd);
+             const Named& one = crowd.named[50];
+             crowd.named[1000].name = "one more";
+             use(one.name.size());
+         });
+     }},
+    {"entry_after_erase_with_signposts",
+     [] {
+         lib::XBuffer<Crowd> buffer;
+         (void)buffer.edit([](Crowd& crowd) {
+             fill_crowd(crowd);
+             const Named& last = crowd.named[0];
+             crowd.named.erase(50);
+             use(last.name.size());
          });
      }},
     {"reference_after_edit",
@@ -161,6 +203,30 @@ void add_4_gib(image::Head& head) {
 }
 
 // An image from a trusted link is damaged in one place.
+template <class T>
+struct Damage {
+    const char* name;
+    void (*make)(T& content, image::Header& header, image::Head* (*head)(void*));
+    bool is_wrong = true;
+};
+template <class T, std::size_t N>
+void expect_found(lib::XBuffer<T>& buffer, const Damage<T> (&damages)[N]) {
+    const std::string_view image = test::text_of(buffer.borrow());
+    for (const Damage<T>& damage : damages) {
+        test::gWhere = damage.name;
+        std::vector<std::uint64_t> words(image.size() / 8);
+        std::memcpy(words.data(), image.data(), image.size());
+        std::byte* const bytes = reinterpret_cast<std::byte*>(words.data());
+        damage.make(*image::object_at<T>(bytes + sizeof(image::Header)), *image::object_at<image::Header>(bytes),
+                    [](void* container) { return static_cast<image::Head*>(container); });
+        lib::XBuffer<T> copy;
+        const XErrc expected = damage.is_wrong ? XErrc::damaged : XErrc::ok;
+        const lib::XReceiver<lib::XLink::trusted> receiver(test::LARGE_LIMIT);
+        EXPECT(receiver.load(copy, lib::XBytes(bytes, image.size())).code() == expected);
+        EXPECT(receiver.template view<T>(lib::XBytes(bytes, image.size())).status().code() == expected);
+    }
+}
+
 void damage_is_found() {
     Buffer buffer;
     EXPECT(buffer.edit([](Message& unit) {
@@ -178,12 +244,8 @@ void damage_is_found() {
         unit.lines.pop_back();
         unit.level = 1;
     }));
-    struct Damage {
-        const char* name;
-        void (*make)(Message& unit, image::Header& header, image::Head* (*head)(void*));
-    };
-    const Damage damages[] = {
-        {"nothing", [](Message&, image::Header&, auto) {}},
+    const Damage<Message> damages[] = {
+        {"nothing", [](Message&, image::Header&, auto) {}, false},
         {"a flag that is 2", [](Message& unit, image::Header&, auto) { std::memset(&unit.alive, 2, 1); }},
         {"a text without its final zero",
          [](Message& unit, image::Header&, auto) { const_cast<char&>(unit.name.view().data()[unit.name.size()]) = 'x'; }},
@@ -205,20 +267,45 @@ void damage_is_found() {
         {"a wrong count of free bytes", [](Message&, image::Header& header, auto) { header.dead = header.dead + 8; }},
         {"free blocks that are not in the message", [](Message&, image::Header& header, auto) { header.free = header.used; }},
     };
-    const std::string_view image = test::text_of(buffer.borrow());
-    for (const Damage& damage : damages) {
-        test::gWhere = damage.name;
-        std::vector<std::uint64_t> words(image.size() / 8);
-        std::memcpy(words.data(), image.data(), image.size());
-        std::byte* const bytes = reinterpret_cast<std::byte*>(words.data());
-        damage.make(*image::object_at<Message>(bytes + sizeof(image::Header)), *image::object_at<image::Header>(bytes),
-                    [](void* container) { return static_cast<image::Head*>(container); });
-        Buffer copy;
-        const XErrc expected = damage.make == damages[0].make ? XErrc::ok : XErrc::damaged;
-        const lib::XReceiver<lib::XLink::trusted> receiver(test::LARGE_LIMIT);
-        EXPECT(receiver.load(copy, lib::XBytes(bytes, image.size())).code() == expected);
-        EXPECT(receiver.view<Message>(lib::XBytes(bytes, image.size())).status().code() == expected);
-    }
+    expect_found(buffer, damages);
+}
+
+// The parts of a map with signposts: the copy of a key and the place of its entry, the entries, and the head of the block.
+using Words = std::array<std::uint32_t, 2>;
+using Entry = std::array<std::uint32_t, 4>;
+Words& signpost(image::Head* named, std::size_t index) {
+    return *image::object_at<Words>(image::signpost_at(named->data(), index, sizeof(Words)));
+}
+Entry& entry(image::Head* named, std::size_t index) { return image::object_at<Entry>(named->data())[index]; }
+image::Own& front(image::Head* named) { return image::object_at<image::Room>(named->data())[-1].front; }
+// So that the entries are not in order, as after changes. The names are short: entries can be swapped byte by byte.
+void swap_two_entries(image::Head* named) {
+    std::swap(entry(named, signpost(named, 7)[1] / sizeof(Entry)), entry(named, signpost(named, 8)[1] / sizeof(Entry)));
+    std::swap(signpost(named, 7)[1], signpost(named, 8)[1]);
+}
+
+void damaged_signposts_are_found() {
+    lib::XBuffer<Crowd> buffer;
+    EXPECT(buffer.edit(fill_crowd));
+    const Damage<Crowd> damages[] = {
+        {"nothing", [](Crowd&, image::Header&, auto) {}, false},
+        {"entries in disorder", [](Crowd& c, image::Header&, auto head) { swap_two_entries(head(&c.named)); }, false},
+        {"entries in disorder without signposts",
+         [](Crowd& c, image::Header&, auto head) {
+             swap_two_entries(head(&c.named));
+             front(head(&c.named)) -= image::IN_USE;
+         }},
+        {"another key", [](Crowd& c, image::Header&, auto head) { ++signpost(head(&c.named), 7)[0]; }},
+        {"a place behind the last entry",
+         [](Crowd& c, image::Header&, auto head) { signpost(head(&c.named), 7)[1] = c.named.size() * sizeof(Entry); }},
+        {"a place within an entry", [](Crowd& c, image::Header&, auto head) { signpost(head(&c.named), 7)[1] += 4; }},
+        {"two that lead to one entry",
+         [](Crowd& c, image::Header&, auto head) { signpost(head(&c.named), 7) = signpost(head(&c.named), 8); }},
+        {"two in the wrong order",
+         [](Crowd& c, image::Header&, auto head) { std::swap(signpost(head(&c.named), 7), signpost(head(&c.named), 8)); }},
+        {"a wrong place for all", [](Crowd& c, image::Header&, auto head) { front(head(&c.named)) += 8; }},
+    };
+    expect_found(buffer, damages);
 }
 
 }  // namespace
@@ -235,6 +322,7 @@ int main(int argc, char** argv) {
     test::expect_no_mistake(argv[0]);
     good_images_are_sound(1);
     damage_is_found();
+    damaged_signposts_are_found();
     for (const Case& each : ENDS_PROGRAM) {
         test::gWhere = each.name;
         const auto [text, ended_well] = test::start(argv[0], each.name);

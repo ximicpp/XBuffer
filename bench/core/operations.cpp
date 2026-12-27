@@ -28,15 +28,22 @@ struct Army {
     xbuffer::XVector<Squad> squads;                // 20 with 8 members and 4 units
     xbuffer::XString text;
 };
+struct Roster {
+    std::uint32_t id;
+    xbuffer::XMap<std::uint32_t, Unit> units;
+};
 }  // namespace model
 
 XBUFFER_RECORD(model::Unit, id, hp, name)
 XBUFFER_RECORD(model::Squad, id, members, units)
 XBUFFER_RECORD(model::Army, id, lead, units, log, numbers, bag, texts, squads, text)
+XBUFFER_RECORD(model::Roster, id, units)
 #if BENCH_MARKED
 BENCH_CLIENT_MESSAGE(model::Army, "bench.Army")
+BENCH_CLIENT_MESSAGE(model::Roster, "bench.Roster")
 #else
 BENCH_MESSAGE(model::Army, "bench.Army")
+BENCH_MESSAGE(model::Roster, "bench.Roster")
 #endif
 
 namespace {
@@ -83,18 +90,18 @@ void fill(Army& a) {
 }
 
 // One edit() per run.
-template <class F>
-void edit(Object<Army>& object, const char* name, F change) {
+template <class Message, class F>
+void edit(Object<Message>& object, const std::string& name, F change) {
     cell(name, [&](std::size_t i) {
-        object.edit([&](Army& a) { change(a, static_cast<std::uint32_t>(i)); });
+        object.edit([&](Message& a) { change(a, static_cast<std::uint32_t>(i)); });
         keep(&object);
     });
 }
 // One read() per run, for a number.
-template <class F>
-void read(const Object<Army>& object, const char* name, F look) {
+template <class Message, class F>
+void read(const Object<Message>& object, const std::string& name, F look) {
     cell(name, [&](std::size_t i) {
-        gSum += object.read([&](const Army& a) { return look(a, static_cast<std::uint32_t>(i)); });
+        gSum += object.read([&](const Message& a) { return look(a, static_cast<std::uint32_t>(i)); });
     });
     keep(&gSum);
 }
@@ -183,6 +190,58 @@ void maps(Object<Army>& object) {
     });
 }
 
+// Maps of records with containers, small to large: as they are after changes in the middle, and `ordered`, as they arrive.
+// The new library does not move such records, so that the first kind has them in no order.
+// A function of its own: within the loop of a cell the compilers have too few registers left, for one library or the other.
+[[gnu::noinline, gnu::hot]] std::uint64_t walk_units(const model::Roster& r) {
+    std::uint64_t sum = 0;
+    for (const auto& [key, unit] : r.units) {
+        sum += key + static_cast<std::uint32_t>(unit.hp) + unit.name.size();
+    }
+    return sum;
+}
+
+void rosters(std::uint32_t count) {
+    using model::Roster;
+    const std::string size = "_" + std::to_string(count);
+    std::vector<std::uint32_t> keys(count);
+    for (std::uint32_t i = 0; i != count; ++i) {
+        keys[i] = scattered(i);
+    }
+    const auto fill = [&](Object<Roster>& object) {
+        object.edit([&](Roster& r) {
+            for (std::uint32_t i = 0; i != count; ++i) {
+                Unit& unit = r.units[keys[i]];
+                unit.id = i;
+                unit.hp = 100;
+                unit.name = NAME;  // for all: else a walk takes as long as the processor needs to guess which come next
+            }
+        });
+    };
+    const auto any = [count](std::uint32_t i) { return scattered(i * 7919u % count); };
+    const auto find = [&](const Roster& r, std::uint32_t i) {
+        return static_cast<std::uint64_t>(r.units.find(any(i))->second.hp);
+    };
+    const auto walk = [](const Roster& r, std::uint32_t) { return walk_units(r); };
+    Object<Roster> changed;
+    fill(changed);
+    read(changed, "records.find" + size, find);
+    read(changed, "records.walk" + size, walk);
+    edit(changed, "records.change" + size, [&](Roster& r, std::uint32_t i) { r.units.find(any(i))->second.hp -= 1; });
+    edit(changed, "records.erase_add" + size, [&](Roster& r, std::uint32_t i) {
+        r.units.erase(any(i));
+        Unit& unit = r.units[any(i)];
+        unit.id = i;
+        unit.name = NAME;
+    });
+    std::sort(keys.begin(), keys.end());
+    Object<Roster> ordered;
+    fill(ordered);
+    read(ordered, "records.find_ordered" + size, find);
+    read(ordered, "records.walk_ordered" + size, walk);
+    keep(&gSum);
+}
+
 void strings(Object<Army>& object) {
     edit(object, "string.assign", [](Army& a, std::uint32_t i) { a.text = NAMES[i % 2]; });
     edit(object, "string.assign_short", [](Army& a, std::uint32_t i) {
@@ -267,5 +326,8 @@ void cells() {
             fill(a);
         });
         group(object);
+    }
+    for (const std::uint32_t count : {20u, 100u, 1000u, 10000u}) {
+        rosters(count);
     }
 }

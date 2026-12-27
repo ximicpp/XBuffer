@@ -57,7 +57,15 @@ inline void XString::clear() noexcept { image::clear_string(mHead); }
 XBUFFER_INLINE std::string_view XString::view() const noexcept { return image::string_at(mHead); }
 XBUFFER_INLINE XString::operator std::string_view() const noexcept { return view(); }
 XBUFFER_INLINE const char* XString::c_str() const noexcept { return view().data(); }
-XBUFFER_INLINE std::uint32_t XString::size() const noexcept { return mHead.in_block() ? mHead.size : mHead.inline_length(); }
+XBUFFER_INLINE std::uint32_t XString::size() const noexcept {
+#if defined(__GNUC__) && !defined(__clang__)
+    // GCC makes a branch of it, and in a loop over long texts without this two jumps, which doubles the time of a short one.
+    if (mHead.in_block()) [[likely]] {
+        return mHead.size;
+    }
+#endif
+    return mHead.in_block() ? mHead.size : mHead.inline_length();
+}
 XBUFFER_INLINE bool XString::empty() const noexcept { return size() == 0; }
 
 inline bool operator==(const XString& a, const XString& b) noexcept { return a.view() == b.view(); }
