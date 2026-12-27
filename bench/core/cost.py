@@ -195,9 +195,11 @@ def shared(options, report):
         execute([compiler, main, library, f"-Wl,-rpath,{options.out}", "-o", start])
         report.head(name, "program ns", "library ns", "ratio", "limit")
         for cell in cells:
-            alone, inside = map(statistics.median, compare.time_cell(cell, (program, start), 9, cores, random.Random(cell)))
-            report.row(cell, f"{alone:.1f}", f"{inside:.1f}", f"{inside / alone:.2f}", f"{LIMITS['shared']['ratio']:.2f}",
-                       value=inside / alone, limit=LIMITS["shared"]["ratio"])
+            times = compare.time_cell(cell, (program, start), 9, cores, random.Random(cell))
+            alone, inside = map(statistics.median, times)
+            ratio = compare.ratio(times)
+            report.row(cell, f"{alone:.1f}", f"{inside:.1f}", f"{ratio:.2f}", f"{LIMITS['shared']['ratio']:.2f}",
+                       value=ratio, limit=LIMITS["shared"]["ratio"])
 
 
 def main():
