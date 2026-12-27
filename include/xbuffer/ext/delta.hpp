@@ -258,8 +258,12 @@ struct alignas(16) Stream {
     Release release;
     ChangedRanges changed;      // since `sent`
 
-    std::byte* image() noexcept { return bytes_at(this + 1); }
-    const std::byte* image() const noexcept { return bytes_at(this + 1); }
+    static std::uint64_t bytes_of_bits(std::uint64_t room) noexcept {
+        return (room / DELTA_BLOCK / 64 / 8 + 1) * 64;
+    }
+    std::byte* bits() noexcept { return bytes_at(this + 1); }
+    std::byte* image() noexcept { return bytes_at(this + 1) + bytes_of_bits(room); }
+    const std::byte* image() const noexcept { return bytes_at(this + 1) + bytes_of_bits(room); }
 };
 
 // A frame that is ready to be written.
@@ -335,6 +339,15 @@ public:
         return mStream != nullptr && mStream->used != 0 && mStream->changed.change == change ? &mStream->changed : nullptr;
     }
 
+    // A transaction starts, and next() follows it: what both read of the stream comes while the program changes the content.
+    XBUFFER_INLINE void expect_change() const noexcept {
+        if (mStream != nullptr) {
+            XBUFFER_PREFETCH(mStream);
+            XBUFFER_PREFETCH(mStream + 1);
+            XBUFFER_PREFETCH(mStream + 2);
+        }
+    }
+
 private:
     static void drop(Stream* stream) noexcept {
         if (stream != nullptr) {
@@ -357,7 +370,7 @@ private:
 // Room for an image of this size. False: there is no memory, and nothing has changed.
 XBUFFER_NOINLINE bool DeltaSender::provide(std::uint32_t used) noexcept {
     const std::uint64_t room = (std::uint64_t{room_after_growth(used, mStream != nullptr)} + DELTA_BLOCK - 1) / DELTA_BLOCK * DELTA_BLOCK;
-    const std::uint64_t bits = (room / DELTA_BLOCK / 64 + 1) * sizeof(std::uint64_t);
+    const std::uint64_t bits = Stream::bytes_of_bits(room);
     std::byte* const memory = take_message(sizeof(Stream) + room + DELTA_BLOCK + bits);
     if (memory == nullptr) {
         return false;
@@ -367,16 +380,18 @@ XBUFFER_NOINLINE bool DeltaSender::provide(std::uint32_t used) noexcept {
     const std::size_t kept = before != nullptr ? before->used : 0;
     if (before != nullptr) {
         *stream = *before;
-        std::memcpy(stream->image(), before->image(), kept);
     } else {
         stream->id = new_stream_id();
         stream->number = 0;
     }
     stream->room = static_cast<std::uint32_t>(room);
     stream->release = &release_message;
-    std::memset(stream->image() + kept, 0, static_cast<std::size_t>(room + DELTA_BLOCK + bits - kept));
-    stream->changed.blocks = object_at<std::uint64_t>(stream->image() + room + DELTA_BLOCK);
+    std::memset(stream->image() + kept, 0, static_cast<std::size_t>(room + DELTA_BLOCK - kept));
+    std::memset(stream->bits(), 0, static_cast<std::size_t>(bits));
+    stream->changed.blocks = object_at<std::uint64_t>(stream->bits());
+    stream->changed.copy = stream->image();
     if (before != nullptr) {
+        std::memcpy(stream->image(), before->image(), kept);
         std::memcpy(stream->changed.blocks, before->changed.blocks, (kept / DELTA_BLOCK / 64 + 1) * sizeof(std::uint64_t));
     }
     drop(before);
@@ -416,7 +431,7 @@ XBUFFER_NOINLINE XErrc DeltaSender::compare(Buffer& buffer, DeltaPlan& plan) noe
     // Of a converted image all blocks: a block that is given up is not named, but its numbers are no longer converted.
     if (LOWEST_BYTE_FIRST && stream.used != 0 && change == stream.changed.change && !stream.changed.all) {
         // The blocks that are named, the one with the header, and all from where the image ended before.
-        first = std::min(stream.used, used) / DELTA_BLOCK;
+        first = stream.used == used ? end : std::min(stream.used, used) / DELTA_BLOCK;
         for (std::uint32_t at = 0; at < first; at += 64) {
             for (std::uint64_t bits = stream.changed.blocks[at / 64] | std::uint64_t{at == 0}; bits != 0; bits &= bits - 1) {
                 const std::uint32_t block = at + static_cast<std::uint32_t>(std::countr_zero(bits));
@@ -725,6 +740,7 @@ public:
     // The same as xbuffer::transact(). If nothing else changes the buffer, next() then compares only what f named.
     template <class F>
     XStatus transact(XBuffer<T>& buffer, F&& f) {
+        mSender.expect_change();
         const std::uint64_t before = image::change_of(image::buffer_of(buffer));
         return image::transact(buffer, std::forward<F>(f), [&] { return mSender.changed(before); });
     }

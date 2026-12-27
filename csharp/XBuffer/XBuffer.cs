@@ -119,7 +119,7 @@ namespace XBufferNet {
         }
 
         public int SizeBytes => (int)Native.xc_size(Live);          // of the image
-        public long MemoryBytes => (long)Native.xc_memory(Live);    // taken from the heap
+        public long MemoryBytes => (long)Native.xc_memory(Live);    // room for messages that it keeps
 
         static void Done(XError error) {
             if (error != XError.Ok) XThrow.Failed(error);

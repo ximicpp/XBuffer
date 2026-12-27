@@ -194,9 +194,9 @@ XBUFFER_NOINLINE std::size_t size_bytes(const Buffer& buffer) noexcept {
     return static_cast<std::size_t>(bytes);
 }
 XBUFFER_NOINLINE std::size_t memory_bytes(const Buffer& buffer) noexcept {
-    std::uint64_t bytes = buffer.data != nullptr ? std::uint64_t{buffer.room} + MESSAGE_EXTRA : 0;
+    std::uint64_t bytes = buffer.room;
     for (Piece* piece = buffer.pieces; piece != nullptr; piece = piece->before) {
-        bytes += piece->bytes + sizeof(Piece) + COPY_SLACK;
+        bytes += piece->bytes;
     }
     return static_cast<std::size_t>(bytes);
 }

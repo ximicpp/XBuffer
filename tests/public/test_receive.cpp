@@ -375,6 +375,9 @@ void prepared_memory() {
     Model grown = model;
     grow(grown);
     test::verify(target, grown);
+    const lib::XWire image = target.borrow();
+    REQUIRE(image);
+    EXPECT(std::string_view(reinterpret_cast<const char*>(image.data()), image.size()).find(std::string(8, 0x5a)) == std::string_view::npos);
 
     // Dropped without a commit(): the buffer it came from is empty.
     {

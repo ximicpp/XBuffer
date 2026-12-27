@@ -30,12 +30,14 @@ struct ChangedRanges {
     std::uint32_t size = 0;            // bytes of the image that they stand for. Nothing is said about what lies behind
     bool all = false;                  // any byte may differ
     std::uint64_t change = 0;          // the image of which this is right
+    const std::byte* copy = nullptr;   // of that image, which is compared next
 
     XBUFFER_INLINE void add(std::uint32_t offset, std::uint32_t bytes) noexcept {
         if (offset < size && bytes != 0) {
             const std::uint32_t last = std::min(offset + bytes, size) - 1;
             for (std::uint32_t block = offset / BLOCK; block <= last / BLOCK; ++block) {
                 blocks[block / 64] |= std::uint64_t{1} << block % 64;
+                XBUFFER_PREFETCH(copy + std::size_t{block} * BLOCK);
             }
         }
     }
