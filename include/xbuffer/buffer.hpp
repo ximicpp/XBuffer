@@ -95,7 +95,8 @@ public:
     template <class F>
     std::invoke_result_t<F, const T&> read(F&& f) const {
         using R = std::invoke_result_t<F, const T&>;
-        static_assert(!std::is_reference_v<R> && !std::is_pointer_v<R> && !std::ranges::borrowed_range<R>,
+        static_assert(!std::is_reference_v<R> && !std::is_pointer_v<R> && !std::ranges::borrowed_range<R> &&
+                          !std::input_or_output_iterator<R>,
                       "read(): the result would point into the buffer; return a value");
         if constexpr (XBUFFER_DEBUG != 0) {
             const image::Reading reading(mBuffer);
