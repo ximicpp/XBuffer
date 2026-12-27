@@ -5,7 +5,8 @@ every call does in every state, what every code means, and the rules that hold a
 [FINGERPRINT.md](FINGERPRINT.md). Programs written against the interface are in [tests/api/samples](../../tests/api/samples).
 
 The library is being written on the branch `rewrite/core`. It shares neither the message format nor the interface with the
-headers in the root of the repository. `type.hpp` already computes descriptions and fingerprints; the other headers only declare.
+headers in the root of the repository. The core works: everything that `<xbuffer/xbuffer.hpp>` includes. The hooks of `image.hpp`
+and the extensions are only declared so far, except the fingerprints.
 
 ## Headers and targets
 
@@ -149,7 +150,7 @@ Four rules for `XString`, `XVector`, `XMap` and `XOptional`:
    [memory handler](#memory). For a count that came from outside use `try_resize()`, which returns `false` and does nothing if
    the elements cannot fit under the limit of the buffer or the heap has no memory for them. It does not ask the handler.
 
-New elements and values are `T{}`, with the default values of the C++ type. The bytes of a missing `XOptional` are 0.
+New elements and values are `T{}`, with the default values of the C++ type, which have to be constants. The bytes of a missing `XOptional` are 0.
 
 Keys of an `XMap` are integers (not `bool`, `char` or the character types), enums, `XString`, and records of integers, enums and
 such records without padding. Integers and enums are ordered by their number, negative ones first; strings by their unsigned
@@ -292,11 +293,11 @@ All files of a program use the same values; different values of `XBUFFER_DEBUG` 
 
 ## What does not compile
 
-Now: what the cases of [tests/api/refused.cpp](../../tests/api/refused.cpp) show. With the checks of a message type, which come
-with the implementation of `type.hpp`: an `XBUFFER_RECORD` line that leaves out, repeats or reorders fields; records with base
-classes, bit-fields, packing or fields with their own `alignas`; records that contain themselves; `std::array<T, 0>`; padding in
-the records of a marked type; keys with padding or with fields that are no keys; an `XSpare` that is not a direct field of a
-record.
+The cases of [tests/api/refused.cpp](../../tests/api/refused.cpp) show it, each with the error it gives. For a message type: an
+`XBUFFER_RECORD` line that leaves out, repeats or reorders fields; records with base classes, bit-fields, packing or fields with
+their own `alignas`; records that contain themselves; `std::array<T, 0>`; padding in the records of a marked type; keys with
+padding or with fields that are no keys; an `XSpare` that is not a direct field of a record; default values that are not
+constants.
 
 ## Hooks
 

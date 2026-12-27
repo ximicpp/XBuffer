@@ -49,7 +49,8 @@ struct Scope {
     Scope* outer;              // of the same thread
     Buffer* buffer;            // which can be moved while the scope is open
     std::uint32_t room;        // of the message
-    std::uint32_t reach;       // the same once the rest is set, 0 before
+    std::uint32_t reach;       // bytes at `near`, 0 as long as the rest is not set
+    std::byte* near;           // the message or the piece in which the last container was
 
     std::byte* top;            // the next new block starts here, in the message or in the last piece,
     std::byte* end;            // and has to end here
@@ -74,7 +75,6 @@ XBUFFER_THREAD Scope* current_scope = nullptr;
 inline void wake(Scope& scope) noexcept {
     const Buffer& buffer = *scope.buffer;
     const Header& header = buffer.header();
-    scope.reach = scope.room;
     scope.clean = (header.flags & CLEAN) != 0;
     scope.chained = 0;
     scope.large = 0;
@@ -106,42 +106,49 @@ inline void wake(Scope& scope) noexcept {
     }
 }
 
-XBUFFER_NOINLINE Scope* find_scope(const void* place) noexcept {
+XBUFFER_INLINE bool is_within(const void* place, const std::byte* start, std::size_t bytes) noexcept {
+    return address_of(place) - address_of(start) < bytes;
+}
+struct Area {
+    Scope* scope;
+    std::byte* start;
+    std::uint32_t bytes;
+};
+XBUFFER_NOINLINE Area find_area(const void* place) noexcept {
     for (Scope* scope = current_scope; scope != nullptr; scope = scope->outer) {
-        bool here = static_cast<std::size_t>(static_cast<const std::byte*>(place) - scope->message) < scope->room;
-        for (Piece* piece = scope->buffer->pieces; piece != nullptr && !here; piece = piece->before) {
-            here = piece->has(place);
+        if (is_within(place, scope->message, scope->room)) [[likely]] {
+            return {scope, scope->message, scope->room};
         }
-        if (here) {
-            return scope;
+        for (Piece* piece = scope->buffer->pieces; piece != nullptr; piece = piece->before) {
+            if (is_within(place, piece->memory(), piece->bytes)) {
+                return {scope, piece->memory(), piece->bytes};
+            }
         }
     }
     fail("a container is changed outside the edit() of its buffer; new elements are made in place, with emplace_back()");
 }
-XBUFFER_NOINLINE Scope* find_and_wake(const void* container) noexcept {
-    Scope* scope = current_scope;
-    if (scope == nullptr || static_cast<std::size_t>(static_cast<const std::byte*>(container) - scope->message) >= scope->room) {
-        scope = find_scope(container);
+XBUFFER_NOINLINE Scope* find_scope(const void* container) noexcept {
+    const Area area = find_area(container);
+    if (area.scope->reach == 0) {
+        wake(*area.scope);
     }
-    if (scope->reach == 0) {
-        wake(*scope);
-    }
-    return scope;
+    area.scope->near = area.start;
+    area.scope->reach = area.bytes;
+    return area.scope;
 }
 // The scope of the buffer that this container is in.
 XBUFFER_INLINE Scope& scope_of(const void* container) noexcept {
     Scope* scope = current_scope;
-    if (scope == nullptr || static_cast<std::size_t>(static_cast<const std::byte*>(container) - scope->message) >= scope->reach)
-        [[unlikely]] {
-        scope = find_and_wake(container);
+    if (scope == nullptr || !is_within(container, scope->near, scope->reach)) [[unlikely]] {
+        scope = find_scope(container);
     }
     return *scope;
 }
 // For a change that needs no memory: ends the program all the same if the container is not in the buffer of an open edit().
 XBUFFER_INLINE void require_scope(const void* container) noexcept {
     const Scope* const scope = current_scope;
-    if (scope == nullptr || static_cast<std::size_t>(static_cast<const std::byte*>(container) - scope->message) >= scope->room)
-        [[unlikely]] {
+    if (scope == nullptr || (!is_within(container, scope->message, scope->room) &&
+                             !is_within(container, scope->near, scope->reach))) [[unlikely]] {
         static_cast<void>(find_scope(container));
     }
 }

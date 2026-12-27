@@ -110,7 +110,7 @@ XBUFFER_NOINLINE XErrc commit(Incoming& incoming, Buffer& target, std::size_t ac
             return XErrc::no_memory;
         }
     }
-    memory.header().flags = clean ? CLEAN : std::uint8_t{0};
+    set_flags(memory, clean);
     memory.change = next_change();
     memory.limit = target.limit;
     target = std::move(memory);
@@ -182,7 +182,7 @@ XStatus XReceiver<L>::load(XBuffer<T>& target, XBytes message) const noexcept {
         return XErrc::busy;
     }
     const XErrc result = image::inspect<L, T>(message, mLimit);
-    return result == XErrc::ok ? image::take_message_bytes(buffer, message) : result;
+    return result == XErrc::ok ? image::take_message_bytes(buffer, message, image::MessageLayout<T>::TABLE) : result;
 }
 
 template <XLink L>

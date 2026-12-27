@@ -57,9 +57,6 @@ struct alignas(8) Piece {
     std::uint32_t dead;    // the free bytes in it, in all pieces before it, and in the message
 
     XBUFFER_INLINE std::byte* memory() noexcept { return bytes_at(this + 1); }
-    XBUFFER_INLINE bool has(const void* place) noexcept {
-        return static_cast<std::size_t>(static_cast<const std::byte*>(place) - memory()) < bytes;
-    }
 };
 static_assert(sizeof(Piece) % BLOCK_ALIGN == 0);
 

@@ -59,15 +59,26 @@ XBUFFER_INLINE Head inline_head(const char* text, std::uint32_t length) noexcept
 }
 
 XBUFFER_NOINLINE void clear_gaps(std::byte* elements, std::uint32_t count, const Table& table) noexcept {
+    const std::size_t stride = table.size;
     for (const Gap *gap = table.gaps, *const end = gap + table.gap_count; gap != end; ++gap) {
-        std::byte* at = elements + gap->offset;
-        if (gap->size == 4) [[likely]] {
-            for (std::uint32_t i = 0; i != count; ++i, at += table.size) {
+        const std::size_t offset = gap->offset;
+        const std::size_t size = gap->size;
+        if (size == 4) [[likely]] {
+            // Two at a time: a processor can store twice per turn of a loop, but not turn twice as fast.
+            std::byte* at = elements + offset;
+            std::byte* next = at + stride;
+            std::uint32_t left = count;
+            for (; left >= 2; left -= 2, at += 2 * stride, next += 2 * stride) {
+                store(at, std::uint32_t{0});
+                store(next, std::uint32_t{0});
+            }
+            if (left != 0) {
                 store(at, std::uint32_t{0});
             }
         } else {
-            for (std::uint32_t i = 0; i != count; ++i, at += table.size) {
-                std::memset(at, 0, gap->size);
+            std::byte* at = elements + offset;
+            for (std::uint32_t left = count; left != 0; --left, at += stride) {
+                std::memset(at, 0, size);
             }
         }
     }
@@ -310,13 +321,14 @@ XBUFFER_INLINE bool inspect_slot(Inspection& inspection, const std::byte* elemen
 }
 
 template <const Table& TABLE, std::size_t... GAP, std::size_t... FLAG>
-XBUFFER_INLINE std::uint64_t inspect_bytes(const std::byte* element, std::index_sequence<GAP...>,
+XBUFFER_INLINE std::uint64_t inspect_bytes([[maybe_unused]] const std::byte* element, std::index_sequence<GAP...>,
                                            std::index_sequence<FLAG...>) noexcept {
     return (std::uint64_t{0} | ... | inspect_gap(element, TABLE.gaps[GAP])) |
            (std::uint64_t{0} | ... | inspect_flag(element, TABLE.flags[FLAG]));
 }
 template <const Table& TABLE, std::size_t... SLOT>
-XBUFFER_INLINE bool inspect_slots(Inspection& inspection, const std::byte* element, std::index_sequence<SLOT...>) noexcept {
+XBUFFER_INLINE bool inspect_slots([[maybe_unused]] Inspection& inspection, [[maybe_unused]] const std::byte* element,
+                                  std::index_sequence<SLOT...>) noexcept {
     return (inspect_slot<TABLE, SLOT>(inspection, element) && ...);
 }
 

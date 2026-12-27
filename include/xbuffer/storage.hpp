@@ -183,8 +183,8 @@ XBUFFER_INLINE const std::byte* root_of(const Buffer& buffer) noexcept {
     return (buffer.data != nullptr ? buffer.data : bytes_at(buffer.table->empty)) + sizeof(Header);
 }
 // What pack() would write now. It works inside a scope too.
-XBUFFER_NOINLINE std::uint64_t compact_size(const Buffer& buffer) noexcept {
-    return root_end(*buffer.table) + compact_below(root_of(buffer), 1, *buffer.table);
+XBUFFER_NOINLINE std::size_t compact_size(const Buffer& buffer) noexcept {
+    return static_cast<std::size_t>(root_end(*buffer.table) + compact_below(root_of(buffer), 1, *buffer.table));
 }
 
 // ---------------------------------------------------------------- laying the content out again
@@ -262,6 +262,7 @@ XBUFFER_INLINE void open_scope(Scope& scope, Buffer& buffer) noexcept {
     scope.buffer = &buffer;
     scope.room = buffer.room;
     scope.reach = 0;
+    scope.near = buffer.data;
     current_scope = &scope;
 }
 
@@ -394,8 +395,27 @@ XBUFFER_NOINLINE XErrc take_packed(Buffer& buffer, const std::byte* root, std::u
     return XErrc::ok;
 }
 
-// The buffer takes over an image or a compact message, whose bytes can start anywhere. The checks are done.
-XBUFFER_NOINLINE XErrc take_message_bytes(Buffer& buffer, XBytes message) noexcept {
+// Written only if it changes: copying the message right after such a small write would have to wait for it.
+XBUFFER_INLINE void set_flags(Buffer& buffer, bool clean) noexcept {
+    const std::uint8_t flags = clean ? CLEAN : std::uint8_t{0};
+    if (buffer.header().flags != flags) {
+        buffer.header().flags = flags;
+    }
+}
+
+XBUFFER_INLINE void write_message(Buffer& buffer, XBytes message, const Table& table) noexcept {
+    const bool clean = table.message->to_players;
+    const std::uint32_t size = static_cast<std::uint32_t>(message.size());
+    const std::uint32_t before = clean ? static_cast<std::uint32_t>(buffer.header().used) : 0;
+    std::memcpy(buffer.data, message.data(), message.size());
+    if (size < before) {
+        std::memset(buffer.data + size, 0, before - size);
+    }
+    buffer.zeroed = std::max(buffer.zeroed, size);
+    set_flags(buffer, clean);
+    buffer.change = next_change();
+}
+XBUFFER_NOINLINE XErrc replace_with_message(Buffer& buffer, XBytes message) noexcept {
     const bool clean = buffer.table->message->to_players;
     const std::uint8_t flags = load<Header>(message.data()).flags;
     if (clean && (flags & CLEAN) == 0) [[unlikely]] {
@@ -413,12 +433,17 @@ XBUFFER_NOINLINE XErrc take_message_bytes(Buffer& buffer, XBytes message) noexce
     if (!provide(buffer, message.size())) {
         return XErrc::no_memory;
     }
-    const std::uint32_t before = buffer.header().used;
-    std::memcpy(buffer.data, message.data(), message.size());
-    set_written(buffer, before, static_cast<std::uint32_t>(message.size()));
-    buffer.header().flags = clean ? CLEAN : std::uint8_t{0};
-    buffer.change = next_change();
+    write_message(buffer, message, *buffer.table);
     return XErrc::ok;
+}
+// The buffer takes over an image or a compact message, whose bytes can start anywhere. The checks are done.
+XBUFFER_INLINE XErrc take_message_bytes(Buffer& buffer, XBytes message, const Table& table) noexcept {
+    if (message.size() <= buffer.room && buffer.pieces == nullptr &&
+        (!table.message->to_players || (load<Header>(message.data()).flags & CLEAN) != 0)) [[likely]] {
+        write_message(buffer, message, table);
+        return XErrc::ok;
+    }
+    return replace_with_message(buffer, message);
 }
 
 XBUFFER_NOINLINE XErrc copy(Buffer& target, const Buffer& source) noexcept {
@@ -462,7 +487,7 @@ XBUFFER_NOINLINE XErrc lay_out(Buffer& buffer) noexcept {
     }
     return XErrc::ok;
 }
-XBUFFER_NOINLINE XWire borrow(Buffer& buffer) noexcept {
+XBUFFER_NOINLINE XWire lay_out_and_borrow(Buffer& buffer) noexcept {
     if (const XErrc error = lay_out(buffer); error != XErrc::ok) {
         return XWire(error);
     }
@@ -470,6 +495,13 @@ XBUFFER_NOINLINE XWire borrow(Buffer& buffer) noexcept {
         return XWire(XBytes(bytes_at(buffer.table->empty), root_end(*buffer.table)));
     }
     return XWire(XBytes(buffer.data, buffer.header().used));
+}
+XBUFFER_INLINE XWire borrow(Buffer& buffer, const Table& table) noexcept {
+    if (current_scope == nullptr && buffer.data != nullptr && buffer.pieces == nullptr &&
+        (!table.message->to_players || (buffer.header().flags & CLEAN) != 0)) [[likely]] {
+        return XWire(XBytes(buffer.data, buffer.header().used));
+    }
+    return lay_out_and_borrow(buffer);
 }
 
 // Room for pack() in the state the buffer is in, with the bytes behind the end that it may touch.
