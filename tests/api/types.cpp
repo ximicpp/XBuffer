@@ -102,6 +102,19 @@ static_assert(Compares<XString, const char*>);
 static_assert(std::is_assignable_v<XString&, const char*> && std::is_assignable_v<XString&, std::string>);
 static_assert(std::is_convertible_v<const XString&, std::string_view>);
 
+// A list of strings takes all text that a string takes.
+void strings(XVector<XString>& names, const XVector<XString>& others, const std::vector<std::string>& strings,
+             const std::vector<const char*>& literals) {
+    names.emplace_back("abc");
+    names.emplace_back(strings[0]);
+    names.emplace_back(others[0]);
+    names.assign(strings);
+    names.append(strings);
+    names.append(literals);
+    names.append(others);
+    names.insert(names.begin(), strings.begin(), strings.end());
+}
+
 // Keys.
 template <class M, class K>
 concept Finds = requires(M& map, const M& constant, K key) {
@@ -114,6 +127,7 @@ concept Finds = requires(M& map, const M& constant, K key) {
 static_assert(Finds<XMap<std::uint32_t, int>, int> && Finds<XMap<Key, int>, Key> && Finds<XMap<Plain, int>, Plain>);
 static_assert(Finds<XMap<XString, int>, std::string> && Finds<XMap<XString, int>, const char*>);
 static_assert(Finds<XMap<XString, int>, const XString&>);
+static_assert(!image::IS_KEY<char> && !image::IS_KEY<const int> && !image::IS_KEY<double> && image::IS_KEY<std::byte>);
 static_assert(!Finds<XMap<Key, int>, int> && !Finds<XMap<std::uint32_t, int>, std::string>);
 
 // A position is not an index, and an index is not a position, also when it is the literal 0.

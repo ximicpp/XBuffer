@@ -74,7 +74,8 @@ private:
 template <class T>
 class XBuffer {
 public:
-    // Allocates nothing: the first edit() does. The limit is compared with the size of the message after every edit().
+    // Allocates nothing: the first edit() does. The limit is compared with the size of the message after every edit(); one
+    // above 2 GiB - 8 counts as 2 GiB - 8. It moves along with the content.
     XBuffer() noexcept : XBuffer(image::MAX_USED) {}
     explicit XBuffer(std::size_t limit) noexcept : mBuffer(image::table_of<T>(), limit) {}
     XBuffer(XBuffer&& other) noexcept = default;
@@ -131,9 +132,9 @@ private:
     image::Buffer mBuffer;
 };
 
-// The program's last word when an edit() gets no memory at all: true to try again, for example after freeing something.
-// It must not touch a buffer inside its own edit(). Without a handler the program ends with a message. Returns the handler
-// before, or null.
+// The program's last word when a container grows inside an edit() or transact() and there is no memory: true to try again,
+// for example after freeing something. It must not touch a buffer inside its own edit(). Without a handler the program ends
+// with a message. Returns the handler before, or null.
 using XMemoryHandler = bool (*)(std::size_t bytes);
 XMemoryHandler set_memory_handler(XMemoryHandler handler) noexcept;
 

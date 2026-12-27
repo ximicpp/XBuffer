@@ -61,6 +61,7 @@ struct RegionView {
     std::uint64_t region_id;
     Weather weather;
     XVector<Marker> markers;
+    std::uint32_t reserved;  // no padding in a message for players
 };
 
 struct WeatherUpdate {
@@ -78,7 +79,7 @@ XBUFFER_RECORD(atlas::Weather, wind, rain)
 XBUFFER_RECORD(atlas::Marker, id, icon, label, expires)
 XBUFFER_RECORD(atlas::Tile, terrain, version, markers, captions)
 XBUFFER_RECORD(atlas::Region, region_id, owner_server, version, weather, tiles, statistics, heights)
-XBUFFER_RECORD(atlas::RegionView, region_id, weather, markers)
+XBUFFER_RECORD(atlas::RegionView, region_id, weather, markers, reserved)
 XBUFFER_RECORD(atlas::WeatherUpdate, region_id, weather, until, version, reserved)
 XBUFFER_MESSAGE(atlas::Region, "atlas.Region")
 XBUFFER_CLIENT_MESSAGE(atlas::RegionView, "atlas.RegionView")

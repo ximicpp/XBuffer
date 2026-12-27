@@ -35,7 +35,8 @@ std::string handshake_hello() {
 }
 
 // Compares the hello of the other end. ok: every message that both know has the same fields. wrong_type: some have not, and
-// `different` receives their names. damaged: not a hello. The bytes may come from anywhere.
+// `different` receives their names, those of this program's XBUFFER_MESSAGE lines, which are always valid. damaged: not a
+// hello. The bytes may come from anywhere.
 template <class... Ts>
 XStatus handshake_check(XBytes hello, std::vector<std::string_view>* different = nullptr) {
     const image::Greeting messages[] = {{image::MessageName<Ts>::value, fingerprint<Ts>()}...};

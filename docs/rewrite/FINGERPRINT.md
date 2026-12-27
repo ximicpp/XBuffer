@@ -65,14 +65,15 @@ The description of a type in `type.hpp` uses the number 0 for `XSpare`, which is
 
 ## What a record may contain
 
-- integers, `bool`, `char`, `float`, `double`, and enums that name their underlying type. Not `long double`, `wchar_t` and the
-  character types `char8_t`, `char16_t`, `char32_t`;
+- integers of 1 to 8 bytes, `bool`, `char`, `float`, `double`, and enums that name their underlying type, which is one of these
+  integers. Not `long double`, `wchar_t` and the character types `char8_t`, `char16_t`, `char32_t`, and no enum of `bool` or
+  `char`: whether `char` has a sign depends on the platform;
 - `XString`, `XVector`, `XMap`, `XOptional`, `std::array` with at least one element, and other records. They can contain each
   other, but no record can contain itself;
 - `XSpare`, as a field of the record itself, not as an element, a key or a value.
 
 A record has at least one field and is a plain struct with the natural layout of C++: no base class, bit-field, packing or
-`alignas`. Names of messages and fields are 1 to 255 ASCII characters without spaces.
+`alignas`, and no `const` or `volatile` field. Names of messages and fields are 1 to 255 ASCII characters without spaces.
 
 ## Examples
 

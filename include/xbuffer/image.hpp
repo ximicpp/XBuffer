@@ -28,9 +28,12 @@ Buffer& buffer_of(XBuffer<T>& buffer) noexcept;
 template <class T>
 const Buffer& buffer_of(const XBuffer<T>& buffer) noexcept;
 
-// The same number: the same bytes of the image. Never 0 for a buffer with content.
+const Message& message_of(const Buffer& buffer) noexcept;     // its name, its record, its mark
+std::uint64_t fingerprint_of(const Buffer& buffer) noexcept;  // computed once for each type
+// The same number: the same bytes of the image. 0 only for an empty buffer.
 std::uint64_t change_of(const Buffer& buffer) noexcept;
-// The image. A buffer whose content is in pieces has none: lay_out() joins them, as borrow() does.
+// The image; of an empty buffer that of T{}, in memory that is not the buffer's. If the content is in pieces there is
+// none, and the bytes are empty: lay_out() joins them, as borrow() does.
 XBytes bytes_of(const Buffer& buffer) noexcept;
 XErrc lay_out(Buffer& buffer) noexcept;
 // The whole message for writing, with a new size and a new number: in other memory if it does not fit, and with zeros in
@@ -53,9 +56,17 @@ std::size_t compact_size(const Buffer& buffer) noexcept;
 // busy inside another scope of the same buffer. With `hold` the core writes no byte that was there before: nothing old is
 // used again or extended, and what a marked type gives up is zeroed by end().
 XErrc begin(Scope& scope, Buffer& buffer, bool hold) noexcept;
+// What end() did to the image on its own. For XDeltaSender, which otherwise compares only what the program named.
+struct EndReport {
+    bool laid_out = false;  // the whole content was laid out again: any byte may differ, and wrote() was not called
+    // Called for each range of bytes from before the scope that end() wrote: the zeros in what a marked type gave up, and the
+    // chains of free blocks. Not for the header and not for what lies behind the old end.
+    void (*wrote)(void* context, std::uint32_t offset, std::uint32_t size) noexcept = nullptr;
+    void* context = nullptr;
+};
 // Joins the content, tidies up, compares with the limit. With `hold`, no_memory leaves the scope open and all old bytes in
 // place: put back what was written and call give_up().
-XStatus end(Scope& scope) noexcept;
+XStatus end(Scope& scope, EndReport* report = nullptr) noexcept;
 // With `hold` only: drops everything new. The caller has put back the old bytes it changed.
 void give_up(Scope& scope) noexcept;
 
@@ -73,7 +84,8 @@ Place place_of(const Scope& scope, const void* data, std::size_t size) noexcept;
 
 // `head` is the head of a container and `element` the table of its elements; for a map these are the entries, and the caller
 // keeps them in order.
-std::byte* insert(Head& head, const Table& element, std::uint32_t at, std::uint32_t count);  // the first new one, T{}
+// The first of the new elements, which are all zeros: a caller with a C++ type writes its default values.
+std::byte* insert(Head& head, const Table& element, std::uint32_t at, std::uint32_t count);
 void erase(Head& head, const Table& element, std::uint32_t at, std::uint32_t count) noexcept;
 void reserve(Head& head, const Table& element, std::size_t count);
 // `at` is where the key is, or where it belongs.

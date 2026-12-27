@@ -19,11 +19,11 @@ enum class XErrc : std::uint8_t {
     busy,         // nothing changed: the buffer is inside its own edit() or transact()
     refused,      // transact(): the function returned false, and nothing changed
     no_space,     // the caller's memory is too small; size() says how much is needed
-    wrong_type,   // another message, another version of its fields, or not an XBuffer message at all
+    wrong_type,   // another message, another version of its fields, or no XBuffer message
     not_compact,  // an image came over an untrusted link: the sender has to use pack()
-    damaged,      // the bytes are not what pack() writes, or on a trusted link not a whole message
+    damaged,      // not a whole message, or on an untrusted link not what pack() writes
     misaligned,   // view(): the bytes do not start at a multiple of 8
-    need_whole,   // delta: the frame does not follow from what the receiver holds
+    need_whole,   // delta: the frame does not follow from what the receiver holds; whole(): there was no next() yet
 };
 
 class [[nodiscard]] XStatus {

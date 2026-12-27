@@ -78,7 +78,8 @@ public:
     XDeltaFrame next_into(XBuffer<T>& buffer, std::span<std::byte> out) noexcept {
         return mSender.next(image::buffer_of(buffer), out);
     }
-    // For a receiver that joins: the content as of the last next(). The other receivers do not notice.
+    // For a receiver that joins: the content as of the last next(). The other receivers do not notice. need_whole if there was
+    // no next() yet, or none since restart().
     XDeltaFrame whole(std::string& out) const { return mSender.whole(out); }
     XDeltaFrame whole_into(std::span<std::byte> out) const noexcept { return mSender.whole(out); }
     // A receiver reported need_whole: the next frame is whole, for all receivers.

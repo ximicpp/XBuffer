@@ -59,6 +59,31 @@ XBUFFER_RECORD(OpenEnum, value)
 XBUFFER_MESSAGE(OpenEnum, "test.OpenEnum")
 static_assert(fingerprint<OpenEnum>() != 0);
 #endif
+#ifdef CASE_char_enum
+enum class Letter : char { a = 'a' };
+struct CharEnum {
+    Letter value;
+};
+XBUFFER_RECORD(CharEnum, value)
+XBUFFER_MESSAGE(CharEnum, "test.CharEnum")
+static_assert(fingerprint<CharEnum>() != 0);
+#endif
+#ifdef CASE_const_field
+struct ConstField {
+    const bool value;
+};
+XBUFFER_RECORD(ConstField, value)
+XBUFFER_MESSAGE(ConstField, "test.ConstField")
+static_assert(fingerprint<ConstField>() != 0);
+#endif
+#ifdef CASE_wide_character
+struct WideCharacter {
+    wchar_t value;
+};
+XBUFFER_RECORD(WideCharacter, value)
+XBUFFER_MESSAGE(WideCharacter, "test.WideCharacter")
+static_assert(fingerprint<WideCharacter>() != 0);
+#endif
 #ifdef CASE_pointer
 struct Pointer {
     const char* value;

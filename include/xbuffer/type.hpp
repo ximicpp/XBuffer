@@ -61,7 +61,7 @@ struct EvolvesFrom {
 };
 
 // A name is 1 to 255 printable ASCII characters, without spaces.
-consteval bool is_name(std::string_view name) {
+constexpr bool is_name(std::string_view name) {
     for (const char c : name) {
         if (c <= ' ' || c > '~') {
             return false;
@@ -69,6 +69,18 @@ consteval bool is_name(std::string_view name) {
     }
     return !name.empty() && name.size() <= 255;
 }
+
+// The integers of a record, 1 to 8 bytes: not bool, char and the character types, and not the wider ones some compilers have.
+template <class T>
+inline constexpr bool IS_INTEGER =
+    std::is_integral_v<T> && sizeof(T) <= 8 && !std::is_same_v<T, bool> && !std::is_same_v<T, char> &&
+    !std::is_same_v<T, wchar_t> && !std::is_same_v<T, char8_t> && !std::is_same_v<T, char16_t> &&
+    !std::is_same_v<T, char32_t>;
+
+template <class T, bool = std::is_enum_v<T>>
+inline constexpr bool IS_INTEGER_ENUM = false;
+template <class T>
+inline constexpr bool IS_INTEGER_ENUM<T, true> = IS_INTEGER<std::underlying_type_t<T>>;
 
 // ---------------------------------------------------------------- the description
 
@@ -153,22 +165,23 @@ struct Container<XSpare<N>> {
 
 template <class T>
 consteval Kind kind_of() {
+    static_assert(std::is_same_v<T, std::remove_cv_t<T>>, "XBuffer: a field is not const or volatile");
     if constexpr (std::is_same_v<T, bool>) {
         return Kind::boolean;
     } else if constexpr (std::is_same_v<T, char>) {
         return Kind::character;
     } else if constexpr (std::is_enum_v<T>) {
         static_assert(requires { T{0}; }, "XBuffer: an enum in a record names its underlying type");
+        static_assert(IS_INTEGER_ENUM<T>, "XBuffer: the underlying type of an enum is an integer, not bool or char");
         return std::is_signed_v<std::underlying_type_t<T>> ? Kind::signed_enum : Kind::unsigned_enum;
     } else if constexpr (std::is_same_v<T, float> || std::is_same_v<T, double>) {
         return Kind::floating;
-    } else if constexpr (std::is_integral_v<T> && !std::is_same_v<T, wchar_t> && !std::is_same_v<T, char8_t> &&
-                         !std::is_same_v<T, char16_t> && !std::is_same_v<T, char32_t>) {
+    } else if constexpr (IS_INTEGER<T>) {
         return std::is_signed_v<T> ? Kind::signed_int : Kind::unsigned_int;
     } else {
         static_assert(std::is_class_v<T> && !std::is_union_v<T>,
-                      "XBuffer: a field is an integer, bool, char, float, double, an enum, a container of XBuffer, "
-                      "std::array or a record");
+                      "XBuffer: a field is an integer of up to 8 bytes, bool, char, float, double, an enum, a container of "
+                      "XBuffer, std::array or a record");
         return Container<T>::kind;
     }
 }
@@ -190,10 +203,20 @@ struct Described {
         return result;
     }
 
+    static constexpr bool names_are_valid() {
+        for (const Field& field : fields) {
+            if (!is_name(field.name)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     static consteval Type describe() {
         constexpr Kind kind = kind_of<T>();
         Type result{kind, sizeof(T), alignof(T)};
         if constexpr (kind == Kind::record) {
+            static_assert(names_are_valid(), "XBUFFER_RECORD: the name of a field is 1 to 255 ASCII characters");
             result.count = static_cast<std::uint32_t>(fields.size());
             result.fields = fields.data();
             if constexpr (!std::is_void_v<typename EvolvesFrom<T>::type>) {
@@ -314,10 +337,9 @@ constexpr std::uint64_t fingerprint_of(const Message& message) {
 // padding. Whether a record is one is checked together with the message that contains the map.
 template <class K>
 inline constexpr bool IS_KEY =
-    std::is_enum_v<K> || std::is_same_v<K, XString> ||
-    (std::is_integral_v<K> && !std::is_same_v<K, bool> && !std::is_same_v<K, char> && !std::is_same_v<K, wchar_t> &&
-     !std::is_same_v<K, char8_t> && !std::is_same_v<K, char16_t> && !std::is_same_v<K, char32_t>) ||
-    (std::is_class_v<K> && std::is_trivially_copyable_v<K>);
+    std::is_same_v<K, std::remove_cv_t<K>> &&
+    (IS_INTEGER<K> || IS_INTEGER_ENUM<K> || std::is_same_v<K, XString> ||
+     (std::is_class_v<K> && std::is_trivially_copyable_v<K>));
 
 }  // namespace image
 

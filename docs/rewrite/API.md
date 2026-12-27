@@ -34,12 +34,15 @@ A call that can fail returns an `XStatus`, or an object with a `status()`; the c
 throws. What throws is the program's own: its functions, its memory handler, and the `std::string` or `std::vector` it passes
 to `pack()` when it cannot grow.
 
+Where this page says that a call **ends the program**, it writes one line to `stderr` that begins with `XBuffer: ` and calls
+`std::abort()`, in release builds too. Where debug builds **say something once**, they write such a line and go on.
+
 | Code | Returned by | What is in the buffer |
 | --- | --- | --- |
 | `ok` | all | the change |
 | `over_limit` | `edit()` | **the change**, although the message is larger than the limit. It can be sent; the limit of the receiver decides |
 | | `transact()` | what was there before |
-| | `load()`, `commit()`, `prepare()`, `apply()`: the message is over the receiver's limit | what was there before |
+| | `load()`, `view()`, `commit()`, `prepare()`, `apply()`: the message is over the receiver's limit | what was there before |
 | | `reserve()`: more than the limit of the buffer | what was there before |
 | `no_memory` | `edit()`, only when an empty buffer gets no memory at all; the function did not run | what was there before |
 | | `transact()`, `borrow()`, receiving, `copy_from()`, `reserve()`, `next()` | what was there before |
@@ -47,7 +50,7 @@ to `pack()` when it cannot grow.
 | `refused` | `transact()`: the function returned `false` | what was there before |
 | `no_space` | `pack_into()`, `next_into()`, `whole_into()`; `size()` is what to provide | what was there before |
 | `wrong_type`, `damaged`, `not_compact`, `misaligned` | receiving | what was there before |
-| `need_whole` | `XDeltaReceiver::apply()` | what was there before |
+| `need_whole` | `XDeltaReceiver::apply()`, `XDeltaSender::whole()` | what was there before |
 
 `XStatus::applied()` says whether the work of the call is in the buffer: yes for `ok`, and for `over_limit` of `edit()`.
 
@@ -58,23 +61,26 @@ refused.** With two buffers, the one that can fail goes first, as a transaction,
 
 - The limit is compared with the size of the image after the content was tidied up. `edit()` returns `ok` whenever the compact
   size of the content is within the limit, no matter which changes led there.
-- Without a limit a message can have 2 GiB - 8 bytes, the most that the format allows.
+- Without a limit a message can have 2 GiB - 8 bytes, the most that the format allows. A larger limit counts as this one, for
+  buffers and for receivers.
+- The limit of a buffer belongs to its content when it is moved: the buffer that takes the content takes the limit with it. The
+  one it was taken from keeps its own.
 - A receiver looks at its own limit only. The limit of the target stays and counts from its next `edit()` on. The limit of a
   trusted receiver protects against broken data and has to be clearly larger than that of the objects, or an object that is
   over its limit can be stored but not loaded again.
 - A buffer over its limit can be made smaller with `transact()`: it commits if the compact size is within the limit, or not
-  larger than before.
+  larger than before. The result is `ok` then, although the content may still be over the limit. `edit()` returns `over_limit`
+  as long as it is.
 
 ## States
 
-What a call does in every state of the buffer it is called on. "Ends the program" means at once and with a message, in release
-builds too. `busy` changes nothing and does not run the program's function.
+What a call does in every state of the buffer it is called on. `busy` changes nothing and does not run the program's function.
 
 | State | `edit` | `read` | `borrow`, `next` | `pack`, `pack_into` | `transact` | as a target: `load` `commit` `prepare` `apply` `copy_from` `clear` `reserve` | moved away | destroyed or replaced |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Empty, or moved from | takes memory, starts from `T{}` | reads `T{}` | sends `T{}` | writes `T{}` | as `edit` | works | works | works |
 | With content | works | works | works | works | works | works | works | works |
-| Inside its own `edit()` | joins it: the outer call reports the result | sees the content as it is now | `busy` | `busy` | `busy` | `busy` | **works**: the open `edit()` goes along | ends the program |
+| Inside its own `edit()` | joins it: returns `ok`, and the outer call reports the result | sees the content as it is now | `busy` | `busy` | `busy` | `busy` | **works**: the open `edit()` goes along | ends the program |
 | Inside its own `transact()` | `busy` | sees the content as it is now | `busy` | `busy` | `busy` | `busy` | works: the transaction goes along | ends the program |
 | In pieces, after a lack of memory | tries again to join them | works | joins them first, or `no_memory` | works | joins them first, or `no_memory` | works | works | works |
 | Over its limit | works | works | works | works | commits if not larger than before | works | works | works |
@@ -94,13 +100,27 @@ The other calls work in every state:
 And the calls that take a second object:
 
 - `copy_from(other)` returns `busy` if `other` is inside its own `edit()` or `transact()`. `copy_from()` of the buffer itself
-  does nothing and returns `ok`. The copy has the bytes and the change number of its source, so an `XDeltaReceiver` can be
-  copied along with it. Only a source in pieces is packed instead, and the copy gets a number of its own.
+  does nothing and returns `ok`, or `busy` as in the table. The copy has the bytes and the [change number](#change-numbers) of
+  its source, so an `XDeltaReceiver` can be copied along with it. Only a source in pieces is packed instead, and the copy gets a
+  number of its own.
 - `load(target, bytes)` must not get bytes that lie inside the target. Debug builds end the program.
 - `prepare(reuse, bytes)` takes the memory of `reuse`, or new memory if that is not enough. `reuse` is an empty buffer from then
   on, so no call can see a message that is half written; if the result is not `ok`, it is as before. `commit()` checks the
   message, gives the memory to the target and clears the bytes behind the message. After a `commit()` that is not `ok` the bytes
-  are still there. After one that is `ok` the `XIncoming` holds nothing, and another `commit()` returns `wrong_type`.
+  are still there. After one that is `ok` the `XIncoming` holds nothing, and another `commit()` returns `wrong_type`. An `actual`
+  larger than `size()` is `damaged`, and no byte is read.
+
+### Change numbers
+
+Every buffer with content has a number that stands for its bytes: the same number, the same bytes. `XDeltaSender` and
+`XDeltaReceiver` compare it to find out whether something else changed the buffer.
+
+| The number | Calls |
+| --- | --- |
+| is new | `edit()` that ran its function, also if the function wrote nothing or threw; `transact()` that returns `ok`; `load()`, `commit()`, `apply()` and `clear()` that return `ok`; `borrow()`, `next()`, `transact()` and `reserve()` that joined pieces |
+| is that of the source | `copy_from()`, see above |
+| goes along | moving the buffer |
+| stays | everything else: `busy`, a transaction that was put back, `reserve()`, `set_limit()`, `read()`, `pack()`, `borrow()` |
 
 ## Using a buffer
 
@@ -127,7 +147,7 @@ Four rules for `XString`, `XVector`, `XMap` and `XOptional`:
    `s.assign(s.view().substr(1))`.
 4. `resize()`, `reserve()` and everything else that grows always succeeds; without memory it asks the
    [memory handler](#memory). For a count that came from outside use `try_resize()`, which returns `false` and does nothing if
-   the elements cannot fit under the limit of the buffer.
+   the elements cannot fit under the limit of the buffer or the heap has no memory for them. It does not ask the handler.
 
 New elements and values are `T{}`, with the default values of the C++ type. The bytes of a missing `XOptional` are 0.
 
@@ -141,28 +161,52 @@ bytes and then their length; records field by field.
 
 When a growing container gets no memory, the library asks for twice the size, for the size it needs, then for its reserve of
 64 KB, and then calls the handler of `set_memory_handler()`. The handler can free memory and return `true` to try again, or
-throw. It must not touch a buffer that is inside its own `edit()`. Without a handler, or when it returns `false`, the program
-ends with a message. One block over 2 GiB, or blocks of one `edit()` that together exceed 2 GiB - 8, end the program at once.
+throw. It must not touch a buffer that is inside its own `edit()`. Without a handler, or when it returns `false`, this ends the
+program. One block over 2 GiB, or blocks of one `edit()` that together exceed 2 GiB - 8, end the program without asking.
+
+Only containers that grow inside the function of an `edit()` or `transact()`, and what `XWriter` saves, ask the handler. All
+other calls report `no_memory`: the first block of an empty buffer, before the function runs; `borrow()`, `next()`, receiving,
+`copy_from()`, `reserve()`. An `edit()` that gets no memory at its end leaves the content in pieces and returns `ok`.
 
 ### Messages exchanged with players
 
 `XBUFFER_CLIENT_MESSAGE` marks a type for which all bytes that the content gives up are zeroed at once: freed blocks, removed
 elements, shortened tails. No form of such a message contains anything but its content. Its records have no padding, which is
-checked at compile time. Types that come from players are marked too, because they may be sent on. Two programs understand each
-other when only one of them has the mark.
+checked at compile time; between the key and the value of an `XMap` entry there can be some, which the library keeps at 0.
+Types that come from players are marked too, because they may be sent on.
+
+Two programs understand each other when only one of them has the mark, so a type can get it later. An image from a program
+without the mark can still contain removed content. A program with the mark therefore lays the content out again in `load()` and
+`commit()`: `size_bytes()` is then smaller than the message, and `no_memory` is possible. After an `apply()` it is `borrow()` or
+`next()` that does so. `view()` only reads.
 
 ## Receiving
 
 | | `XLink::trusted` | `XLink::untrusted` |
 | --- | --- | --- |
 | Takes | images and compact messages | compact messages, what `pack()` writes |
-| Checks | alignment, length, mark, version, fingerprint, `used` equal to the length, the limit | everything: every block is where `pack()` puts it, every byte that is not content is 0, `bool` is 0 or 1, keys ascend |
+| Checks | steps 1 to 5 below | everything: every block is where `pack()` puts it, every byte that is not content is 0, `bool` is 0 or 1, keys ascend |
 | An image | is accepted | `not_compact` |
 | For | servers, storage, a server's messages at the client | what comes from players |
 
 `load()` copies the message into a buffer. `view()` reads it where it lies: the bytes have to start at a multiple of 8 and must
 not change as long as the view is used. `prepare()` provides the memory the message arrives in. The code that checks a type for
 the untrusted link exists only in programs that receive the type that way.
+
+The first check that fails decides the result:
+
+| Step | Check | Otherwise |
+| --- | --- | --- |
+| 1 | only `view()`: the bytes start at a multiple of 8 | `misaligned` |
+| 2 | there are at least 32 bytes, the header | `damaged` |
+| 3 | mark, format version and fingerprint are those of the type | `wrong_type` |
+| 4 | `used` is the number of bytes, a multiple of 8, and has room for the header and the root | `damaged` |
+| 5 | `used` is within the limit of the receiver | `over_limit` |
+| 6 | only untrusted: not an image, which has the bit `CLEAN` clear, `dead` not 0, or a block with room to spare | `not_compact` |
+| 7 | only untrusted: all the rest | `damaged` |
+| 8 | there is memory for the content | `no_memory` |
+
+`load()` copies, so its bytes can start anywhere. An untrusted message is checked as a whole before the target changes.
 
 Not checked are the values of enums, the bytes in an `XSpare`, and whether text is UTF-8 or contains zeros.
 
@@ -193,11 +237,23 @@ named. `XDeltaReceiver` applies the frames in order.
 
 - One sender for one buffer and one audience. Receivers that join get `whole()`; the others do not notice.
 - After `need_whole` the receiver asks the sender for `restart()` or `whole()`.
-- `next()` for a buffer without changes writes a frame that is `empty()`. It changes nothing at the receiver and is not counted
-  at either end, so it can be sent or not.
-- An `XDeltaReceiver` belongs to one buffer. Anything else that changes this buffer makes the next `apply()` return
-  `need_whole`.
-- The receiver trusts the sender. Every place in a frame is still checked to lie inside the message before anything is written.
+- `whole()` is the content as of the last `next()`, so before the first one, and between `restart()` and the next one, it returns
+  `need_whole` itself.
+- `next()` for a buffer without changes writes a frame that is `empty()`. It is not counted at either end, so it can be sent or
+  not. A receiver that is up to date returns `ok` for it and changes nothing; one that missed a frame returns `need_whole`.
+- An `XDeltaReceiver` belongs to one buffer. Anything else that gives this buffer a new [change number](#change-numbers) makes
+  the next `apply()` return `need_whole`, unless the frame is whole.
+
+The receiver trusts the sender, but writes nothing before the whole frame was checked, in this order:
+
+| Step | Check | Otherwise |
+| --- | --- | --- |
+| 1 | the frame has a complete header | `damaged` |
+| 2 | its mark and version are those of a delta; in a whole frame the fingerprint is that of the type | `wrong_type` |
+| 3 | not in a whole frame: stream, number and the change number of the buffer are the expected ones | `need_whole` |
+| 4 | the new size of the message is within the limit | `over_limit` |
+| 5 | every place lies inside the message, and the frame ends where its last one does | `damaged` |
+| 6 | there is memory for the content | `no_memory` |
 
 ## Handshake
 
@@ -210,7 +266,8 @@ Version 1 of a record keeps an `XSpare<N>` and declares nothing. Version 2 takes
 `XBUFFER_EVOLVES(PlayerV2, PlayerV1)`; version 3 says `XBUFFER_EVOLVES(PlayerV3, PlayerV2)`. All of them have the fingerprint of
 version 1. A message type also keeps its name. Checked at compile time:
 
-- size and alignment stay; the old fields keep their name, offset and type;
+- size and alignment stay; the old fields keep their name and offset, and what the
+  [fingerprint](FINGERPRINT.md) contains of their type. A field may be a record that evolved itself;
 - new fields lie in the old `XSpare` and have no containers;
 - every byte of the old `XSpare` belongs to a new field or to the new `XSpare`: no padding.
 
@@ -251,9 +308,10 @@ What the core offers to extensions, in `image.hpp`, `type.hpp` and `format.hpp`,
 | `make_table()`, `element_table()`: the same types at run time | C# |
 | `EvolvesFrom<T>`: which fields the fingerprint covers | evolution |
 | `buffer_of()`, `bytes_of()`, `lay_out()`, `open_image()`: the image, to read and to write | delta, big endian |
+| `message_of()`, `fingerprint_of()`: which message a buffer holds | delta, C# |
 | `change_of()`: the same number means the same bytes; every change gives a new one, unique in the process | delta |
 | `load()`, `prepare()`, `commit()`, `clear()`, `reserve()`, `copy()`, `pack()` without a C++ type | C# |
-| `begin()`, `end()`, `give_up()`: a scope without a C++ function around it, with `hold` for one that can be put back | transactions, C# |
+| `begin()`, `end()`, `give_up()`: a scope without a C++ function around it, with `hold` for one that can be put back. `EndReport` says which old bytes the core wrote at the end, and whether it laid the content out again | transactions, delta, C# |
 | `place_of()`, `compact_size()` | transactions |
 | `insert()`, `erase()`, `reserve()`, `find_key()`, `set_string()`, `assign()`, `clear()` for content described by a table | C# |
 | `Head`, `State`, `Room`, `Header` in `format.hpp` | big endian |

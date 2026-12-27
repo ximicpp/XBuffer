@@ -51,7 +51,7 @@ struct Incoming {
     const Table* table = nullptr;
     std::byte* data = nullptr;
     void (*release)(void*) = nullptr;
-    XErrc (*inspect)(XBytes) noexcept = nullptr;  // of an untrusted link; null: trusted
+    XErrc (*inspect)(XBytes, const Table&) noexcept = nullptr;  // of an untrusted link; null: trusted
     std::uint32_t size = 0;
     std::uint32_t room = 0;
 };
@@ -72,7 +72,7 @@ public:
     std::size_t size() const noexcept { return mIncoming.size; }
 
     // Checks the message and hands it to the target. If the result is not ok, the target is as before and the bytes stay
-    // here. `actual` is the size of the message if it is smaller than size().
+    // here. `actual` is the size of the message if it is smaller than size(); a larger one is damaged.
     XStatus commit(XBuffer<T>& target) noexcept;
     XStatus commit(XBuffer<T>& target, std::size_t actual) noexcept;
 
