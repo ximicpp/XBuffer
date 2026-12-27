@@ -64,7 +64,12 @@ XBUFFER_INLINE std::uint32_t XString::size() const noexcept {
         return mHead.size;
     }
 #endif
-    return mHead.in_block() ? mHead.size : mHead.inline_length();
+    // In this order Clang gives a long text in a loop no jump more than a short one.
+    std::uint32_t size = mHead.size;
+    if (!mHead.in_block()) {
+        size = mHead.inline_length();
+    }
+    return size;
 }
 XBUFFER_INLINE bool XString::empty() const noexcept { return size() == 0; }
 

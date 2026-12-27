@@ -187,6 +187,23 @@ void small() {
     });
 }
 
+// Functions of their own: within the loop of a cell the compilers have too few registers left, for one library or the other.
+[[gnu::noinline, gnu::hot]] std::uint64_t read_numbers(const Table& t) {
+    std::uint64_t sum = 0;
+    for (const model::Unit& unit : t.units) {
+        sum += static_cast<std::uint32_t>(unit.hp) + unit.id;
+    }
+    return sum;
+}
+[[gnu::noinline, gnu::hot]] std::uint64_t read_texts(const Table& t) {
+    std::uint64_t sum = 0;
+    for (const model::Unit& unit : t.units) {
+        const std::string_view name = unit.name;
+        sum += name.size() + static_cast<unsigned char>(name.back());
+    }
+    return sum;
+}
+
 // Lookups by key and reads, in tables of 16, 64 and 1,024 entries.
 void lookups(std::size_t count) {
     const std::string suffix = "_" + std::to_string(count);
@@ -221,25 +238,8 @@ void lookups(std::size_t count) {
     cell("keys.add" + suffix, [&](std::size_t i) {
         object.edit([&](Table& t) { t.numbers[keys[asked[i & 4095]]] += 1; });
     });
-    cell("read.numbers" + suffix, [&](std::size_t) {
-        gSum += object.read([](const Table& t) {
-            std::uint64_t sum = 0;
-            for (const model::Unit& unit : t.units) {
-                sum += static_cast<std::uint32_t>(unit.hp) + unit.id;
-            }
-            return sum;
-        });
-    });
-    cell("read.texts" + suffix, [&](std::size_t) {
-        gSum += object.read([](const Table& t) {
-            std::uint64_t sum = 0;
-            for (const model::Unit& unit : t.units) {
-                const std::string_view name = unit.name;
-                sum += name.size() + static_cast<unsigned char>(name.back());
-            }
-            return sum;
-        });
-    });
+    cell("read.numbers" + suffix, [&](std::size_t) { gSum += object.read(read_numbers); });
+    cell("read.texts" + suffix, [&](std::size_t) { gSum += object.read(read_texts); });
     keep(&gSum);
 }
 
