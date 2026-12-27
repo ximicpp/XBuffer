@@ -28,6 +28,13 @@ namespace image {
     std::abort();
 }
 
+// No mistake for certain, but worth a look. Only builds with XBUFFER_DEBUG say it, and only once for each `said`.
+XBUFFER_COLD void hint(std::atomic<bool>& said, const char* text) noexcept {
+    if (!said.exchange(true, std::memory_order_relaxed)) {
+        std::fprintf(stderr, "XBuffer: %s (said once)\n", text);
+    }
+}
+
 // ---------------------------------------------------------------- the heap
 
 // Whoever holds memory also holds the function that releases it. It is a function of the library that allocated: on Windows

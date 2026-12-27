@@ -142,8 +142,7 @@ XBUFFER_NOINLINE XErrc begin(Scope& scope, Buffer& buffer, Held* held = nullptr)
         buffer.free.sizes = 0;
         scope.known = ~std::uint64_t{0};
         scope.held = held;
-        buffer.held = true;
-        buffer.careful = true;
+        buffer.set_held(true);
     }
     buffer.change = next_change();
     return XErrc::ok;
@@ -158,10 +157,6 @@ struct EndReport {
     void* context = nullptr;
 };
 
-XBUFFER_INLINE void no_longer_held(Buffer& buffer) noexcept {
-    buffer.held = false;
-    buffer.careful = buffer.clean;
-}
 // What the scope has given up can be used again from now on, and so can what was free before it.
 XBUFFER_NOINLINE void release_held(Scope& scope, EndReport& report) noexcept {
     Buffer& buffer = *scope.buffer;
@@ -176,7 +171,7 @@ XBUFFER_NOINLINE void release_held(Scope& scope, EndReport& report) noexcept {
     buffer.free.first = held.free.first;
     buffer.free.sizes = held.free.sizes;
     scope.known = 0;
-    no_longer_held(buffer);
+    buffer.set_held(false);
     std::uint32_t largest = 0;
     for (const Extent* block = held.blocks; block != held.blocks + held.count; ++block) {
         largest = std::max(largest, block->bytes <= MAX_CHAINED ? block->bytes / BLOCK_ALIGN : 0);
@@ -215,6 +210,7 @@ XBUFFER_NOINLINE XErrc end(Scope& scope, EndReport* reported = nullptr) noexcept
     if (!buffer.held) {
         return close_scope(scope);
     }
+    use_poisoned_again(scope);
     EndReport nobody;
     EndReport& report = reported != nullptr ? *reported : nobody;
     if (buffer.pieces != nullptr || (scope.held->lost && buffer.clean)) {
@@ -222,7 +218,7 @@ XBUFFER_NOINLINE XErrc end(Scope& scope, EndReport* reported = nullptr) noexcept
         if (!move_content(buffer, Form::growing)) {
             return XErrc::no_memory;
         }
-        no_longer_held(buffer);
+        buffer.set_held(false);
         report.laid_out = true;
     } else {
         release_held(scope, report);
@@ -230,16 +226,18 @@ XBUFFER_NOINLINE XErrc end(Scope& scope, EndReport* reported = nullptr) noexcept
             report.laid_out = tidy(buffer, Form::growing, false);
         }
     }
-    current_scope = scope.outer;
+    current_scope() = scope.outer;
     const std::uint32_t used = buffer.used;
     const XErrc result = compare_with_limit(buffer);
     report.laid_out |= buffer.used != used;
+    leave_memory(buffer);
     return result;
 }
 
 // Drops everything that is new. The caller has put back the old bytes that it changed.
 XBUFFER_NOINLINE void give_up(Scope& scope) noexcept {
     Buffer& buffer = *scope.buffer;
+    use_poisoned_again(scope);
     if (buffer.pieces != nullptr) {
         forget_pieces(buffer);
     }
@@ -249,8 +247,9 @@ XBUFFER_NOINLINE void give_up(Scope& scope) noexcept {
     buffer.used = scope.used;
     buffer.free = scope.held->free;
     buffer.change = scope.held->change;
-    no_longer_held(buffer);
-    current_scope = scope.outer;
+    buffer.set_held(false);
+    current_scope() = scope.outer;
+    leave_memory(buffer);
 }
 
 // ---------------------------------------------------------------- content, inside an open scope
