@@ -82,6 +82,7 @@ XBUFFER_NOINLINE void drop_memory(Buffer& buffer) noexcept {
     buffer.change = 0;
     buffer.grown = false;
     buffer.reserved = false;
+    buffer.unclean = false;
 }
 
 XBUFFER_INLINE void set_used(Buffer& buffer, std::uint32_t used, const FreeBlocks& free) noexcept {
@@ -118,6 +119,7 @@ XBUFFER_INLINE void take_content(Buffer& from, Buffer& to) noexcept {
     to.limit = from.limit;
     to.grown = std::exchange(from.grown, false);
     to.reserved = std::exchange(from.reserved, false);
+    to.unclean = std::exchange(from.unclean, false);
     if (current_scope() != nullptr) [[unlikely]] {
         scope_follows(from, to);
         to.set_held(from.held);
@@ -635,6 +637,7 @@ XBUFFER_NOINLINE XErrc copy(Buffer& target, const Buffer& source) noexcept {
     }
     std::memcpy(target.data, source.data, source.used);
     set_written(target, source.used, source.free);
+    target.unclean = source.unclean;
     target.change = source.change;
     return XErrc::ok;
 }
@@ -643,7 +646,7 @@ XBUFFER_NOINLINE XErrc copy(Buffer& target, const Buffer& source) noexcept {
 
 // Can the message be sent as it lies there?
 XBUFFER_INLINE bool is_laid_out(const Buffer& buffer) noexcept {
-    return buffer.pieces == nullptr && !is_untidy(buffer.used, buffer.free.bytes);
+    return buffer.pieces == nullptr && !buffer.unclean && !is_untidy(buffer.used, buffer.free.bytes);
 }
 // Joins the content if it is in pieces, and leaves out the free blocks if there are many. Only this step can fail without a
 // consequence.
@@ -653,6 +656,7 @@ XBUFFER_NOINLINE XErrc lay_out(Buffer& buffer) noexcept {
     }
     if (buffer.data != nullptr && !is_laid_out(buffer)) {
         if (tidy(buffer, Form::growing, true)) {
+            buffer.unclean = false;
             buffer.change = next_change();
         } else if (buffer.pieces != nullptr) {
             return XErrc::no_memory;

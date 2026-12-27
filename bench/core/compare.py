@@ -25,8 +25,7 @@ import tomllib
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 SUBJECTS = ("2x", "new")
-PROGRAMS = ("characters", "small", "operations", "crowd")
-# changes.cpp, transactions and deltas, joins them when the new library has these two.
+PROGRAMS = ("characters", "small", "operations", "crowd", "changes")
 LIMITS = tomllib.loads((HERE / "limits.toml").read_text())
 
 # glibc copies long blocks with `rep movsb`, which callgrind counts as one instruction per byte.
@@ -164,7 +163,7 @@ def show_time(cell, times, lowest):
     over = bool(allowed) and ratio(times) > allowed
     sure = spread(times) <= 0.10 or lowest > allowed
     verdict = "" if not over else "  OVER" if sure else "  over, but too unsteady to tell"
-    print(f"{cell:24}{old:12.1f}{new:12.1f}{ratio(times):8.2f}{f'{allowed:.2f}' if allowed else '-':>7}"
+    print(f"{cell:34}{old:12.1f}{new:12.1f}{ratio(times):8.2f}{f'{allowed:.2f}' if allowed else '-':>7}"
           f"{spread(times):9.0%}{verdict}", flush=True)
     return over and sure
 
@@ -173,7 +172,7 @@ def show_times(options, build, cells):
     cores = queue.Queue()
     for core in range(1, 1 + options.cores):
         cores.put(core)
-    print(f"\n{build.name:24}{'2.x ns':>12}{'new ns':>12}{'ratio':>8}{'limit':>7}{'spread':>9}")
+    print(f"\n{build.name:34}{'2.x ns':>12}{'new ns':>12}{'ratio':>8}{'limit':>7}{'spread':>9}")
 
     def measure(cells, layout):
         def one(cell):
@@ -210,12 +209,12 @@ def count_cell(job):
 
 
 def show_counts(options, build, cells):
-    print(f"\n{build.name:24}{'2.x':>12}{'new':>12}{'ratio':>8}   instructions per operation")
+    print(f"\n{build.name:34}{'2.x':>12}{'new':>12}{'ratio':>8}   instructions per operation")
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
         counts = pool.map(count_cell, [(file, cell) for cell in cells for file in build.cell_files(cell)])
         for cell in cells:
             old, new = next(counts), next(counts)
-            print(f"{cell:24}{old:12.1f}{new:12.1f}{new / old:8.2f}", flush=True)
+            print(f"{cell:34}{old:12.1f}{new:12.1f}{new / old:8.2f}", flush=True)
     return 0
 
 

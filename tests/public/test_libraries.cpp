@@ -5,6 +5,8 @@
 //   test_libraries grow          containers grow in another library than the one that opened the edit(). This ends the program,
 //                                or works with XBUFFER_SHARED_SCOPES
 //   test_libraries unload FILE   a library is unloaded after it lent memory to a buffer that goes on (Linux)
+//
+// test_libraries_deltas is the same program with transactions and deltas.
 #include "library_side.hpp"
 #include "verify.hpp"
 
@@ -89,6 +91,43 @@ void reserves(const std::vector<side::Functions>& sides) {
 }
 #endif
 
+#if TEST_WITH_DELTA
+// Each step of a delta in another library: the change, the frame, and what the receiver does with it.
+void deltas(const std::vector<side::Functions>& sides) {
+    test::Random random(1);
+    const auto any = [&]() -> const side::Functions& { return sides[random() % sides.size()]; };
+    side::Sender* sender = any().create_sender();
+    Buffer* const buffer = any().create();
+    Buffer* const copy = any().create();
+    side::Receiver receiver;
+    Model model{};
+    std::string frame;
+    for (int i = 0; i != 300; ++i) {
+        test::gWhere = "delta " + std::to_string(i);
+        const std::uint32_t items = static_cast<std::uint32_t>(random() % (random() % 16 == 0 ? 600 : 20));
+        const bool keep = random() % 4 != 0;
+        EXPECT(any().transact(*sender, *buffer, items, keep) == (keep ? lib::XErrc::ok : lib::XErrc::refused));
+        if (keep) {
+            side::fill(model, items);
+        }
+        EXPECT(any().next(*sender, *buffer, frame));
+        EXPECT(any().apply(receiver, *copy, frame));
+        test::verify(*copy, model);
+        if (random() % 32 == 0) {
+            side::Sender* const other = any().create_sender();
+            *other = std::move(*sender);
+            any().destroy_sender(sender);
+            sender = other;
+        }
+    }
+    test::verify(*buffer, model);
+    any().destroy_sender(sender);
+    any().destroy(buffer);
+    any().destroy(copy);
+    test::gWhere.clear();
+}
+#endif
+
 int grow_in_another_library() {
     std::signal(SIGABRT, [](int) { std::_Exit(1); });  // CTest looks at the message, but not after a signal
     Buffer buffer;
@@ -153,6 +192,9 @@ int main(int argc, char** argv) {
     each_with_each(sides);
 #if TEST_HEAP
     reserves(sides);
+#endif
+#if TEST_WITH_DELTA
+    deltas(sides);
 #endif
     return test::finish("test_libraries");
 }

@@ -64,7 +64,16 @@ XBUFFER_NOINLINE XErrc open_image(Buffer& buffer, std::size_t used, std::size_t 
     data = buffer.data;
     return XErrc::ok;
 }
-XBUFFER_INLINE void image_written(Buffer& buffer) noexcept { buffer.free = free_blocks_of(buffer.header()); }
+// `clean`: the flag CLEAN in the header, if the type is marked.
+XBUFFER_INLINE void image_written(Buffer& buffer, bool clean) noexcept {
+    buffer.free = free_blocks_of(buffer.header());
+    buffer.unclean = buffer.clean && !clean;
+}
+// The same for a message that keeps its size and its flags, and that nobody has changed since image_written(). Cannot fail.
+XBUFFER_INLINE std::byte* open_same_image(Buffer& buffer) noexcept {
+    buffer.change = next_change();
+    return buffer.data;
+}
 
 XErrc clear(Buffer& buffer) noexcept;
 XErrc reserve(Buffer& buffer, std::size_t bytes) noexcept;
