@@ -52,7 +52,7 @@ set(refused
     "key_padding|a record is a key if it has only integers"
     "key_with_float|a record is a key if it has only integers"
     "spare_in_list|it is a direct field of a record"
-    "default_at_run_time|non-'constexpr' function|must be initialized by a constant expression|did not evaluate to a constant"
+    "default_at_run_time|non-[^ ]*constexpr[^ ]* function|must be initialized by a constant expression|did not evaluate to a constant"
     "evolved_size|the new version has the size and alignment of the old one"
     "copy_out|deleted"
     "copy_string|private"

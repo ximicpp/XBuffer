@@ -747,7 +747,7 @@ inline Image check_image(const Message& message, u64 type, std::string_view byte
     if (walk.stopped()) {
         return image;
     }
-    if (p[3] != marked) {
+    if (p[3] != (marked ? 1 : 0)) {
         fault("the flags of the header");
     }
     if (!all_zero(p + 24, 8)) {
