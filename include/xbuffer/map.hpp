@@ -252,18 +252,26 @@ XBUFFER_INLINE auto XMap<K, V>::search(key_argument key) const noexcept -> Place
         const auto order = [&](std::uint64_t first, const auto& entry) {
             return first != start ? (first > start) - (first < start) : compare_texts(text_at(entry()), key, sizeof(start));
         };
-        const auto look = [&](const auto& order_at) -> Place {
-            at.mPlace = last_not_above(at.mPlace, size, at.stride(), [&](const std::byte* place) { return order_at(place) <= 0; });
-            const int last = order_at(at.mPlace);
-            return {at, last == 0, last < 0};
-        };
         if (at.at_sign()) {
             const std::byte* const data = mHead.data();
-            return look([&](const std::byte* sign) {
+            const auto order_at = [&](const std::byte* sign) {
                 return order(first_highest(load<std::uint64_t>(sign)), [&] { return data + entry_of(sign, signpost()); });
-            });
+            };
+            at.mPlace = last_not_above(at.mPlace, size, at.stride(), [&](const std::byte* sign) { return order_at(sign) <= 0; });
+            const int last = order_at(at.mPlace);
+            return {at, last == 0, last < 0};
         }
-        return look([&](const std::byte* entry) { return order(start_of(entry), [&] { return entry; }); });
+        const auto order_at = [&](const std::byte* entry) { return order(start_at(entry), [&] { return entry; }); };
+        at.mPlace = last_not_above(at.mPlace, size, at.stride(), [&](const std::byte* entry) { return order_at(entry) <= 0; });
+        const int last = order_at(at.mPlace);
+        if (last != 0 && can_stop_early(start)) [[unlikely]] {
+            std::byte* const next = at.mPlace + (last < 0 ? sizeof(Entry) : 0);
+            if (std::byte* const place = last_text_not_above(next, this->at(size).mPlace, sizeof(Entry), key)) {
+                at.mPlace = place;
+                return {at, text_at(place) == key, text_at(place) != key};
+            }
+        }
+        return {at, last == 0, last < 0};
     } else if constexpr (std::is_class_v<K>) {
         const auto order = [&](const std::byte* stored) {
             return compare_keys<Described<K>::type>(stored, bytes_at(&key));
@@ -351,7 +359,7 @@ XBUFFER_INLINE void XMap<K, V>::write_sign(std::byte* data, std::uint32_t index,
     using namespace image;
     std::byte* const sign = signpost_at(data, index, signpost());
     if constexpr (std::is_same_v<K, XString>) {
-        store(sign, first_highest(start_of(data + entry)));
+        store(sign, first_highest(start_of(text_at(data + entry))));
     } else {
         std::memcpy(sign, data + entry, signpost() - 4);
     }

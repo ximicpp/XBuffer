@@ -208,7 +208,7 @@ XBUFFER_INLINE void write_sign(std::byte* data, std::uint32_t index, std::uint32
     std::byte* const sign = signpost_at(data, index, signpost);
     const std::byte* const key = data + place;
     if (map.type.element->kind == Kind::string) {
-        store(sign, first_highest(start_of(key)));
+        store(sign, first_highest(start_of(text_at(key))));
     } else {
         store(sign + signpost - 8, std::uint32_t{0});   // behind a key of 1 or 2 bytes
         std::memcpy(sign, key, map.type.element->size);
