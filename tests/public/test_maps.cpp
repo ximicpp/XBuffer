@@ -1,6 +1,7 @@
 // Maps whose values have containers: their entries stay where they are when others come and go, and signposts tell their
 // order. Every kind of key, compared with std::map after each step, and with the format after each edit(): through copies and
-// messages, with and without the mark, and while there is no memory.
+// messages, with and without the mark, and while there is no memory. With TEST_WITH_DELTA also in transactions, whose named
+// changes go on as deltas.
 //
 //   test_maps [SEED [SCOPES]]
 #include "heap.hpp"
@@ -372,6 +373,136 @@ void entries_stay() {
     }));
 }
 
+#if TEST_WITH_DELTA
+// One step that only names keys.
+template <class Map, class Std>
+void named_step(const Map& map, Std& model, lib::XWriter& writer, Random& random) {
+    using K = typename Map::key_type;
+    const auto below = [&](std::uint32_t n) { return static_cast<std::uint32_t>(random() % n); };
+    const auto any_key = [&] { return key_number<typename Std::key_type>(below(60)); };
+    const std::uint32_t kind = below(8);
+    if (kind < 4) {
+        for (std::uint32_t n = kind == 0 ? below(30) : 1; n != 0; --n) {
+            const auto key = any_key();
+            const std::uint32_t number = below(1000);
+            set(writer.entry(map, as_key<K>(key)), number);
+            set(model[key], number);
+        }
+    } else if (kind < 6) {
+        const auto key = any_key();
+        EXPECT(writer.erase(map, as_key<K>(key)) == (model.erase(key) != 0));
+    } else if (!model.empty()) {
+        const auto at = std::next(model.begin(), below(static_cast<std::uint32_t>(model.size())));
+        if constexpr (requires { at->second.begin()->second; }) {  // of `nested`: a key of the map inside
+            const auto& inside = map.find(at->first)->second;
+            const auto key = static_cast<std::uint16_t>(below(40));
+            if (kind == 6) {
+                writer.entry(inside, key) = std::string(key, 'i');
+                at->second[key] = std::string(key, 'i');
+            } else {
+                EXPECT(writer.erase(inside, key) == (at->second.erase(key) != 0));
+            }
+        } else {
+            EXPECT(writer.erase(map, as_key<K>(at->first)));
+            model.erase(at);
+        }
+    }
+}
+
+template <class Message>
+void transactions(std::uint64_t seed, int rounds, const char* name) {
+    const lib::XReceiver<lib::XLink::trusted> receiver(test::LARGE_LIMIT);
+    Random random(seed);
+    lib::XBuffer<Message> buffer(test::LARGE_LIMIT), follower(test::LARGE_LIMIT);
+    lib::XDeltaSender<Message> sender;
+    lib::XDeltaReceiver<Message> changes;
+    std::string frame;
+    Model model{};
+    for (int i = 0; i != rounds && test::gFailures == 0; ++i) {
+        test::gWhere = std::string(name) + " in transactions, round " + std::to_string(i);
+        const Model before = model;
+        const std::string image(test::text_of(buffer.borrow()));
+        const bool keep = random() % 3 != 0;
+        const lib::XStatus status = sender.transact(buffer, [&](const Message& maps, lib::XWriter& writer) {
+            for (std::uint64_t n = random() % 8; n != 0; --n) {
+                with_map(maps, model, random() % MAPS, [&](const auto& map, auto& expected, std::size_t number) {
+                    named_step(map, expected, writer, random);
+                    same_order(map, expected, number);
+                });
+            }
+            return keep;
+        });
+        EXPECT(status.code() == (keep ? lib::XErrc::ok : lib::XErrc::refused));
+        // A byte that changed and was not named does not reach the follower.
+        REQUIRE(sender.next(buffer, frame));
+        REQUIRE(changes.apply(follower, test::Aligned(frame).bytes(), test::LARGE_LIMIT));
+        if (!keep) {
+            model = before;
+            EXPECT(test::text_of(buffer.borrow()) == image);
+        }
+        EXPECT(test::content_in(follower) == test::content_of(model));
+        test::verify(buffer, model);
+        if (random() % 8 == 0) {  // compact: all in order again, and no room
+            EXPECT(receiver.load(buffer, test::packed(buffer)));
+        } else if (random() % 8 == 0) {
+            EXPECT(buffer.edit([&](Message& maps) {
+                with_map(maps, model, random() % MAPS, [&](auto& map, auto& expected, std::size_t) { step(map, expected, random); });
+            }));
+        }
+    }
+    test::gWhere.clear();
+}
+
+bool gives_memory(std::size_t) {
+    test::gNoMemory = false;
+    return true;
+}
+
+// The first entry that goes from a large map in order gets it signposts, or moves the others if there is no memory for that.
+template <class Message>
+void a_large_map_in_transactions() {
+    lib::XBuffer<Message> source(test::LARGE_LIMIT);
+    Model model{};
+    EXPECT(source.edit([&](Message& maps) {
+        for (std::uint32_t key = 0; key != 1000; ++key) {
+            set(maps.numbers[key], key);
+            set(model.numbers[key], key);
+        }
+    }));
+    lib::set_memory_handler(&gives_memory);
+    for (const bool with_room : {false, true}) {
+        EXPECT(with_room ? source.edit([](Message& maps) { maps.numbers.reserve(1500); })
+                         : lib::XReceiver<lib::XLink::trusted>(test::LARGE_LIMIT).load(source, test::packed(source)));
+        for (const bool keep : {false, true}) {
+            for (long allocation = 0; allocation != 8; ++allocation) {
+                test::gWhere = "a large map, allocation " + std::to_string(allocation) + (keep ? "" : ", refused");
+                lib::XBuffer<Message> buffer(test::LARGE_LIMIT);
+                EXPECT(buffer.copy_from(source));
+                const std::string image(test::text_of(buffer.borrow()));
+                Model after = model;
+                test::fail_at(allocation);
+                const lib::XErrc code = transact(buffer, [&](const Message& maps, lib::XWriter& writer) {
+                                            for (const std::uint32_t key : {500u, 3u, 999u, 700u}) {
+                                                EXPECT(writer.erase(maps.numbers, key) && after.numbers.erase(key) == 1);
+                                            }
+                                            set(writer.entry(maps.numbers, 500), 7);
+                                            set(after.numbers[500], 7);
+                                            return keep;
+                                        }).code();
+                test::fail_at(-1);
+                EXPECT(code == (keep ? lib::XErrc::ok : lib::XErrc::refused) || code == lib::XErrc::no_memory);
+                if (code != lib::XErrc::ok) {
+                    EXPECT(test::text_of(buffer.borrow()) == image);
+                }
+                test::verify(buffer, code == lib::XErrc::ok ? after : model);
+            }
+        }
+    }
+    lib::set_memory_handler(nullptr);
+    test::gWhere.clear();
+}
+#endif
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -383,6 +514,12 @@ int main(int argc, char** argv) {
         a_large_map_shrinks<game::Maps<game::Lib>>(memory);
         a_large_map_shrinks<game::Maps<game::Marked>>(memory);
     }
+#if TEST_WITH_DELTA
+    transactions<game::Maps<game::Lib>>(seed, scopes / 2, "unmarked");
+    transactions<game::Maps<game::Marked>>(seed, scopes / 2, "marked");
+    a_large_map_in_transactions<game::Maps<game::Lib>>();
+    a_large_map_in_transactions<game::Maps<game::Marked>>();
+#endif
     if (!XBUFFER_POISON) {   // with AddressSanitizer every change moves the block, so that it reports old references
         entries_stay();
     }

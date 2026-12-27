@@ -69,6 +69,17 @@ const Case ENDS_PROGRAM[] = {
          (void)image::begin(inner, image::buffer_of(second));
          (void)image::end(outer);
      }},
+#if TEST_WITH_TRANSACT
+    {"keys_in_disorder_after_transact",
+     [] {
+         Buffer buffer;
+         (void)buffer.edit([](Message& unit) { unit.counts[1] = unit.counts[2] = 5; });
+         (void)transact(buffer, [](const Message& unit, lib::XWriter& writer) {
+             writer.write(unit.counts.begin()->first) = 3;
+             return true;
+         });
+     }},
+#endif
 };
 
 // And AddressSanitizer these, in the line that uses the reference.
@@ -114,6 +125,29 @@ const Case STALE[] = {
              use(count);
          });
      }},
+#if TEST_WITH_TRANSACT
+    {"new_element_after_growth_in_transact",
+     [] {
+         Buffer buffer;
+         (void)transact(buffer, [](const Message& unit, lib::XWriter& writer) {
+             std::uint16_t& first = writer.append(unit.steps);
+             writer.append(unit.lines) = LONG;
+             writer.write(unit.steps).resize(100);
+             use(first);
+             return true;
+         });
+     }},
+    {"reference_after_transact",
+     [] {
+         Buffer buffer;
+         const Message* kept = nullptr;
+         (void)transact(buffer, [&](const Message& unit, lib::XWriter&) {
+             kept = &unit;
+             return true;
+         });
+         use(kept->level);
+     }},
+#endif
     {"entry_after_insert_with_signposts",
      [] {
          lib::XBuffer<Crowd> buffer;
@@ -175,6 +209,19 @@ const Case HINTS[] = {
          (void)buffer.pack(out);
          (void)buffer.pack(out);
      }},
+#if TEST_WITH_TRANSACT
+    {"much_named_at_once",
+     [] {
+         Buffer buffer(test::LARGE_LIMIT);
+         (void)buffer.edit([](Message& unit) { unit.steps.resize(10'000); });
+         for (int i = 0; i != 2; ++i) {
+             (void)transact(buffer, [](const Message& unit, lib::XWriter& writer) {
+                 writer.write(unit).level += 1;
+                 return true;
+             });
+         }
+     }},
+#endif
 };
 
 bool is_sound(const Buffer& buffer) {

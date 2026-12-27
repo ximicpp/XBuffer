@@ -21,6 +21,8 @@
 
 namespace xbuffer {
 
+class XWriter;   // of transact(): it saves what a change of the map overwrites
+
 // Integers and enums are ordered by their number, strings by their bytes, records field by field.
 //
 // The entries lie one behind the other. Those with containers in their value stay where they are when others come and go, and
@@ -70,6 +72,7 @@ public:
     void clear() noexcept;
 
 private:
+    friend class XWriter;
     XMap(const XMap&) noexcept = default;  // private: a container cannot leave its buffer
 
     static constexpr const image::Table& table() { return image::elements_of<XMap>(); }
@@ -87,6 +90,7 @@ private:
     static void write_sign(std::byte* data, std::uint32_t index, std::uint32_t entry) noexcept;
     void write_signs() noexcept;
     V& find_or_insert(key_argument key);
+    // XWriter::save_for_insert() and save_for_erase() name what these two overwrite.
     V& insert(std::uint32_t index, key_argument key);
     void erase_at(std::uint32_t index) noexcept;
     std::uint32_t index_of(const_iterator at) const noexcept { return static_cast<std::uint32_t>(at - this->at(0)); }

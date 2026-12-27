@@ -279,7 +279,7 @@ void small_cases() {
         EXPECT(data[i] == std::byte{0});
     }
     EXPECT(image::open_image(buffer, empty.size(), test::LARGE_LIMIT, data) == XErrc::ok);
-    image::image_written(buffer);
+    image::image_written(buffer, true);
     test::verify(object, test::EMPTY<Model>);
 }
 

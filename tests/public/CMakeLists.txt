@@ -3,10 +3,12 @@
 #
 # Each test is a program test_NAME on the new library and test_NAME_on_2x. As long as the library is being written, a test
 # only runs once it is in `linking`; the others are compiled, so that they follow the interface.
-set(linking test_big_endian test_buffer test_buffer_bare test_damaged_messages test_debug test_ends_program test_evolution
-    test_fixed test_handshake test_held_scopes test_libraries test_maps test_model test_no_memory test_operations
-    test_operations_bare test_operations_reflected test_receive test_receive_bare test_same_bytes test_same_bytes_reflected
-    test_scopes test_threads test_traces test_untyped test_wide_records)
+set(linking test_big_endian test_buffer test_buffer_bare test_buffer_transact test_damaged_messages test_debug
+    test_debug_transact test_deltas test_ends_program test_ends_program_transact test_evolution test_fixed test_handshake
+    test_held_scopes test_libraries test_maps test_maps_deltas test_model test_no_memory test_operations test_operations_bare
+    test_operations_reflected test_receive test_receive_bare test_same_bytes test_same_bytes_reflected test_scopes
+    test_scopes_transact test_threads test_traces test_traces_transact test_transactions test_untyped
+    test_wide_records)
 set(XBUFFER_2X_DIR ${PROJECT_SOURCE_DIR} CACHE PATH "The checkout of 2.x that the tests of the public interface also run on")
 option(XBUFFER_TEST_2X "Run the tests of the public interface on 2.x too" ON)
 if(CMAKE_CXX_BYTE_ORDER STREQUAL "BIG_ENDIAN")
@@ -117,17 +119,20 @@ xbuffer_public_test(test_buffer_transact SOURCE test_buffer.cpp TRANSACT HEAP)
 xbuffer_public_test(test_big_endian NEW_ONLY EXTENSIONS big_endian)
 xbuffer_public_test(test_damaged_messages NEW_ONLY)
 xbuffer_public_test(test_debug NEW_ONLY)
+xbuffer_public_test(test_debug_transact SOURCE test_debug.cpp NEW_ONLY TRANSACT)
 target_compile_definitions(test_debug PRIVATE XBUFFER_DEBUG=1)
+target_compile_definitions(test_debug_transact PRIVATE XBUFFER_DEBUG=1)
 xbuffer_public_test(test_deltas DELTA HEAP)
 xbuffer_public_test(test_ends_program NEW_ONLY HEAP)
 xbuffer_public_test(test_ends_program_transact SOURCE test_ends_program.cpp NEW_ONLY TRANSACT HEAP)
-xbuffer_public_test(test_evolution NEW_ONLY EXTENSIONS evolution)
+xbuffer_public_test(test_evolution NEW_ONLY DELTA EXTENSIONS evolution)
 if(NOT big_endian)   # tests/api shows that it is refused there
     xbuffer_public_test(test_fixed NEW_ONLY EXTENSIONS fixed evolution)
 endif()
 xbuffer_public_test(test_handshake NEW_ONLY EXTENSIONS handshake evolution)
 xbuffer_public_test(test_held_scopes NEW_ONLY HEAP)
 xbuffer_public_test(test_maps NEW_ONLY HEAP)
+xbuffer_public_test(test_maps_deltas SOURCE test_maps.cpp NEW_ONLY DELTA HEAP)
 xbuffer_public_test(test_model)
 xbuffer_public_test(test_no_memory NEW_ONLY HEAP)
 xbuffer_public_test(test_operations)
@@ -146,16 +151,24 @@ xbuffer_public_test(test_transactions TRANSACT HEAP)
 xbuffer_public_test(test_untyped NEW_ONLY EXTENSIONS untyped evolution)
 xbuffer_public_test(test_wide_records NEW_ONLY)
 
-# test_libraries: a program and two shared libraries, with hidden symbols and each with its own heap.
+# test_libraries: a program and two shared libraries, with hidden symbols and each with its own heap. test_libraries_deltas is
+# the same with transactions and deltas.
 if(test_libraries IN_LIST linking AND NOT CMAKE_EXE_LINKER_FLAGS MATCHES "-static")  # a static program loads no library
-    set(targets test_libraries test_libraries_side_a test_libraries_side_b)
-    foreach(side IN ITEMS side_a side_b)
-        add_library(test_libraries_${side} SHARED library_side.cpp)
-        target_compile_definitions(test_libraries_${side} PRIVATE SIDE_NAME=${side})
+    set(targets)
+    foreach(test IN ITEMS test_libraries test_libraries_deltas)
+        foreach(side IN ITEMS side_a side_b)
+            add_library(${test}_${side} SHARED library_side.cpp)
+            target_compile_definitions(${test}_${side} PRIVATE SIDE_NAME=${side})
+        endforeach()
+        add_executable(${test} test_libraries.cpp)
+        target_link_libraries(${test} PRIVATE ${test}_side_a ${test}_side_b)
+        add_test(NAME ${test} COMMAND ${test})
+        list(APPEND targets ${test} ${test}_side_a ${test}_side_b)
     endforeach()
-    add_executable(test_libraries test_libraries.cpp)
-    target_link_libraries(test_libraries PRIVATE test_libraries_side_a test_libraries_side_b)
-    add_test(NAME test_libraries COMMAND test_libraries)
+    foreach(target IN ITEMS test_libraries_deltas test_libraries_deltas_side_a test_libraries_deltas_side_b)
+        target_link_libraries(${target} PRIVATE XBuffer::transact XBuffer::delta)
+        target_compile_definitions(${target} PRIVATE TEST_WITH_TRANSACT=1 TEST_WITH_DELTA=1)
+    endforeach()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CXX_FLAGS MATCHES "fsanitize")
         # The same library again, which the program does not know when it starts. It needs its own heap, see below.
         add_library(test_libraries_unload MODULE library_side.cpp)
@@ -163,7 +176,6 @@ if(test_libraries IN_LIST linking AND NOT CMAKE_EXE_LINKER_FLAGS MATCHES "-stati
         add_test(NAME test_libraries_unload COMMAND test_libraries unload $<TARGET_FILE:test_libraries_unload>)
         list(APPEND targets test_libraries_unload)
         add_dependencies(test_libraries test_libraries_unload)
-        target_link_libraries(test_libraries PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
     endif()
     add_test(NAME test_libraries_grow COMMAND test_libraries grow)
     set_tests_properties(test_libraries_grow PROPERTIES PASS_REGULAR_EXPRESSION "XBuffer: a container is changed outside")
@@ -205,7 +217,8 @@ target_compile_definitions(test_two_files PRIVATE FUNCTION=main)
 target_compile_definitions(test_settings_differ PRIVATE FUNCTION=main XBUFFER_DEBUG=2)
 foreach(target IN ITEMS test_second_file test_two_files test_settings_differ)
     xbuffer_public_options(${target})
-    target_link_libraries(${target} PRIVATE XBuffer::core XBuffer::evolution XBuffer::fixed XBuffer::handshake XBuffer::untyped)
+    target_link_libraries(${target} PRIVATE XBuffer::core XBuffer::delta XBuffer::evolution XBuffer::fixed XBuffer::handshake
+                                            XBuffer::transact XBuffer::untyped)
 endforeach()
 add_test(NAME test_two_files COMMAND test_two_files)
 if(MSVC OR CMAKE_SYSTEM_NAME STREQUAL "Linux")

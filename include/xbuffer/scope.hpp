@@ -58,6 +58,7 @@ struct alignas(64) Buffer {
     bool careful;                  // a block does not just go: one of the two, or AddressSanitizer is there
     bool grown = false;            // it has been given a larger block before
     bool reserved = false;         // reserve() decided its size
+    bool unclean = false;          // a marked type, but a delta from a program without the mark may have left removed content
     const Table* table;
     Release release = nullptr;     // of the library that allocated `data`
 
