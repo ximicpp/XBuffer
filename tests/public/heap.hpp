@@ -11,6 +11,10 @@
 #include <cstring>
 #include <new>
 
+#ifndef TEST_HEAP
+#define TEST_HEAP 0
+#endif
+
 namespace test {
 
 inline bool gNoMemory = false;
@@ -65,7 +69,7 @@ void* __wrap_aligned_alloc(std::size_t align, std::size_t bytes) {
     if (void* const memory = __real_malloc(bytes)) {
         return test::fill(memory, bytes);
     }
-    throw std::bad_alloc();
+    std::abort();
 }
 [[gnu::noinline]] void* operator new(std::size_t bytes, const std::nothrow_t&) noexcept {
     return test::next_allocation_fails() ? nullptr : test::fill(__real_malloc(bytes), bytes);

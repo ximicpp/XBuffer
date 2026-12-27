@@ -17,7 +17,8 @@ namespace test {
 using checker::random_text;
 
 // One random operation. It is called twice with the same generator, once for the model and once for the message, so what it
-// draws must not depend on which of the two it has.
+// draws must not depend on which of the two it has. Nor may it depend on the compiler, for test_same_bytes: never two draws in
+// one list of arguments or on the two sides of a `+`.
 template <class U>
 void change(U& u, Random random) {
     const auto below = [&](std::size_t n) { return static_cast<std::size_t>(random() % n); };
@@ -38,7 +39,8 @@ void change(U& u, Random random) {
     };
     const std::uint32_t key = static_cast<std::uint32_t>(below(40));
     const std::int16_t small_key = static_cast<std::int16_t>(static_cast<int>(below(60)) - 30);
-    const std::string word = "n" + std::to_string(below(30)) + (below(3) == 0 ? " with a longer name" : "");
+    std::string word = "n" + std::to_string(below(30));
+    word += below(3) == 0 ? " with a longer name" : "";
     switch (below(50)) {
         // Numbers and texts.
         case 0:
@@ -169,7 +171,8 @@ void change(U& u, Random random) {
             }
             break;
         case 30: {
-            const std::vector<std::uint16_t> more(below(60), static_cast<std::uint16_t>(random()));
+            const std::size_t count = below(60);
+            const std::vector<std::uint16_t> more(count, static_cast<std::uint16_t>(random()));
             below(2) != 0 ? test::append(u.steps, more) : test::assign(u.steps, more);
             break;
         }

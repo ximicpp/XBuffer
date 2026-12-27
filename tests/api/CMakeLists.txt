@@ -15,6 +15,7 @@ endfunction()
 
 set(alone "")
 file(GLOB_RECURSE headers RELATIVE ${PROJECT_SOURCE_DIR}/include CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/include/*.hpp)
+list(REMOVE_ITEM headers xbuffer/ext/reflection.hpp)
 foreach(header IN LISTS headers)
     string(MAKE_C_IDENTIFIER ${header} name)
     file(CONFIGURE OUTPUT ${name}.cpp CONTENT "#include <${header}>\n#include <${header}>\n")
@@ -23,8 +24,26 @@ endforeach()
 xbuffer_api_objects(api_headers ${alone})
 xbuffer_api_objects(api_samples samples/gameserver.cpp samples/map_server.cpp names.cpp types.cpp)
 xbuffer_api_objects(api_fingerprints ../format/fingerprints.cpp)
+# Every header once more as many clients build, without exceptions and without RTTI.
+xbuffer_api_objects(api_bare ${alone} samples/gameserver.cpp samples/map_server.cpp)
+xbuffer_disable_exceptions(api_bare)
+target_compile_options(api_bare PRIVATE $<IF:$<BOOL:${MSVC}>,/GR-,-fno-rtti>)
+# The same types without their XBUFFER_RECORD lines, and records with a line that C++26 reflection sees the same way.
+function(xbuffer_reflected target)
+    target_link_libraries(${target} PRIVATE XBuffer::reflection)
+    target_compile_options(${target} PRIVATE -include ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/reflected.hpp)
+endfunction()
+if(TARGET XBuffer::reflection)
+    xbuffer_api_objects(api_reflected
+        samples/gameserver.cpp samples/map_server.cpp names.cpp types.cpp ../format/fingerprints.cpp)
+    xbuffer_reflected(api_reflected)
+    xbuffer_api_objects(api_reflection reflection.cpp)
+    target_link_libraries(api_reflection PRIVATE XBuffer::reflection)
+endif()
 
-# CASE|ERROR: the build of refused.cpp with -DCASE_<CASE> prints ERROR; `none` builds.
+# CASE|ERROR: the build of refused.cpp with -DCASE_<CASE> prints ERROR; `none` builds. Cases that are about the fields of a
+# record are also built with C++26 reflection.
+set(refused_reflected none const_field pointer base_class bit_field packed aligned_field contains_itself client_padding)
 set(refused
     "none|"
     "float_key|XMap: a key is an integer"
@@ -73,15 +92,23 @@ set(refused
     "transact_temporary|deleted"
     "transact_erase_index|deleted"
     "ignored_status|nodiscard")
-foreach(entry IN LISTS refused)
-    string(REGEX MATCH "^([^|]+)\\|(.*)$" entry "${entry}")
-    set(name refused_api_${CMAKE_MATCH_1})
-    set(error "${CMAKE_MATCH_2}")
+function(xbuffer_refused name case error)
     add_library(${name} OBJECT EXCLUDE_FROM_ALL refused.cpp)
     target_link_libraries(${name} PRIVATE ${extensions})
-    target_compile_definitions(${name} PRIVATE CASE_${CMAKE_MATCH_1})
+    target_compile_definitions(${name} PRIVATE CASE_${case})
+    set_target_properties(${name} PROPERTIES COMPILE_WARNING_AS_ERROR ON)  # or the second run finds the file compiled
     add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} --build ${PROJECT_BINARY_DIR} --target ${name} --config $<CONFIG>)
     if(error)
         set_tests_properties(${name} PROPERTIES PASS_REGULAR_EXPRESSION "${error}")
+    endif()
+endfunction()
+foreach(entry IN LISTS refused)
+    string(REGEX MATCH "^([^|]+)\\|(.*)$" entry "${entry}")
+    set(case ${CMAKE_MATCH_1})
+    set(error "${CMAKE_MATCH_2}")
+    xbuffer_refused(refused_api_${case} ${case} "${error}")
+    if(TARGET XBuffer::reflection AND case IN_LIST refused_reflected)
+        xbuffer_refused(refused_reflected_${case} ${case} "${error}")
+        xbuffer_reflected(refused_reflected_${case})
     endif()
 endforeach()

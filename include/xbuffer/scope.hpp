@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <type_traits>
 #include <utility>
 
 namespace xbuffer::image {
@@ -125,8 +126,9 @@ struct Scope {
 };
 struct LargeBlock {
     std::byte* next;
-    std::uint64_t bytes;
+    std::size_t bytes;
 };
+static_assert(std::has_unique_object_representations_v<LargeBlock>);   // padding would leave bytes of the stack in a message
 
 // The innermost open scope of this thread.
 #if XBUFFER_SHARED_SCOPES == 0
@@ -290,7 +292,7 @@ XBUFFER_INLINE bool add_to_message(Scope& scope, std::byte* block, std::uint32_t
         larger = next_chain(link);
     }
     store(block, chain_link(next, larger, chain));
-    free.first = static_cast<std::uint32_t>((block - buffer.data) / BLOCK_ALIGN);
+    free.first = static_cast<std::uint32_t>((block - buffer.data) / std::ptrdiff_t{BLOCK_ALIGN});
     free.sizes |= bit;
     return true;
 }
@@ -336,7 +338,7 @@ XBUFFER_INLINE void add_free(Scope& scope, std::byte* block, std::uint32_t bytes
             }
         }
         store(block, (buffer.free.sizes & bit) != 0 ? scope.chains[chain] : std::int64_t{0});
-        scope.chains[chain] = (block - buffer.data) / BLOCK_ALIGN;
+        scope.chains[chain] = (block - buffer.data) / std::ptrdiff_t{BLOCK_ALIGN};
         buffer.free.sizes |= bit;
     } else {
         const std::uint32_t size = large_size(bytes);

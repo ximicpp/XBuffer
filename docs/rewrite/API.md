@@ -21,10 +21,10 @@ A program includes `<xbuffer/xbuffer.hpp>` and, for each extension it uses, one 
 | `xbuffer/ext/handshake.hpp` | `XBuffer::handshake` | `handshake_hello()`, `handshake_check()` | core |
 | `xbuffer/ext/evolution.hpp` | `XBuffer::evolution` | `XBUFFER_EVOLVES` | core |
 | `xbuffer/ext/fixed.hpp` | `XBuffer::fixed` | `write_fixed()`, `view_fixed()` | core |
+| `xbuffer/ext/reflection.hpp` | `XBuffer::reflection` | records without `XBUFFER_RECORD` lines | core, C++26 |
 
-These names are taken by extensions that come later: `xbuffer/ext/c_api.hpp` with `XBuffer::c_api` (C#),
-`xbuffer/ext/big_endian.hpp` with `XBuffer::big_endian`, and `xbuffer/ext/reflection.hpp` with `XBuffer::reflection` (C++26,
-in place of the `XBUFFER_RECORD` lines).
+These names are taken by extensions that come later: `xbuffer/ext/c_api.hpp` with `XBuffer::c_api` (C#), and
+`xbuffer/ext/big_endian.hpp` with `XBuffer::big_endian`.
 
 `XBuffer::core` includes the other headers of `include/xbuffer/` except `image.hpp`, which holds the [hooks](#hooks) and which
 no application includes.
@@ -296,6 +296,21 @@ checked by the program.
 
 A record without containers (`XOptional` is allowed) can be sent with a header of 16 bytes: `write_fixed()` and
 `view_fixed<Link, T>()`. The message has exactly `fixed_size<T>` bytes and starts at a multiple of 8.
+
+## Platforms
+
+GCC 13, Clang 18, Apple clang 21 and MSVC 19.44 or newer, clang-cl, MinGW-w64 GCC and the NDK's Clang, as C++20 or later; 64-bit
+and 32-bit hosts with the lowest byte first; with or without exceptions and RTTI. `pack()` writes the same bytes on all of them,
+and each takes what `borrow()` sends on any other.
+
+- 32-bit x86 on Linux needs `-malign-double`; `-msse2 -mfpmath=sse` keeps the results of floating-point sums the same as
+  elsewhere.
+- MSVC needs `/Zc:preprocessor`. The CMake targets set it.
+- C++26 reflection needs GCC 16 with `-std=c++26 -freflection`, or the P2996 Clang. The target `XBuffer::reflection` exists in
+  builds with `XBUFFER_CXX_STANDARD=26`. The description, the fingerprint and the messages are those of the `XBUFFER_RECORD`
+  lines, so the two ends of a link choose for themselves.
+- MinGW-w64 GCC before 16 frees the `thread_local` variables of a thread before it runs their destructors
+  ([GCC bug 80816](https://gcc.gnu.org/bugzilla/show_bug.cgi?id=80816)): clear such a buffer before its thread ends.
 
 ## Settings
 

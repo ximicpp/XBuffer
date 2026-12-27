@@ -364,7 +364,8 @@ XBUFFER_NOINLINE void join_below(const Buffer& buffer, const std::byte* to, cons
             const bool elsewhere = !is_within(data, part.start, static_cast<std::size_t>(part.bytes));
             if ((word & 1 & std::uint64_t{elsewhere}) != 0) [[unlikely]] {
                 const Part other = part_of(buffer, to, data);
-                Head::store_word(place_at(address_of(&head) + static_cast<std::uintptr_t>(part.moved)), word + other.moved - part.moved);
+                Head::store_word(place_at(address_of(&head) + static_cast<std::uintptr_t>(part.moved)),
+                                 Head::from_sum(word + other.moved - part.moved));
                 if (!slot->plain) {
                     join_below(buffer, to, other, data, head.size, *slot->element);
                 }
