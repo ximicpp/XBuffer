@@ -305,7 +305,23 @@ A record without containers (`XOptional` is allowed) can be sent with a header o
 | `XBUFFER_SHARED_SCOPES` | 0, 1, 2 | for an `edit()` that is opened in one shared library and grows containers in another: 2 in the library that exports the list of open scopes and has `XBUFFER_DEFINE_SHARED_SCOPES` in one source file, 1 in the others |
 | `XBUFFER_BIG_ENDIAN` | defined by `XBuffer::big_endian` | |
 
-All files of a program use the same values; different values of `XBUFFER_DEBUG` fail to link.
+All files of a program or library use the same values. Different ones do not link, except with Apple's linker, which does not
+notice.
+
+With `XBUFFER_DEBUG` the program ends with a message on:
+
+- a buffer that is changed inside its own `read()`, and `load()` of bytes that lie in the target;
+- `edit()` calls that end in another order than they began: `longjmp()` out of one, or a coroutine that went on in another thread.
+
+An image from a trusted link in which a block, a flag, a final zero or the order of the keys is wrong is `damaged`: otherwise
+nobody looks at that. And two things are said once, on stderr, because they need not be a mistake: a container that takes 16 times
+the limit of its buffer, for which `try_resize()` is the better call if the count came from outside, and `pack()` of records with
+padding.
+
+With AddressSanitizer in addition, references that a change has ended are reported in the line that uses them: into what a
+container gave up, to entries of a map after an insert, and all references after the `edit()` and the bytes of `borrow()` after the
+next one. For that the memory of a scope is not used again before its end (up to 64 MB), and after each `edit()` the message moves
+to another block. This takes time and memory.
 
 ## What does not compile
 

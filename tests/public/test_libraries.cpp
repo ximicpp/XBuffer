@@ -93,14 +93,19 @@ int grow_in_another_library() {
     std::signal(SIGABRT, [](int) { std::_Exit(1); });  // CTest looks at the message, but not after a signal
     Buffer buffer;
     Model model{};
-    const lib::XStatus status = buffer.edit([](Message& unit) {
-        side_a().grow(unit, 100);
-        side_b().grow(unit, 200);
-    });
-    side::fill(model, 100);
-    side::fill(model, 200);
-    EXPECT(status);
-    test::verify(buffer, model);
+    // Small ones in the message, large ones in pieces of memory from both libraries.
+    for (const std::uint32_t items : {2u, 100u, 5000u, 10u}) {
+        const lib::XStatus status = buffer.edit([&](Message& unit) {
+            side_a().grow(unit, items);
+            side_b().grow(unit, 2 * items);
+            side_a().grow(unit, items + 1);
+        });
+        side::fill(model, items);
+        side::fill(model, 2 * items);
+        side::fill(model, items + 1);
+        EXPECT(status);
+        test::verify(buffer, model);
+    }
     return test::finish("test_libraries grow");
 }
 
