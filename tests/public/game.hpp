@@ -128,6 +128,11 @@ TEST_CLIENT_MESSAGE(game::Unit<game::Marked>, "test.Unit")
 namespace test {
 
 template <class T>
+inline constexpr bool IS_SPARE = false;
+template <auto N>
+inline constexpr bool IS_SPARE<lib::XSpare<N>> = true;
+
+template <class T>
 checker::Value content_of(const T& x) {
     if constexpr (std::is_arithmetic_v<T> || std::is_enum_v<T>) {
         std::uint64_t bits = 0;
@@ -155,8 +160,8 @@ checker::Value content_of(const T& x) {
             result.parts.push_back(content_of(element));
         }
         return result;
-    } else if constexpr (requires { x.bytes.data(); }) {  // XSpare
-        return checker::text({reinterpret_cast<const char*>(x.bytes.data()), x.bytes.size()});
+    } else if constexpr (IS_SPARE<T>) {
+        return checker::text({reinterpret_cast<const char*>(&x), sizeof(T)});
     } else {
         return std::apply([](const auto&... field) { return checker::parts({content_of(field)...}); }, fields(x));
     }
