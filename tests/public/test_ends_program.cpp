@@ -1,5 +1,5 @@
-// What ends the program: docs/rewrite/API.md says so where it does. The program starts itself once for each case and looks at
-// what the case wrote to stderr: one line of the library, and nothing of what comes after the mistake.
+// What ends the program: docs/rewrite/API.md says so where it does. Each case runs in a process of its own, and the test looks
+// at what it wrote to stderr: one line of the library, and nothing of what comes after the mistake.
 //
 //   test_ends_program [CASE]
 #include "cases.hpp"
@@ -195,8 +195,9 @@ const Case CASES[] = {
 }  // namespace
 
 int main(int argc, char** argv) {
+    test::gRun = [](const char* name) { return test::run_case(CASES, name); };
     if (argc > 1) {
-        return test::run_case(CASES, argv[1]);
+        return test::gRun(argv[1]);
     }
     test::expect_no_mistake(argv[0]);
     for (const Case& each : CASES) {

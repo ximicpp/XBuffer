@@ -364,7 +364,7 @@ void prepared_memory() {
         const auto dropped = receiver.prepare(target, 100);
         EXPECT(bool(dropped));
     }
-    test::verify(target, Model{});
+    test::verify(target, test::EMPTY<Model>);
 
     // What is refused leaves the buffer alone.
     EXPECT(target.copy_from(source));

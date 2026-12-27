@@ -271,10 +271,13 @@ void damage_is_found() {
 }  // namespace
 
 int main(int argc, char** argv) {
+    test::gRun = [](const char* name) {
+        test::run_case(ENDS_PROGRAM, name, false);
+        test::run_case(STALE, name, false);
+        return test::run_case(HINTS, name);
+    };
     if (argc > 1) {
-        test::run_case(ENDS_PROGRAM, argv[1], false);
-        test::run_case(STALE, argv[1], false);
-        return test::run_case(HINTS, argv[1]);
+        return test::gRun(argv[1]);
     }
     test::expect_no_mistake(argv[0]);
     good_images_are_sound(1);

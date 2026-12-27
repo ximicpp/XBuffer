@@ -315,7 +315,7 @@ void row(const Row& row) {
         lib::XBuffer<Message> second(std::move(subject.buffer));
         EXPECT(test::content_in(second) == test::content_of(subject.model));
         EXPECT(subject.buffer.memory_bytes() == 0);
-        EXPECT(test::content_in(subject.buffer) == test::content_of(Model{}));
+        EXPECT(test::content_in(subject.buffer) == test::content_of(test::EMPTY<Model>));
         last = std::move(second);
         EXPECT(test::content_in(last) == test::content_of(subject.model));
         subject.buffer = std::move(last);

@@ -79,7 +79,7 @@ public:
             test::verify(mBuffer, mModel);
             if (below(200) == 0) {
                 EXPECT(mBuffer.clear());
-                mModel = Model{};
+                mModel = test::EMPTY<Model>;
             }
         }
         EXPECT(mPutBack > rounds / 20);
@@ -243,7 +243,7 @@ void small_cases() {
     }
     EXPECT(image_of(buffer) == empty);
     EXPECT(image::change_of(buffer) == 0);
-    test::verify(object, Model{});
+    test::verify(object, test::EMPTY<Model>);
     // The last block of the message moves when it grows, or it would be old in front and new behind.
     EXPECT(object.reserve(1u << 14));
     for (const bool one_by_one : {true, false}) {
@@ -280,7 +280,7 @@ void small_cases() {
     }
     EXPECT(image::open_image(buffer, empty.size(), test::LARGE_LIMIT, data) == XErrc::ok);
     image::image_written(buffer, true);
-    test::verify(object, Model{});
+    test::verify(object, test::EMPTY<Model>);
 }
 
 }  // namespace
