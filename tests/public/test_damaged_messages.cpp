@@ -147,19 +147,24 @@ private:
 
     void look_at(const Bytes& bytes, const checker::Result& expected) {
         const auto view = UNTRUSTED.template view<Message>(bytes);
+        const lib::XErrc code = view.status().code();
         if (!view) {
+            // It passes over some faults, and what it stops at behind them can be a block with room to spare.
+            const bool later = expected.verdict == Verdict::damaged && code == lib::XErrc::not_compact;
             const std::string more = std::string("view refuses, the checker says ") + name_of(expected.verdict);
-            // It passes over some faults, so it can stop at a later one for another reason.
-            const bool later = expected.verdict == Verdict::damaged && view.status().code() == lib::XErrc::not_compact;
-            EXPECT_THAT(later || same(view.status().code(), expected.verdict), more + ": " + expected.reason);
+            EXPECT_THAT(same(code, expected.verdict) || later, more + ": " + expected.reason);
             return;
         }
+        EXPECT(expected.verdict != Verdict::wrong_type && expected.verdict != Verdict::over_limit);
         ++mViews[expected.verdict == Verdict::ok];
         const checker::Value content = test::content_of(*view);
         if (expected.verdict == Verdict::ok) {
             EXPECT(content == expected.content);
         }
         // Keys in the wrong order may not be found, but nobody looks for them outside the message.
+        for (const auto& item : view->bag) {
+            EXPECT(view->bag.contains(item.first) || expected.verdict != Verdict::ok);
+        }
         std::size_t found = 0;
         for (const auto& note : view->notes) {
             found += view->notes.contains(note.first);
