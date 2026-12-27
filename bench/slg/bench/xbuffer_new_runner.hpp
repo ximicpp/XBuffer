@@ -33,8 +33,12 @@ template <ToPlayers Form> class XBufferNewRunner final : public Runner {
     static constexpr xbuffer::XReceiver<xbuffer::XLink::trusted> TRUSTED{LIMIT};
     static constexpr xbuffer::XReceiver<xbuffer::XLink::untrusted> UNTRUSTED{LIMIT};
 
+    // Apart from need(), so that the check costs a branch in what is measured, as in xbuffer_runner.hpp, and not a call.
+    [[noreturn, gnu::noinline, gnu::cold]] static void fail(const char* what) {
+        throw std::runtime_error(std::string("xbuffer_new: ") + what);
+    }
     static void need(bool ok, const char* what) {
-        if (!ok) [[unlikely]] throw std::runtime_error(std::string("xbuffer_new: ") + what);
+        if (!ok) [[unlikely]] fail(what);
     }
 
     // The bytes of a message, copied out as by every other format.

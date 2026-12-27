@@ -85,7 +85,7 @@ memory = 1.10
 page_tables = 0.01
 [server.time]
 # What a player's client does with a change of what it sees. The owner of the project decided on 2026-12-27 that these two
-# may take 1.10: some tens of nanoseconds, 1.05 to 1.09 measured with GCC and Clang.
+# may take 1.10: some tens of nanoseconds, 1.03 to 1.06 measured with GCC and Clang.
 "UPW.recv" = 1.10
 "UCW.recv" = 1.10
 "*" = 1.05
