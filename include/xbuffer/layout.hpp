@@ -60,6 +60,19 @@ struct Table {
     std::uint64_t fingerprint = 0;
 };
 
+// The code for a type is written out for each container and each flag. Of more than this many, say an array of 300 texts, it is
+// a loop: otherwise a compiler takes minutes, and Clang folds no more than 256.
+constexpr std::uint32_t MANY = 32;
+// The first container that differs from this one only in its place.
+constexpr std::size_t first_like(const Table& table, std::size_t slot) {
+    const Slot& same = table.slots[slot];
+    std::size_t i = 0;
+    while (table.slots[i].element != same.element || table.slots[i].key != same.key || table.slots[i].text != same.text) {
+        ++i;
+    }
+    return i;
+}
+
 inline constexpr Type NO_KEY{Kind::record, 0, 1};
 inline constexpr Table NO_ELEMENTS{1, 1, 0, 0, 0, nullptr, nullptr, nullptr};
 

@@ -97,7 +97,7 @@ XBUFFER_INLINE void set_written(Buffer& buffer, std::uint32_t used, const FreeBl
 }
 
 inline Buffer::Buffer(const Table& type, std::size_t most) noexcept
-    : limit(static_cast<std::uint32_t>(std::min<std::size_t>(most, MAX_USED))), clean(type.message->to_players), table(&type) {}
+    : limit(static_cast<std::uint32_t>(std::min<std::size_t>(most, MAX_USED))), clean(type.message->to_players), careful(clean), table(&type) {}
 XBUFFER_COLD void scope_follows(const Buffer& from, Buffer& to) noexcept {
     if (Scope* const scope = scope_of_buffer(from)) {
         scope->buffer = &to;
@@ -117,9 +117,12 @@ XBUFFER_INLINE void take_content(Buffer& from, Buffer& to) noexcept {
     to.reserved = std::exchange(from.reserved, false);
     if (current_scope != nullptr) [[unlikely]] {
         scope_follows(from, to);
+        to.held = std::exchange(from.held, false);
+        to.careful = to.clean || to.held;
+        from.careful = from.clean;
     }
 }
-inline Buffer::Buffer(Buffer&& other) noexcept : clean(other.clean), table(other.table) { take_content(other, *this); }
+inline Buffer::Buffer(Buffer&& other) noexcept : clean(other.clean), careful(clean), table(other.table) { take_content(other, *this); }
 inline Buffer& Buffer::operator=(Buffer&& other) noexcept {
     if (this != &other) {
         if (is_open(*this)) [[unlikely]] {
@@ -327,8 +330,8 @@ XBUFFER_NOINLINE Part part_of(const Buffer& buffer, const std::byte* to, const s
 }
 
 // The elements and all that is below them have been copied with their parts. Changes the heads whose block is in another part.
-void join_below(const Buffer& buffer, const std::byte* to, const Part& part, const std::byte* from, std::uint32_t count,
-                const Table& table) noexcept {
+XBUFFER_NOINLINE void join_below(const Buffer& buffer, const std::byte* to, const Part& part, const std::byte* from,
+                                 std::uint32_t count, const Table& table) noexcept {
     const Slot* const slots_end = table.slots + table.slot_count;
     for (; count != 0; --count, from += table.size) {
         for (const Slot* slot = table.slots; slot != slots_end; ++slot) {
@@ -398,6 +401,19 @@ XBUFFER_NOINLINE bool join_pieces(Scope& scope) noexcept {
     return true;
 }
 
+// Only the content counts, not the room that the library has added.
+XBUFFER_NOINLINE XErrc compare_with_limit(Buffer& buffer) noexcept {
+    if (buffer.pieces == nullptr && buffer.used <= buffer.limit) [[likely]] {
+        return XErrc::ok;
+    }
+    if (compact_size(buffer) > buffer.limit) {
+        return XErrc::over_limit;
+    }
+    if (buffer.pieces == nullptr) {
+        static_cast<void>(tidy(buffer, Form::compact, false));
+    }
+    return XErrc::ok;
+}
 // The content is in pieces, or much of the message is not in use, or it is over the limit.
 XBUFFER_NOINLINE XErrc settle(Scope& scope) noexcept {
     Buffer& buffer = *scope.buffer;
@@ -411,17 +427,7 @@ XBUFFER_NOINLINE XErrc settle(Scope& scope) noexcept {
     } else if (!join_pieces(scope) && !move_content(buffer, Form::growing)) {
         take_all_free(scope, true, forget);   // the content stays in pieces
     }
-    if (buffer.pieces == nullptr && buffer.used <= buffer.limit) [[likely]] {
-        return XErrc::ok;
-    }
-    // Only the content counts, not the room that the library has added.
-    if (compact_size(buffer) > buffer.limit) {
-        return XErrc::over_limit;
-    }
-    if (buffer.pieces == nullptr) {
-        static_cast<void>(tidy(buffer, Form::compact, false));
-    }
-    return XErrc::ok;
+    return compare_with_limit(buffer);
 }
 XBUFFER_NOINLINE XErrc finish_scope(Scope& scope) noexcept {
     const Buffer& buffer = *scope.buffer;

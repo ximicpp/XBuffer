@@ -333,11 +333,11 @@ template <const Table& TABLE, const Type& KEY = NO_KEY>
 bool inspect_elements(Inspection& outer, const std::byte* element, std::uint32_t count) noexcept;
 
 template <const Table& TABLE, std::size_t SLOT>
-XBUFFER_INLINE bool inspect_slot(Inspection& inspection, const std::byte* element) noexcept {
+XBUFFER_INLINE bool inspect_slot(Inspection& inspection, const std::byte* place) noexcept {
     constexpr Slot slot = TABLE.slots[SLOT];
     const std::byte* data;
     std::uint32_t size;
-    const Found found = inspect_head(inspection, slot, element + slot.offset, data, size);
+    const Found found = inspect_head(inspection, slot, place, data, size);
     if (found != Found::elements) {
         return found == Found::done;
     }
@@ -353,13 +353,34 @@ XBUFFER_INLINE bool inspect_slot(Inspection& inspection, const std::byte* elemen
 template <const Table& TABLE, std::size_t... GAP, std::size_t... FLAG>
 XBUFFER_INLINE std::uint64_t inspect_bytes([[maybe_unused]] const std::byte* element, std::index_sequence<GAP...>,
                                            std::index_sequence<FLAG...>) noexcept {
-    return (std::uint64_t{0} | ... | inspect_gap(element, TABLE.gaps[GAP])) |
-           (std::uint64_t{0} | ... | inspect_flag(element, TABLE.flags[FLAG]));
+    if constexpr (TABLE.flag_count > MANY) {
+        std::uint64_t bad = 0;
+        for (std::uint32_t i = 0; i != TABLE.gap_count; ++i) {
+            bad |= inspect_gap(element, TABLE.gaps[i]);
+        }
+        for (std::uint32_t i = 0; i != TABLE.flag_count; ++i) {
+            bad |= inspect_flag(element, TABLE.flags[i]);
+        }
+        return bad;
+    } else {
+        return (std::uint64_t{0} | ... | inspect_gap(element, TABLE.gaps[GAP])) |
+               (std::uint64_t{0} | ... | inspect_flag(element, TABLE.flags[FLAG]));
+    }
 }
 template <const Table& TABLE, std::size_t... SLOT>
 XBUFFER_INLINE bool inspect_slots([[maybe_unused]] Inspection& inspection, [[maybe_unused]] const std::byte* element,
                                   std::index_sequence<SLOT...>) noexcept {
-    return (inspect_slot<TABLE, SLOT>(inspection, element) && ...);
+    if constexpr (TABLE.slot_count > MANY) {
+        static constexpr decltype(&inspect_slot<TABLE, 0>) STEPS[]{&inspect_slot<TABLE, first_like(TABLE, SLOT)>...};
+        for (std::uint32_t i = 0; i != TABLE.slot_count; ++i) {
+            if (!STEPS[i](inspection, element + TABLE.slots[i].offset)) {
+                return false;
+            }
+        }
+        return true;
+    } else {
+        return (inspect_slot<TABLE, SLOT>(inspection, element + TABLE.slots[SLOT].offset) && ...);
+    }
 }
 
 template <const Table& TABLE, const Type& KEY>
@@ -415,9 +436,8 @@ template <const Table& TABLE>
 bool reaches_elements(Reach& reach, const std::byte* element, std::uint32_t count) noexcept;
 
 template <const Table& TABLE, std::size_t SLOT>
-XBUFFER_INLINE bool reaches_slot(Reach& reach, const std::byte* element) noexcept {
+XBUFFER_INLINE bool reaches_slot(Reach& reach, const std::byte* place) noexcept {
     constexpr Slot slot = TABLE.slots[SLOT];
-    const std::byte* const place = element + slot.offset;
     const std::uint64_t word = Head::word_at(place);
     const std::uint32_t size = Head::size_at(place);
     if constexpr (slot.text != 0) {
@@ -455,28 +475,47 @@ XBUFFER_INLINE bool reaches_slot(Reach& reach, const std::byte* element) noexcep
     return true;
 }
 
-template <const Table& TABLE, std::size_t FLAG>
-XBUFFER_INLINE bool flags_are_valid(const std::byte* element) noexcept {
-    constexpr Flag flag = TABLE.flags[FLAG];
+XBUFFER_INLINE std::uint32_t values_of(const std::byte* element, const Flag& flag) noexcept {
     std::uint32_t all = 0;
     for (std::uint32_t i = 0; i != flag.count; ++i) {
         all |= load<std::uint8_t>(element + flag.offset + i);
     }
+    return all;
+}
+template <const Table& TABLE, std::size_t... FLAG>
+XBUFFER_INLINE bool flags_are_valid([[maybe_unused]] const std::byte* element, std::index_sequence<FLAG...>) noexcept {
+    std::uint32_t all = 0;
+    if constexpr (TABLE.flag_count > MANY) {
+        for (std::uint32_t i = 0; i != TABLE.flag_count; ++i) {
+            all |= values_of(element, TABLE.flags[i]);
+        }
+    } else {
+        all = (std::uint32_t{0} | ... | values_of(element, TABLE.flags[FLAG]));
+    }
     return all <= 1;
 }
-
-template <const Table& TABLE, std::size_t... SLOT, std::size_t... FLAG>
-XBUFFER_INLINE bool reaches_slots(Reach& reach, const std::byte* element, std::index_sequence<SLOT...>,
-                                  std::index_sequence<FLAG...>) noexcept {
-    return (flags_are_valid<TABLE, FLAG>(element) && ...) && (reaches_slot<TABLE, SLOT>(reach, element) && ...);
+template <const Table& TABLE, std::size_t... SLOT>
+XBUFFER_INLINE bool reaches_slots([[maybe_unused]] Reach& reach, [[maybe_unused]] const std::byte* element,
+                                  std::index_sequence<SLOT...>) noexcept {
+    if constexpr (TABLE.slot_count > MANY) {
+        static constexpr decltype(&reaches_slot<TABLE, 0>) STEPS[]{&reaches_slot<TABLE, first_like(TABLE, SLOT)>...};
+        for (std::uint32_t i = 0; i != TABLE.slot_count; ++i) {
+            if (!STEPS[i](reach, element + TABLE.slots[i].offset)) {
+                return false;
+            }
+        }
+        return true;
+    } else {
+        return (reaches_slot<TABLE, SLOT>(reach, element + TABLE.slots[SLOT].offset) && ...);
+    }
 }
 
 template <const Table& TABLE>
 XBUFFER_INLINE bool reaches_elements(Reach& outer, const std::byte* element, std::uint32_t count) noexcept {
     Reach reach = outer;  // a copy that no one else can change stays in registers
     for (const std::byte* const end = element + std::size_t{count} * TABLE.size; element != end; element += TABLE.size) {
-        if (!reaches_slots<TABLE>(reach, element, std::make_index_sequence<TABLE.slot_count>{},
-                                  std::make_index_sequence<TABLE.flag_count>{})) [[unlikely]] {
+        if (!flags_are_valid<TABLE>(element, std::make_index_sequence<TABLE.flag_count>{}) ||
+            !reaches_slots<TABLE>(reach, element, std::make_index_sequence<TABLE.slot_count>{})) [[unlikely]] {
             outer.room = reach.room;
             return false;
         }
