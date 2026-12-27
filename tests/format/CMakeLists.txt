@@ -4,13 +4,11 @@
 function(xbuffer_format_program name)
     add_executable(${name} ${name}.cpp)
     target_compile_features(${name} PRIVATE cxx_std_20)
+    # The programs count in 64 bits, which is only right on 64-bit hosts: no warnings about conversions on others.
     if(MSVC)
-        target_compile_options(${name} PRIVATE /W3)
+        target_compile_options(${name} PRIVATE /W3 $<$<EQUAL:${CMAKE_SIZEOF_VOID_P},4>:/wd4244>)
     else()
-        target_compile_options(${name} PRIVATE -Wall -Wextra -Wpedantic -Wshadow)
-        if(CMAKE_SIZEOF_VOID_P EQUAL 8)   # the programs count in 64 bits, which is only right on 64-bit hosts
-            target_compile_options(${name} PRIVATE -Wconversion)
-        endif()
+        target_compile_options(${name} PRIVATE -Wall -Wextra -Wpedantic -Wshadow $<$<EQUAL:${CMAKE_SIZEOF_VOID_P},8>:-Wconversion>)
     endif()
     set_target_properties(${name} PROPERTIES COMPILE_WARNING_AS_ERROR ON)
 endfunction()
