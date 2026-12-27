@@ -1,5 +1,5 @@
-// What ends the program: docs/rewrite/API.md says so where it does. The program starts itself once for each case and looks at
-// what the case wrote to stderr: one line of the library, and nothing of what comes after the mistake.
+// What ends the program: docs/rewrite/API.md says so where it does. Each case runs in a process of its own, and the test looks
+// at what it wrote to stderr: one line of the library, and nothing of what comes after the mistake.
 //
 //   test_ends_program [CASE]
 #include "heap.hpp"
@@ -17,6 +17,10 @@
 
 #ifdef _MSC_VER
 #include <crtdbg.h>
+#endif
+#ifndef _WIN32
+#include <sys/wait.h>
+#include <unistd.h>
 #endif
 
 namespace {
@@ -217,13 +221,11 @@ int run_case(const char* name) {
     return 0;
 }
 
-// What the program wrote to stderr, and whether it ended well.
+// What the case wrote to stderr, and whether it ended well.
+#ifdef _WIN32
 std::pair<std::string, bool> start(const std::string& program, const char* name) {
     const std::string file = program + "." + name + ".txt";
-    std::string command = "\"" + program + "\" " + name + " 2> \"" + file + "\"";
-#ifdef _WIN32
-    command = "\"" + command + "\"";
-#endif
+    const std::string command = "\"\"" + program + "\" " + name + " 2> \"" + file + "\"\"";
     const bool well = std::system(command.c_str()) == 0;
     std::string text;
     {
@@ -233,6 +235,29 @@ std::pair<std::string, bool> start(const std::string& program, const char* name)
     std::remove(file.c_str());
     return {text, well};
 }
+#else
+// Phones and emulators run a copy of the process, but they may not start a program again.
+std::pair<std::string, bool> start(const std::string&, const char* name) {
+    int ends[2];
+    REQUIRE(pipe(ends) == 0);
+    std::fflush(nullptr);
+    const pid_t child = fork();
+    if (child == 0) {
+        dup2(ends[1], STDERR_FILENO);
+        _exit(run_case(name));
+    }
+    close(ends[1]);
+    std::string text;
+    char part[256];
+    for (ssize_t bytes; (bytes = read(ends[0], part, sizeof part)) > 0;) {
+        text.append(part, static_cast<std::size_t>(bytes));
+    }
+    close(ends[0]);
+    int status = 1;
+    const bool well = child > 0 && waitpid(child, &status, 0) == child && status == 0;
+    return {text, well};
+}
+#endif
 
 }  // namespace
 

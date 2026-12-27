@@ -3,18 +3,25 @@
 #
 # Each test is a program test_NAME on the new library and test_NAME_on_2x. As long as the library is being written, a test
 # only runs once it is in `linking`; the others are compiled, so that they follow the interface.
-set(linking test_buffer test_damaged_messages test_ends_program test_held_scopes test_libraries test_model test_no_memory
-    test_operations test_receive test_scopes test_threads test_traces test_wide_records)
+set(linking test_buffer test_buffer_bare test_damaged_messages test_ends_program test_held_scopes test_libraries test_model
+    test_no_memory test_operations test_operations_bare test_operations_reflected test_receive test_receive_bare
+    test_same_bytes test_same_bytes_reflected test_scopes test_threads test_traces test_wide_records)
 set(XBUFFER_2X_DIR ${PROJECT_SOURCE_DIR} CACHE PATH "The checkout of 2.x that the tests of the public interface also run on")
+option(XBUFFER_TEST_2X "Run the tests of the public interface on 2.x too" ON)
 
 function(xbuffer_public_options target)
     target_compile_features(${target} PRIVATE cxx_std_20)
     if(MSVC)
-        target_compile_options(${target} PRIVATE /W3 /Zc:preprocessor /Zc:__cplusplus /permissive- /bigobj)
+        target_compile_options(${target} PRIVATE /W3 /bigobj)
     else()
         target_compile_options(${target} PRIVATE -Wall -Wextra)
     endif()
 endfunction()
+
+# The tests count in 64 bits, which is only right on 64-bit hosts. tests/api compiles the headers with this warning everywhere.
+if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    set(conversion -Wconversion)
+endif()
 
 # The heap of the library in the hands of the test, where the linker can do that: heap.hpp.
 function(xbuffer_public_heap target)
@@ -26,15 +33,20 @@ function(xbuffer_public_heap target)
     endif()
 endfunction()
 
-# xbuffer_public_test(NAME [SOURCE file] [NEW_ONLY] [TRANSACT | DELTA] [HEAP] [ARGUMENTS argument...])
+# xbuffer_public_test(NAME [SOURCE file] [NEW_ONLY] [TRANSACT | DELTA] [HEAP] [BARE | REFLECTED] [ARGUMENTS argument...])
 #   SOURCE    NAME.cpp if it is left out
 #   NEW_ONLY  about something that 2.x does not have
 #   TRANSACT  uses the extension, DELTA this one and deltas; the others are built with the core alone
 #   HEAP      uses heap.hpp
+#   BARE      without exceptions and without RTTI, as many clients build
+#   REFLECTED without XBUFFER_RECORD lines, where the compiler has C++26 reflection
 function(xbuffer_public_test name)
-    cmake_parse_arguments(test "NEW_ONLY;TRANSACT;DELTA;HEAP" "SOURCE" "ARGUMENTS" ${ARGN})
+    cmake_parse_arguments(test "NEW_ONLY;TRANSACT;DELTA;HEAP;BARE;REFLECTED" "SOURCE" "ARGUMENTS" ${ARGN})
     if(NOT test_SOURCE)
         set(test_SOURCE ${name}.cpp)
+    endif()
+    if(test_REFLECTED AND NOT TARGET XBuffer::reflection)
+        return()
     endif()
     if(name IN_LIST linking)
         add_executable(${name} ${test_SOURCE})
@@ -49,10 +61,17 @@ function(xbuffer_public_test name)
     target_link_libraries(${name} PRIVATE XBuffer::core $<$<BOOL:${test_TRANSACT}>:XBuffer::transact>
                                           $<$<BOOL:${test_DELTA}>:XBuffer::delta>)
     if(NOT MSVC)
-        target_compile_options(${name} PRIVATE -Wpedantic -Wshadow -Wconversion)
+        target_compile_options(${name} PRIVATE -Wpedantic -Wshadow ${conversion})
+    endif()
+    if(test_BARE)
+        xbuffer_disable_exceptions(${name})
+        target_compile_options(${name} PRIVATE $<IF:$<BOOL:${MSVC}>,/GR-,-fno-rtti>)
+    endif()
+    if(test_REFLECTED)
+        xbuffer_reflected(${name})   # tests/api
     endif()
     set_target_properties(${name} PROPERTIES COMPILE_WARNING_AS_ERROR ON)
-    if(NOT test_NEW_ONLY)
+    if(XBUFFER_TEST_2X AND NOT test_NEW_ONLY)
         add_executable(${name}_on_2x ${test_SOURCE})
         list(APPEND targets ${name}_on_2x)
         target_include_directories(${name}_on_2x SYSTEM PRIVATE ${XBUFFER_2X_DIR})
@@ -80,6 +99,7 @@ endfunction()
 
 find_package(Threads REQUIRED)
 xbuffer_public_test(test_buffer HEAP)
+xbuffer_public_test(test_buffer_bare SOURCE test_buffer.cpp NEW_ONLY HEAP BARE)
 xbuffer_public_test(test_buffer_transact SOURCE test_buffer.cpp TRANSACT HEAP)
 xbuffer_public_test(test_damaged_messages NEW_ONLY)
 xbuffer_public_test(test_deltas DELTA HEAP)
@@ -89,7 +109,12 @@ xbuffer_public_test(test_held_scopes NEW_ONLY HEAP)
 xbuffer_public_test(test_model)
 xbuffer_public_test(test_no_memory NEW_ONLY HEAP)
 xbuffer_public_test(test_operations)
+xbuffer_public_test(test_operations_bare SOURCE test_operations.cpp NEW_ONLY BARE)
+xbuffer_public_test(test_operations_reflected SOURCE test_operations.cpp NEW_ONLY REFLECTED)
 xbuffer_public_test(test_receive HEAP)
+xbuffer_public_test(test_receive_bare SOURCE test_receive.cpp NEW_ONLY HEAP BARE)
+xbuffer_public_test(test_same_bytes NEW_ONLY)
+xbuffer_public_test(test_same_bytes_reflected SOURCE test_same_bytes.cpp NEW_ONLY REFLECTED)
 xbuffer_public_test(test_scopes)
 xbuffer_public_test(test_scopes_transact SOURCE test_scopes.cpp TRANSACT)
 xbuffer_public_test(test_threads)
@@ -99,7 +124,7 @@ xbuffer_public_test(test_transactions TRANSACT HEAP)
 xbuffer_public_test(test_wide_records NEW_ONLY)
 
 # test_libraries: a program and two shared libraries, with hidden symbols and each with its own heap.
-if(test_libraries IN_LIST linking)
+if(test_libraries IN_LIST linking AND NOT CMAKE_EXE_LINKER_FLAGS MATCHES "-static")  # a static program loads no library
     set(targets test_libraries test_libraries_side_a test_libraries_side_b)
     foreach(side IN ITEMS side_a side_b)
         add_library(test_libraries_${side} SHARED library_side.cpp)
@@ -128,7 +153,10 @@ if(test_libraries IN_LIST linking)
         endif()
     endforeach()
 else()
-    xbuffer_public_test(test_libraries NEW_ONLY)
+    add_library(test_libraries OBJECT test_libraries.cpp library_side.cpp)
+    target_compile_definitions(test_libraries PRIVATE SIDE_NAME=side_a)
+    target_link_libraries(test_libraries PRIVATE XBuffer::core)
+    xbuffer_public_options(test_libraries)
 endif()
 
 add_library(test_second_file OBJECT two_files.cpp)

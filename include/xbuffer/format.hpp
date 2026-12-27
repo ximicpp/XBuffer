@@ -207,7 +207,16 @@ struct Head {
     }
     // The head was copied to another place, `moved` bytes further on, and its block stays where it is.
     XBUFFER_INLINE static std::uint64_t moved(std::uint64_t word, std::ptrdiff_t moved) noexcept {
-        return word - (static_cast<std::uint64_t>(moved) & (0 - (word & 1)));
+        if constexpr (sizeof(void*) == 8) {
+            return word - (static_cast<std::uint64_t>(moved) & (0 - (word & 1)));
+        } else {
+            return (word & 1) != 0 ? from_sum(word - static_cast<std::uint64_t>(moved)) : word;
+        }
+    }
+    // A word from a sum of distances. While a message is in pieces, its blocks can be more than 2 GiB apart on a 32-bit host:
+    // such a sum is right in its low half only.
+    XBUFFER_INLINE static std::uint64_t from_sum(std::uint64_t sum) noexcept {
+        return static_cast<std::uint64_t>(std::int64_t{static_cast<std::intptr_t>(sum)});
     }
 
     // A short string: byte 0 has the length, the characters follow.

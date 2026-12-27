@@ -384,7 +384,7 @@ void sizes() {
         copy.takes(next(sender, buffer), model);
         if (items < 100) {
             EXPECT(buffer.clear());
-            copy.takes(next(sender, buffer), Model{});
+            copy.takes(next(sender, buffer), test::EMPTY<Model>);
         }
     }
     test::gWhere.clear();
@@ -567,7 +567,7 @@ void refused_frames() {
             EXPECT(target->apply(first) == XErrc::ok);
         }
         if (target->apply(damaged) != XErrc::ok) {
-            target->model = whole ? Model{} : small;
+            target->model = whole ? test::EMPTY<Model> : small;
             test::verify(target->buffer, target->model);
         }
     }

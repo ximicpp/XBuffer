@@ -61,7 +61,11 @@ static_assert(sizeof(Piece) % BLOCK_ALIGN == 0);
 
 // A piece of up to 1 MiB stays with its thread, so most growth asks the heap for nothing but the new message. Without a
 // destructor: a static buffer can be changed after the thread's own objects are gone.
+#if defined(__MINGW32__) && defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 16
+inline constexpr std::uint32_t MAX_SPARE = 0;   // the memory of spare_piece is gone before the destructor runs: GCC bug 80816
+#else
 inline constexpr std::uint32_t MAX_SPARE = 1u << 20;
+#endif
 struct SparePiece {
     Piece* piece;
     bool ended;   // the thread is about to end

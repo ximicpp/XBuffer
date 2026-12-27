@@ -58,7 +58,7 @@ void read_together() {
     const lib::XBytes shared = aligned.bytes();
     const lib::XBuffer<T>&a = filled, &b = empty;
     in_threads([&](int) {
-        const checker::Value content = test::content_of(model), nothing = test::content_of(Model{});
+        const checker::Value content = test::content_of(model), nothing = test::content_of(test::EMPTY<Model>);
         lib::XBuffer<T> own(test::LARGE_LIMIT);
         for (int i = 0; i != 20; ++i) {
             check(test::content_in(a) == content);
@@ -143,6 +143,12 @@ Saver<Marked> gSecond;
 thread_local Saver<Message> tFirst;
 thread_local Saver<Marked> tSecond;
 
+#if defined(__MINGW32__) && defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 16
+constexpr bool THREADS_END_WELL = false;  // the memory of a thread_local object is gone before its destructor runs: GCC bug 80816
+#else
+constexpr bool THREADS_END_WELL = true;
+#endif
+
 }  // namespace
 
 int main() {
@@ -159,10 +165,12 @@ int main() {
             lib::XBuffer<Message> before;  // the library's own objects of the thread come first, and end last
             (void)before.edit([](Message& unit) { fill(unit, 100); });
         }
-        thread_local Saver<Message> third;
-        third.start();
-        tFirst.start();
-        tSecond.start();
+        if constexpr (THREADS_END_WELL) {
+            thread_local Saver<Message> third;
+            third.start();
+            tFirst.start();
+            tSecond.start();
+        }
     });
     return test::finish("test_threads");
 }

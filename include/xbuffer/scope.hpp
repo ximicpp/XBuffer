@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <type_traits>
 #include <utility>
 
 namespace xbuffer::image {
@@ -108,8 +109,9 @@ struct Scope {
 };
 struct LargeBlock {
     std::byte* next;
-    std::uint64_t bytes;
+    std::size_t bytes;
 };
+static_assert(std::has_unique_object_representations_v<LargeBlock>);   // padding would leave bytes of the stack in a message
 
 XBUFFER_THREAD Scope* current_scope = nullptr;
 

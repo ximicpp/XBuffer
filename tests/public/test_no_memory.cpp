@@ -263,7 +263,7 @@ void handler() {
         const lib::XStatus status = empty.edit([&](Message&) { ran = true; });
         EXPECT(status.code() == XErrc::no_memory && !status.applied() && !ran);
         EXPECT(empty.memory_bytes() == 0);
-        EXPECT(test::content_in(empty) == test::content_of(Model{}));
+        EXPECT(test::content_in(empty) == test::content_of(test::EMPTY<Model>));
         EXPECT(empty.borrow());  // T{}, for which no memory is needed
         test::gNoMemory = false;
         EXPECT(empty.edit([&](Message&) { ran = true; }) && ran);
@@ -355,6 +355,9 @@ void handler() {
         for (const std::size_t count : {2 * size + 1000, std::size_t{0x40000000}, std::size_t{0x7fffffff}, std::size_t{0x80000000},
                                         std::size_t{0xffffffff}, std::size_t{0xffffffff} + 1, std::size_t{0xffffffff} + 10,
                                         std::numeric_limits<std::size_t>::max() / 2 + 2, std::numeric_limits<std::size_t>::max()}) {
+            if (count < size) {
+                continue;  // a number of more than 32 bits on a 32-bit host
+            }
             EXPECT(!unit.steps.try_resize(count));
             EXPECT(!unit.lines.try_resize(count));
             EXPECT(!unit.items.try_resize(count));

@@ -12,6 +12,8 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -173,7 +175,12 @@ public:
 private:
     static void need(bool ok, const char* what) {
         if (!ok) {
+#if defined(__cpp_exceptions)
             throw std::invalid_argument(std::string("checker: ") + what);
+#else
+            std::fprintf(stderr, "checker: %s\n", what);
+            std::abort();
+#endif
         }
     }
     static TypePtr record_of(std::vector<Field> fields) {
