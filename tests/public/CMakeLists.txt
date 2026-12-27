@@ -1,16 +1,24 @@
-# Tests of include/xbuffer/ through its public interface. The same sources also run on 2.x, through on_2x.hpp: that is how
-# they were tested before the new library could run them. INTENDED_DIFFERENCES.md says where the two differ.
-#
-# Each test is a program test_NAME on the new library and test_NAME_on_2x. As long as the library is being written, a test
-# only runs once it is in `linking`; the others are compiled, so that they follow the interface.
-set(linking test_big_endian test_buffer test_buffer_bare test_buffer_transact test_damaged_messages test_debug
-    test_debug_transact test_deltas test_ends_program test_ends_program_transact test_evolution test_fixed test_format
-    test_handshake test_held_scopes test_libraries test_maps test_maps_deltas test_model test_no_memory test_operations
-    test_operations_bare test_operations_reflected test_receive test_receive_bare test_same_bytes test_same_bytes_reflected
-    test_samples test_scopes test_scopes_transact test_threads test_traces test_traces_transact test_transactions test_untyped
-    test_wide_records)
-set(XBUFFER_2X_DIR ${PROJECT_SOURCE_DIR} CACHE PATH "The checkout of 2.x that the tests of the public interface also run on")
-option(XBUFFER_TEST_2X "Run the tests of the public interface on 2.x too" ON)
+# Tests of include/xbuffer/ through its public interface. With XBUFFER_TEST_2X the same sources also run on 2.x, through
+# on_2x.hpp: a test_NAME has a test_NAME_on_2x beside it. INTENDED_DIFFERENCES.md says where the two differ.
+option(XBUFFER_TEST_2X "Run the tests of the public interface on 2.x too" OFF)
+set(XBUFFER_2X_DIR "" CACHE PATH "A checkout of 2.x for that; without one it comes from the history of this repository")
+if(XBUFFER_TEST_2X AND NOT XBUFFER_2X_DIR)
+    set(XBUFFER_2X_DIR ${CMAKE_CURRENT_BINARY_DIR}/xbuffer-2x)
+    if(NOT EXISTS ${XBUFFER_2X_DIR}/xbuffer.hpp)
+        # The last commit of 2.x, the one that bench/core/limits.toml names. A shallow clone has to fetch it.
+        set(commit afee66e245dbd28dee4a38098c55d203d205f6f4)
+        find_package(Git REQUIRED)
+        set(git ${GIT_EXECUTABLE} -C ${PROJECT_SOURCE_DIR})
+        execute_process(COMMAND ${git} cat-file -e ${commit} RESULT_VARIABLE missing ERROR_QUIET)
+        if(missing)
+            execute_process(COMMAND ${git} fetch --quiet --depth 1 origin ${commit} COMMAND_ERROR_IS_FATAL ANY)
+        endif()
+        execute_process(COMMAND ${git} archive --format=tar --output=${XBUFFER_2X_DIR}.tar ${commit}
+                        COMMAND_ERROR_IS_FATAL ANY)
+        file(ARCHIVE_EXTRACT INPUT ${XBUFFER_2X_DIR}.tar DESTINATION ${XBUFFER_2X_DIR})
+        file(REMOVE ${XBUFFER_2X_DIR}.tar)
+    endif()
+endif()
 if(CMAKE_CXX_BYTE_ORDER STREQUAL "BIG_ENDIAN")
     set(big_endian ON)
 else()
@@ -58,12 +66,8 @@ function(xbuffer_public_test name)
     if(test_REFLECTED AND NOT TARGET XBuffer::reflection)
         return()
     endif()
-    if(name IN_LIST linking)
-        add_executable(${name} ${test_SOURCE})
-        add_test(NAME ${name} COMMAND ${name} ${test_ARGUMENTS})
-    else()
-        add_library(${name} OBJECT ${test_SOURCE})
-    endif()
+    add_executable(${name} ${test_SOURCE})
+    add_test(NAME ${name} COMMAND ${name} ${test_ARGUMENTS})
     set(targets ${name})
     if(test_DELTA)
         set(test_TRANSACT ON)
@@ -156,7 +160,7 @@ xbuffer_public_test(test_wide_records NEW_ONLY)
 
 # test_libraries: a program and two shared libraries, with hidden symbols and each with its own heap. test_libraries_deltas is
 # the same with transactions and deltas.
-if(test_libraries IN_LIST linking AND NOT CMAKE_EXE_LINKER_FLAGS MATCHES "-static")  # a static program loads no library
+if(NOT CMAKE_EXE_LINKER_FLAGS MATCHES "-static")  # a static program loads no library
     set(targets)
     foreach(test IN ITEMS test_libraries test_libraries_deltas)
         foreach(side IN ITEMS side_a side_b)

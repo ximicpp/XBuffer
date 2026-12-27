@@ -14,6 +14,7 @@
 #
 # The schema is include/gs/game_schema.hpp.
 
+find_package(Threads REQUIRED)
 # What the schema, the servers and the client core use of the library.
 set(gs_library XBuffer::core XBuffer::evolution XBuffer::transact XBuffer::delta XBuffer::handshake)
 

@@ -12,3 +12,4 @@
 #include <xbuffer/string.hpp>
 #include <xbuffer/type.hpp>
 #include <xbuffer/vector.hpp>
+#include <xbuffer/version.hpp>

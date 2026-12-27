@@ -1,8 +1,6 @@
-# Windows x64 on Linux with MinGW-w64 GCC and libstdc++. GCC 16 builds the reflection library too, an older one
-# C++20 and C++23. The programs are linked statically (CMakeLists.txt).
+# Windows x64 on Linux with MinGW-w64 GCC and libstdc++. The programs are linked statically (CMakeLists.txt).
 #
-#   cmake -S . -B build/mingw -G Ninja [-DXBUFFER_CXX_STANDARD=20] \
-#         -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/mingw-w64-x86_64.cmake
+#   cmake -S . -B build/mingw -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/mingw-w64-x86_64.cmake
 #
 # The compiler is searched in $XBUFFER_MINGW_ROOT/bin, /opt/mingw-gcc16/bin and PATH. It must have POSIX threads
 # (Debian and Ubuntu: the one with the suffix -posix): the other has no std::thread.

@@ -1,6 +1,5 @@
-// SLG prototype: FlatBuffers over the std model.
-// decode = Verifier + copy into std types (equivalent to UnPack); encode = build from std types.
-// read_report_direct reads a report in place without unpacking (scenario D control).
+// FlatBuffers over the model of std containers: encode builds a buffer from the objects, decode runs the Verifier and copies
+// into the objects, as UnPack does.
 #pragma once
 #include <cstdint>
 #include <span>
@@ -119,12 +118,6 @@ inline Offset<fb::March> build(FlatBufferBuilder& b, const stdm::March& m) {
     auto t = troops(b, m.troops);
     return fb::CreateMarch(b, m.march_id, m.owner, m.from_x, m.from_y, m.to_x, m.to_y, m.eta, t);
 }
-inline Offset<fb::ShardState> build(FlatBufferBuilder& b, const stdm::ShardState& s) {
-    auto tl = structs<fb::Tile>(b, s.tiles, [](const stdm::Tile& t) { return fb::Tile(t.x, t.y, t.terrain, t.level, t.owner); });
-    auto ci = tables(b, s.cities);
-    auto ma = tables(b, s.marches);
-    return fb::CreateShardState(b, s.shard_id, s.tick, s.width, tl, ci, ma);
-}
 
 inline Offset<flatbuffers::Vector<Offset<fb::ViewMarch>>> marches_of(FlatBufferBuilder& b, const std::vector<stdm::ViewMarch>& ms) {
     OffScratch<Offset<fb::ViewMarch>> sc;
@@ -234,12 +227,6 @@ inline void unpack_tiles(std::vector<stdm::Tile>& o, const flatbuffers::Vector<c
         x.x = y->x(); x.y = y->y(); x.terrain = y->terrain(); x.level = y->level(); x.owner = y->owner();
     });
 }
-inline void unpack(stdm::ShardState& d, const fb::ShardState* s) {
-    d.shard_id = s->shard_id(); d.tick = s->tick(); d.width = s->width();
-    unpack_tiles(d.tiles, s->tiles());
-    unpack_vec(d.cities, s->cities(), [](stdm::City& x, const fb::City* y) { unpack(x, y); });
-    unpack_vec(d.marches, s->marches(), [](stdm::March& x, const fb::March* y) { unpack(x, y); });
-}
 
 inline void unpack(stdm::ViewMarch& x, const fb::ViewMarch* y) {
     x.id = y->id(); x.owner = y->owner(); x.x0 = y->x0(); x.y0 = y->y0(); x.x1 = y->x1(); x.y1 = y->y1(); x.t0 = y->t0(); x.t1 = y->t1();
@@ -279,77 +266,46 @@ template <class T> struct table_of;
 template <> struct table_of<stdm::PlayerState> { using type = fb::PlayerState; };
 template <> struct table_of<stdm::PlayerPatch> { using type = fb::PlayerPatch; };
 template <> struct table_of<stdm::BattleMsg> { using type = fb::BattleMsg; };
-template <> struct table_of<stdm::ShardState> { using type = fb::ShardState; };
-template <> struct table_of<stdm::Report> { using type = fb::Report; };
 template <> struct table_of<stdm::ViewSnapshot> { using type = fb::ViewSnapshot; };
 template <> struct table_of<stdm::ViewDelta> { using type = fb::ViewDelta; };
-template <> struct table_of<stdm::March> { using type = fb::March; };   // UL orders (uplink.hpp)
+template <> struct table_of<stdm::March> { using type = fb::March; };
 
 } // namespace slg::fbconv
 
 namespace slg {
 
-// Verify = false ("flatbuffers_noverify") skips the Verifier: a diagnostic format for
-// the "opponent does not validate" column, not in the default format list.
-template <bool Verify> struct FlatBuffersFormatT {
-    static constexpr const char* name = Verify ? "flatbuffers" : "flatbuffers_noverify";
-    using Wire = flatbuffers::DetachedBuffer;
-    static std::span<const uint8_t> bytes(const Wire& w) { return {w.data(), w.size()}; }
-
-    template <class T> static Wire encode(const T& v) {
-        flatbuffers::FlatBufferBuilder b(1024);
-        b.Finish(fbconv::build(b, v));
-        return b.Release();
+// Verify = false ("flatbuffers_noverify") leaves the Verifier out.
+template <bool Verify> class FlatBuffersFormatT {
+    template <class Build> std::span<const uint8_t> write(int slot, Build&& build) {
+        flatbuffers::FlatBufferBuilder& b = out_[slot];
+        b.Clear();
+        b.Finish(build(b));
+        return {b.GetBufferPointer(), b.GetSize()};
     }
-    static Wire encode_battle_request(int64_t id, int64_t seed, const stdm::Army& a, const stdm::Army& d) {
-        static const stdm::Report empty{};
-        flatbuffers::FlatBufferBuilder b(1024);
-        b.Finish(fbconv::build_battle(b, id, seed, 0, a, d, empty));
-        return b.Release();
-    }
-    // Reuse protocol: one builder per slot, Clear()ed per message.
-    struct Reuse {
-        flatbuffers::FlatBufferBuilder slot[kSlots];
-        template <class T> std::span<const uint8_t> encode(int s, const T& v) {
-            auto& b = slot[s];
-            b.Clear();
-            b.Finish(fbconv::build(b, v));
-            return {b.GetBufferPointer(), b.GetSize()};
-        }
-        std::span<const uint8_t> encode_battle_request(int s, int64_t id, int64_t seed, const stdm::Army& a, const stdm::Army& d) {
-            static const stdm::Report empty{};
-            auto& b = slot[s];
-            b.Clear();
-            b.Finish(fbconv::build_battle(b, id, seed, 0, a, d, empty));
-            return {b.GetBufferPointer(), b.GetSize()};
-        }
-        template <class T> void decode(std::span<const uint8_t> in, T& v) { FlatBuffersFormatT::decode(in, v); }
-        // Storage receive: run the Verifier and keep the bytes (no unpack).
-        template <class T> void store_check(std::span<const uint8_t> in, T&) { (void)verified_root<T>(in); }
-    };
-
     template <class T> static const typename fbconv::table_of<T>::type* verified_root(std::span<const uint8_t> in) {
         using F = typename fbconv::table_of<T>::type;
-        // Default verifier limits are too small for a large shard; raise depth/table limits.
+        // The default limits of the Verifier are too small for a large map shard.
         if constexpr (Verify) {
             flatbuffers::Verifier v(in.data(), in.size(), 64, 100000000);
             if (!v.VerifyBuffer<F>(nullptr)) throw std::runtime_error("flatbuffers: verification failed");
         }
         return flatbuffers::GetRoot<F>(in.data());
     }
-    template <class T> static void decode(std::span<const uint8_t> in, T& v) { fbconv::unpack(v, verified_root<T>(in)); }
 
-    // Scenario D control: verify, then query the report in place (no unpack).
-    static uint64_t read_report_direct(std::span<const uint8_t> in) {
-        const fb::Report* r = verified_root<stdm::Report>(in);
-        uint64_t even_damage = 0, skill_hits = 0;
-        if (const auto* ev = r->events())
-            for (auto it = ev->begin(); it != ev->end(); ++it) {
-                if ((it->hero_id() & 1) == 0) even_damage += uint64_t(it->damage());
-                if (it->skill_id() % 7 == 0) ++skill_hits;
-            }
-        return even_damage * 1000003ull + skill_hits * 31ull + (r->summary() ? r->summary()->size() : 0);
+public:
+    static constexpr const char* name = Verify ? "flatbuffers" : "flatbuffers_noverify";
+    template <class T> std::span<const uint8_t> encode(int slot, const T& v) {
+        return write(slot, [&](auto& b) { return fbconv::build(b, v); });
     }
+    std::span<const uint8_t> encode_battle_request(int slot, int64_t id, int64_t seed, const stdm::Army& a, const stdm::Army& d) {
+        static const stdm::Report empty{};
+        return write(slot, [&](auto& b) { return fbconv::build_battle(b, id, seed, 0, a, d, empty); });
+    }
+    template <class T> void decode(std::span<const uint8_t> in, T& v) { fbconv::unpack(v, verified_root<T>(in)); }
+    template <class T> void store_check(std::span<const uint8_t> in, T&) { (void)verified_root<T>(in); }
+
+private:
+    flatbuffers::FlatBufferBuilder out_[kSlots];
 };
 using FlatBuffersFormat = FlatBuffersFormatT<true>;
 

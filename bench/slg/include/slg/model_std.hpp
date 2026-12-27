@@ -1,6 +1,5 @@
-// SLG prototype: domain model on std containers.
-// Used by the cereal, protobuf and FlatBuffers paths (each decodes into these
-// types, runs the shared game logic, and encodes back) and by the trace generator.
+// The model of the game with std containers, for the formats that decode into plain objects and for the generator of the
+// world.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -12,9 +11,7 @@
 #include <vector>
 
 namespace slg::stdm {
-// A sorted flat map (one vector of pairs ordered by key), the same structure as
-// XBuffer's and cista's maps (fairness review 2026-11-03). Written here so the
-// std model needs no extra dependency.
+// One vector of pairs in the order of their keys, the same kind of map as those of XBuffer and of model_cista.hpp.
 template <class K, class V> class smap {
 public:
     using key_type = K;
@@ -150,9 +147,7 @@ struct ShardState {
     std::vector<March> marches;
 };
 
-// Demo case set, scenario E (view.hpp): units inside one client's viewport.
-// A map unit as the client sees it (city, army, resource point): the fields a real SLG
-// map entity carries, with strings, a nested commander and three lists.
+// A unit of the map as a client sees it (city, army, resource point): view.hpp.
 struct UnitHero { int32_t id{}; int32_t level{}; int32_t star{}; int32_t skin{}; };
 struct ViewUnit {
     int32_t id{}; int32_t kind{}; int32_t owner{}; int32_t alliance{}; int32_t x{}; int32_t y{}; int32_t hp{}; int32_t max_hp{}; int32_t state{}; int32_t level{}; int32_t faction{}; int32_t flags{}; int32_t speed{}; int32_t attack{}; int32_t defense{}; int32_t morale{}; int32_t load{}; int32_t icon{}; int32_t skin{}; int32_t banner{}; int32_t title{}; int32_t vip{}; int32_t rank{}; int32_t slots{};

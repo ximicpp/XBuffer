@@ -1,16 +1,14 @@
 #!/usr/bin/env bash
-# Builds the library's tests for one target, runs them all with CTest and checks the wire corpus of
-# tests/test_cross_compiler_wire.cpp.
+# Builds the library's tests for one target and runs them all with CTest.
 #
-#   tools/native_targets.sh TARGET [--std 20|23|26] [--build DIR] [--ref DIR | --write-ref DIR] [-j N] [CMake arguments]
+#   tools/native_targets.sh TARGET [--build DIR] [--read FILE] [--write FILE] [-j N] [CMake arguments]
 #
-# TARGET       host: the host's compiler; otherwise a file of cmake/toolchains/ without .cmake. Its first
-#              lines name the tools it needs and how CTest runs the programs (wine, qemu, a simulator).
-# --ref        a corpus that another build wrote: this build must load it, and write and edit the same
-#              cases to the same bytes
-# --write-ref  write the corpus of this build; on a little-endian host
+# TARGET   host: the host's compiler; otherwise a file of cmake/toolchains/ without .cmake. Its first lines name the tools
+#          that it needs and how CTest runs the programs (wine, qemu, a simulator).
+# --write  leave the messages of this target in FILE (tests/public/test_same_bytes.cpp)
+# --read   take those that another target left there: this one must go on with them and come to the same bytes
 #
-# Default: C++20, build/native-TARGET-c++STD, all cores. The logs stay in the build directory.
+# Default: build/native-TARGET, all cores. The logs stay in the build directory.
 # Runs under the bash 3.2 of macOS too (an empty array needs ${a[@]+"${a[@]}"}).
 set -euo pipefail
 
@@ -18,13 +16,12 @@ usage() { awk 'NR > 1 { if (!/^#/) exit; print }' "$0" >&2; exit 2; }
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 TARGET=${1:-}; [[ -n $TARGET && $TARGET != -* ]] || usage
 shift
-STD=20 BUILD='' REF='' WRITE='' JOBS=$(getconf _NPROCESSORS_ONLN) ARGS=()
+BUILD='' READ='' WRITE='' JOBS=$(getconf _NPROCESSORS_ONLN) ARGS=()
 while (( $# )); do
     case $1 in
-        --std) STD=$2; shift 2 ;;
         --build) BUILD=$2; shift 2 ;;
-        --ref) REF=$(cd "$2" && pwd); shift 2 ;;
-        --write-ref) mkdir -p "$2"; WRITE=$(cd "$2" && pwd); shift 2 ;;
+        --read) READ=$(cd "$(dirname "$2")" && pwd)/$(basename "$2"); shift 2 ;;
+        --write) mkdir -p "$(dirname "$2")"; WRITE=$(cd "$(dirname "$2")" && pwd)/$(basename "$2"); shift 2 ;;
         -j) JOBS=$2; shift 2 ;;
         *) ARGS+=("$1"); shift ;;
     esac
@@ -41,7 +38,7 @@ if [[ $TARGET != host ]]; then
     ARGS+=("-DCMAKE_TOOLCHAIN_FILE=$toolchain")
 fi
 if command -v ninja > /dev/null; then ARGS+=(-G Ninja); fi
-BUILD=${BUILD:-$REPO/build/native-$TARGET-c++$STD}
+BUILD=${BUILD:-$REPO/build/native-$TARGET}
 mkdir -p "$BUILD"
 BUILD=$(cd "$BUILD" && pwd)
 
@@ -49,15 +46,15 @@ step() {   # NAME COMMAND...: its output goes to NAME.log
     local name=$1; shift
     "$@" > "$BUILD/$name.log" 2>&1 || { tail -n 60 "$BUILD/$name.log"; echo "$TARGET: $name failed, see $BUILD/$name.log"; exit 1; }
 }
-step configure cmake -S "$REPO" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release "-DXBUFFER_CXX_STANDARD=$STD" ${ARGS[@]+"${ARGS[@]}"}
+step configure cmake -S "$REPO" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release ${ARGS[@]+"${ARGS[@]}"}
 step build cmake --build "$BUILD" --parallel "$JOBS"
 step ctest ctest --test-dir "$BUILD" --no-tests=error --output-on-failure --timeout 1800 --parallel "$JOBS"
-corpus=''
-if [[ -n $REF$WRITE ]]; then
+messages=''
+if [[ -n $READ$WRITE ]]; then
     # The command as CTest runs it, with its emulator.
-    wire=$(ctest --test-dir "$BUILD" --show-only=json-v1 | python3 -c 'import json, shlex, sys
-print(*(shlex.join(t["command"]) for t in json.load(sys.stdin)["tests"] if t["name"] == "test_cross_compiler_wire"))')
-    if [[ -n $REF ]]; then eval "step corpus $wire --read '$REF'"; corpus=', the corpus of the reference build loads and is the same bytes here'; fi
-    if [[ -n $WRITE ]]; then eval "step write-corpus $wire --write '$WRITE'"; corpus="$corpus, corpus written"; fi
+    program=$(ctest --test-dir "$BUILD" --show-only=json-v1 | python3 -c 'import json, shlex, sys
+print(*(shlex.join(t["command"]) for t in json.load(sys.stdin)["tests"] if t["name"] == "test_same_bytes"))')
+    if [[ -n $READ ]]; then eval "step read $program --read '$READ'"; messages=', the messages of the other target give the same bytes'; fi
+    if [[ -n $WRITE ]]; then eval "step write $program --write '$WRITE'"; messages="$messages, messages written"; fi
 fi
-echo "$TARGET C++$STD: $(grep -E '^[0-9]+% tests passed' "$BUILD/ctest.log")$corpus"
+echo "$TARGET: $(grep -E '^[0-9]+% tests passed' "$BUILD/ctest.log")$messages"

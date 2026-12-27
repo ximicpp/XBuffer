@@ -1,8 +1,7 @@
-# iPhone (arm64, iOS 15+) with Xcode's Apple clang and the iphoneos SDK, C++20 or C++23. A phone runs no
+# iPhone (arm64, iOS 15+) with Xcode's Apple clang and the iphoneos SDK. A phone runs no
 # command-line programs, so this builds only.
 #
-#   cmake -S . -B build/iphone -G Ninja -DXBUFFER_CXX_STANDARD=20 \
-#         -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/ios-device.cmake
+#   cmake -S . -B build/iphone -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/ios-device.cmake
 set(CMAKE_SYSTEM_NAME iOS)
 set(CMAKE_OSX_SYSROOT iphoneos)
 set(CMAKE_OSX_ARCHITECTURES arm64)

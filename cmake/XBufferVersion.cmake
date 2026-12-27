@@ -1,5 +1,5 @@
 # The version is in the file XBUFFER_VERSION (without the prefix a case-insensitive file system would take it for the
-# standard header <version>), and a second time in xbuffer_version.hpp; test_version compares the two.
+# standard header <version>), and a second time in xbuffer/version.hpp; tools/check_repo.py compares the two.
 # A release is MAJOR.MINOR.PATCH; a prerelease adds -(alpha|beta|preview|rc).NUMBER.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/../XBUFFER_VERSION")
 file(STRINGS "${CMAKE_CURRENT_LIST_DIR}/../XBUFFER_VERSION" XBUFFER_VERSION_FULL)

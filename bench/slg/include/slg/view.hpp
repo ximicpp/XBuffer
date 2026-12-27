@@ -1,82 +1,35 @@
-// SLG benchmark, demo case set (SLG_CASES=demo): server -> client map data.
+// What a server sends its clients of the map.
 //
-// A client sees one screen of the map, a 512 x 384 viewport. What it holds of
-// the map is exactly what lies in that rectangle: the tiles under it (32 x 32
-// px each, about 17 x 13 of them), the units standing in it (cities, stationed
-// troops, resource points; 40 fields each, see WorldUnit) and the marches whose
-// line crosses it. A march is a
-// line record (start, end, start tick, arrival tick); the client interpolates,
-// so a march changes only when it starts, is recalled or arrives.
+// A client sees one screen of the map, 512 x 384. What it holds of the map is what lies in that rectangle: the tiles under
+// it (32 x 32 each, about 17 x 13 of them), the units standing in it (WorldUnit, 40 fields) and the marches whose line
+// crosses it. A march is a line with a start and an arrival; the client interpolates, so a march changes only when it
+// starts, is recalled or arrives.
 //
-// Two cases (ViewCases):
-//   browse (class 2, key EB) - every client keeps dragging its viewport (or
-//            jumps elsewhere now and then) and every tick pulls everything in
-//            the new rectangle in full. The world changes at the peace rate, so
-//            this is almost all full snapshots.
-//   static (class 3, keys UP / UC / US) - clients do not move. After one full
-//            pull (untimed), each tick the server sends each client the changes
-//            inside its viewport only: units that changed, entered or left,
-//            marches that started, changed or left, tiles whose owner changed.
-//            Three change rates (Rate):
-//     peace  - a few unit events per tick (captured: owner, names, alliance;
-//              state and its timer; a skirmish: hp, troops, wounded, power; a
-//              buff gained, lost or refreshed; a level-up), a few tile owner
-//              changes and march turnover (the main case);
-//     combat - peace plus two battle zones where every engaged unit changes
-//              every tick (a 1 s battle round) and 1/16 of the zone's tiles
-//              change owner (reference);
-//     stress - a quarter of all units move every tick, 1/16 change hp, 1/16
-//              change state, 1/64 of the tiles change owner (upper bound, report
-//              only).
+// Two kinds of cases (ViewCases):
+//   browse (EB)            every client drags its view, or jumps elsewhere now and then, and pulls all that is in the new
+//                          rectangle each tick.
+//   static (UP, UC, US)    clients stand still. Each tick the server sends what changed in a view: units that changed,
+//                          entered or left, marches that started, changed or left, tiles with a new owner. Three rates:
+//     peace   a few units change per tick (owner, state, a skirmish, a buff, a level), a few tiles, some marches
+//     combat  peace, and two battle zones in which every unit changes every tick and 1 in 16 tiles changes its owner
+//     stress  a quarter of all units move every tick, 1 in 16 changes hp, 1 in 16 its state, 1 in 64 tiles its owner
 //
-// The world, the clients' movement and the server's bookkeeping of what each
-// client holds are plain game-server code, the same in every runner, and not
-// timed. Timed, per format (run_view_case):
-//   EB.send   fill one client's viewport snapshot from the world and encode it
-//             (the spatial query of what lies in the viewport is bookkeeping,
-//             untimed, as the tracker's work is for U*)
-//   EB.recv   the client receives it (the format's checked receive) and reads
-//             every tile, unit and march
-//   EBW.recv  the same, into one view reused for every pull (one real device
-//             holds one view, warm in cache; EB.recv's views, one per
-//             simulated client, are cold when their client pulls again)
-//   U*.send   fill one client's viewport delta from the bookkeeping and encode it
-//   U*.recv   the client receives the delta
-//   U*.apply  it applies the delta to its held view (through its id index)
-//   U*W.recv  (2026-11-04, scoring V3) one device that holds one view, warm: the
-//             deliveries of clients 0..kWarmDevices-1 in this cycle, replayed after
-//             the cycle, each client's into its own copy of its view (receive +
-//             apply, as U*.recv + U*.apply, timed per delivery like them). Before
-//             each delivery the device reads its whole view (untimed: the client
-//             draws it every frame), so the view is warm as on a real device;
-//             count U*W.deliveries. N*W.recv the same for the native deltas.
-//   EBZ.send, U*Z.send, N*Z.send  (scoring V3) zstd level 3 of each wire the server
-//             sends (one frame per message, context reused, no dictionary), timed
-//             apart from *.send, after the round, so it does not evict the timed
-//             stages' working set; send + compress = *.send + *Z.send. Own prefix so
-//             per-case totals (pool_v4, the perf gate) are unchanged. Sizes in the
-//             *_zstd byte keys.
-// XBuffer native, keys N*: the server keeps each
-// client's view as an XUntypedBuffer, mutates it in place (N*.send) and writes the
-// delta against that client's baseline (N*.diff); the client patches and
-// verifies (N*.recv) and reads in place.
-// XBuffer native browse (2026-11-05, report only), keys NB: the same for the
-// browse case. The server keeps each client's view, moves it with the client's
-// rectangle every tick (units and marches that entered, changed or left; tiles
-// that entered or left, tile owners that changed; tiles sit in a ring of slots
-// so a tile keeps its slot while the view pans) and writes the delta: NB.send
-// (slots + mutation) + NB.diff, NB.recv (patch + verify), NBW.recv (warm single
-// devices, as N*W), NBZ.send / NB.delta_zstd (zstd 3 per message), NBZS
-// (streaming), NB.deliveries. Run in a pass of its own after EB's, so EB's
-// stages keep their range; SLG_NATIVE_OFF=1 drops it.
+// The world, the clients' movement and the record of what each client holds are the same code for every format, and not
+// timed. Timed (run_view_case):
+//   EB.send    fill the message from the world and encode it; finding what lies in the view is not timed
+//   EB.recv    the client receives it with the checks of the format and reads every tile, unit and march
+//   EBW.recv   the same into one view that is reused for every pull, as one device holds one view, warm in its cache. The
+//              views of EB.recv, one per client, are cold when their client pulls again
+//   U*.send    fill the change from the record of what changed and encode it
+//   U*.recv    the client receives the change
+//   U*.apply   and applies it to its view, through its index by id
+//   U*W.recv   both of them on a device that holds one view: what clients 0 to 15 got in this cycle, once more after the
+//              cycle, each into its own copy of its view. The device reads its whole view before each (not timed), as it
+//              draws it every frame
 #pragma once
 #include <algorithm>
 #include <functional>
 #include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <map>
-#include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -84,9 +37,7 @@
 #include <vector>
 #include "generic.hpp"
 #include "flat_held_index.hpp"
-#if SLG_WITH_COMPRESSION
-#include <zstd.h>
-#endif
+#include "runner.hpp"
 
 namespace slg {
 
@@ -155,17 +106,6 @@ template <class V> std::size_t tile_pos(const V& v, int32_t tx, int32_t ty) {
     X(rank) X(slots) X(power) X(state_end) X(shield_end) X(cooldown_end) X(last_update) X(kills) \
     X(in_battle) X(shielded) X(hidden)
 
-// Dirty flag bit of each ViewUnit field: SLG_VUNIT_SCALARS order, then the rest.
-namespace dbit {
-enum : int {
-#define SLG_X(f) f,
-    SLG_VUNIT_SCALARS(SLG_X)
-#undef SLG_X
-    name, alliance_tag, owner_name, commander, heroes, troops, buffs
-};
-}
-#define SLG_D(f) (uint64_t(1) << dbit::f)
-
 struct WorldHero { int32_t id{}; int32_t level{}; int32_t star{}; int32_t skin{}; };
 struct WorldTroop { int32_t type{}; int32_t count{}; int32_t wounded{}; };
 struct WorldBuff { int32_t id{}; int32_t stacks{}; int64_t expire_ms{}; };
@@ -183,8 +123,6 @@ struct WorldUnit {
     std::vector<WorldBuff> buffs;
     int32_t vx{}; int32_t vy{};     // world only: velocity (stress)
     uint32_t ver = 0;               // world only: bumped on every change (server bookkeeping)
-    uint64_t dirty = 0;             // world only: SLG_D bits of the fields changed in tick dirty_tick
-    int64_t dirty_tick = -1;
 };
 
 // Copies of a unit between any two models (std, cista, XBuffer, the world).
@@ -286,16 +224,14 @@ public:
 
     void tick() {
         ++tick_;
-        changed_.clear();
-        changed_tiles_.clear();
         Rng& r = tick_rng_;
         if (rate_ == Rate::Stress) {
             for (auto& u : units_) {
                 const int32_t k = r.below(16);
-                if (k == 0) { u.hp = u.hp > 10 ? u.hp - r.range(1, 10) : u.hp + 500; hit_troop(r, u); touch(u, SLG_D(hp) | SLG_D(troops) | SLG_D(power)); }
-                else if (k == 1) { set_state(r, u); touch(u, SLG_D(state) | SLG_D(state_end)); }
+                if (k == 0) { u.hp = u.hp > 10 ? u.hp - r.range(1, 10) : u.hp + 500; hit_troop(r, u); touch(u); }
+                else if (k == 1) { set_state(r, u); touch(u); }
                 if (u.state != 0) continue;   // state 0 = moving: about a quarter of the units
-                u.x += u.vx; u.y += u.vy; touch(u, SLG_D(x) | SLG_D(y));
+                u.x += u.vx; u.y += u.vy; touch(u);
                 if (u.x < 0 || u.x >= kMapSize) { u.vx = -u.vx; u.x = u.x < 0 ? -u.x : 2 * kMapSize - 1 - u.x; }
                 if (u.y < 0 || u.y >= kMapSize) { u.vy = -u.vy; u.y = u.y < 0 ? -u.y : 2 * kMapSize - 1 - u.y; }
             }
@@ -305,25 +241,19 @@ public:
             const int events = std::max(1, int(units_.size()) / 500);
             for (int e = 0; e < events; ++e) {
                 auto& u = units_[std::size_t(r.below(int32_t(units_.size())))];
-                uint64_t d = 0;
                 switch (r.below(5)) {
-                case 0:                                                 // captured
-                    set_owner(r, u);
-                    d = SLG_D(owner) | SLG_D(owner_name) | SLG_D(alliance) | SLG_D(alliance_tag);
-                    break;
-                case 1: set_state(r, u); d = SLG_D(state) | SLG_D(state_end); break;   // starts gathering, garrisons, ...
-                case 2:                                                 // skirmish
+                case 0: set_owner(r, u); break;      // captured
+                case 1: set_state(r, u); break;      // starts gathering, garrisons, ...
+                case 2:                              // skirmish
                     u.hp = u.hp > 50 ? u.hp - r.range(1, 50) : u.hp + 500;
                     hit_troop(r, u);
-                    d = SLG_D(hp) | SLG_D(troops) | SLG_D(power);
                     break;
-                case 3: change_buff(r, u); d = SLG_D(buffs); break;    // buff gained, lost or refreshed
-                default:                                                // levels up
+                case 3: change_buff(r, u); break;    // a buff gained, lost or refreshed
+                default:                             // levels up
                     ++u.level; u.power += r.range(100, 5000); u.commander.level = std::min(u.commander.level + 1, 60);
-                    d = SLG_D(level) | SLG_D(power) | SLG_D(commander);
                     break;
                 }
-                touch(u, d);
+                touch(u);
             }
             // 1 tile in 1024 changes owner (occupied, abandoned).
             for (int e = 0; e < int(tiles_.size()) / 1024; ++e) take_tile(r.below(int32_t(tiles_.size())), r);
@@ -336,10 +266,9 @@ public:
                     hit_troop(r, u);
                     u.morale = std::max(0, u.morale - r.below(3));
                     u.kills += r.below(20);
-                    uint64_t d = SLG_D(hp) | SLG_D(in_battle) | SLG_D(troops) | SLG_D(power) | SLG_D(morale) | SLG_D(kills);
-                    if (r.below(8) == 0) { set_state(r, u); d |= SLG_D(state) | SLG_D(state_end); }
-                    if (r.below(16) == 0) { change_buff(r, u); d |= SLG_D(buffs); }
-                    touch(u, d);
+                    if (r.below(8) == 0) set_state(r, u);
+                    if (r.below(16) == 0) change_buff(r, u);
+                    touch(u);
                 }
                 for (int32_t t : zone_tiles_) if (r.below(16) == 0) take_tile(t, r);
             }
@@ -394,29 +323,14 @@ public:
     }
 
     const WorldUnit& unit(int32_t i) const { return units_[std::size_t(i)]; }
-    // Fields of unit i changed in the current tick (SLG_D bits): server
-    // bookkeeping, as a game server's dirty flags, set where the world
-    // changes the unit.
-    uint64_t dirty(int32_t i) const { const WorldUnit& u = units_[std::size_t(i)]; return u.dirty_tick == tick_ ? u.dirty : 0; }
     const WorldMarch& march(int32_t i) const { return marches_[std::size_t(i)]; }
     int32_t march_count() const { return int32_t(marches_.size()); }
     const WorldTile& tile(int32_t tx, int32_t ty) const { return tiles_[std::size_t(ty * kTiles + tx)]; }
     int64_t tick_no() const { return tick_; }
     const ViewScale& scale() const { return *vs_; }
-    // World unit indices changed in the current tick, first change order
-    // (server bookkeeping, as dirty(): a game server's dirty set). Untimed.
-    const std::vector<int32_t>& changed_units() const { return changed_; }
-    // Tiles whose owner changed in the current tick (ty * kTiles + tx), the
-    // same kind of bookkeeping. Untimed.
-    const std::vector<int32_t>& changed_tiles() const { return changed_tiles_; }
 
 private:
-    // A change to u in this tick (the fields `bits`; last_update always).
-    void touch(WorldUnit& u, uint64_t bits) const {
-        ++u.ver; u.last_update = tick_;
-        if (u.dirty_tick != tick_) { u.dirty = 0; u.dirty_tick = tick_; changed_.push_back(int32_t(&u - units_.data())); }
-        u.dirty |= bits | SLG_D(last_update);
-    }
+    void touch(WorldUnit& u) const { ++u.ver; u.last_update = tick_; }
     static std::string owner_name_of(int32_t owner) {
         std::string d = std::to_string(owner);
         return "lord_" + std::string(7 - std::min<std::size_t>(7, d.size()), '0') + d;   // 12 bytes
@@ -473,7 +387,6 @@ private:
     void take_tile(int32_t t, Rng& r) {
         auto& x = tiles_[std::size_t(t)];
         x.owner = r.below(4) ? 1 + r.below(5000) : 0;
-        if (x.changed != tick_) changed_tiles_.push_back(t);
         x.changed = tick_;
     }
     int duration() const { return rate_ == Rate::Peace ? 30 : rate_ == Rate::Combat ? 15 : 10; }
@@ -521,8 +434,6 @@ private:
     int32_t zones_[2][2]{};
     int32_t next_march_ = 1;
     std::vector<ViewClient> clients_;
-    mutable std::vector<int32_t> changed_;
-    std::vector<int32_t> changed_tiles_;
     std::vector<std::vector<int32_t>> ucell_, mcell_;
     mutable std::vector<uint32_t> mstamp_;
     mutable uint32_t mgen_ = 0;
@@ -800,124 +711,30 @@ template <class V, class D> void apply_delta(V& v, HeldIndex& at, const D& d) {
 
 // ---- the driver ---------------------------------------------------------------
 //
-// Ops (one per case, provided by each runner):
-//   void setup(int clients)                    held views: one per client
-//   std::size_t snap_encode(int b, auto fill)  fill(model&) then encode into send slot b (always 0)
-//   std::string_view snap_wire(int b)
-//   void snap_recv(int c, int k, int b)        receive slot b's wire into client c's held view (k = 0);
-//                                              c = clients is the warm view (EBW), so held views are clients + 1
-//   auto& held(int c, int k)                   the held view, or its buffer (look_at() and change() in generic.hpp)
-//   std::size_t delta_encode(auto fill)        fill(model&) then encode the delta
+// What a runner provides per case (Ops):
+//   std::size_t snap_encode(auto fill)       fill(message), then encode it; returns the size
+//   std::string_view snap_wire()             its bytes
+//   void snap_recv(int c)                    receive them into the view of client c. The views behind those of the clients
+//                                            are those of the warm devices
+//   auto& held(int c)                        that view, or its buffer (look_at() and change() in generic.hpp)
+//   std::size_t delta_encode(auto fill)      the same for a change
 //   std::string_view delta_wire()
-//   void delta_recv()                          receive the delta into the reused receive object
-//   void delta_recv_from(const std::string&)  the same from a stored wire (U*W replay)
-//   const auto& delta()                        that object
-// Optional: std::string_view snap_compact(int b) (XBuffer: the compact wire, for bytes only).
-// Optional native delta (XBuffer), keys N*; every
-// client c has its own server-side view and baseline:
-//   void n_view(int c, const MapWorld&, const ViewRect&)   lay out the view's rect and tiles (untimed)
-//   void n_plan(int c, const MapWorld&, const DeltaPlan&)  which slot each change uses (timed in N*.send)
-//   void n_update(int c, const MapWorld&, const DeltaPlan&, int64_t id)   mutate the server's view
-//   std::size_t n_diff(int c)                  save_delta_into against the client's baseline
-//   std::size_t n_key(int c)                   key delta for the first pull (untimed here)
-//   void n_key_recv(int c, int k, int b)       the client applies the key delta (b = c)
-//   void n_apply(int c, int k)                 the client applies its delta
-//   auto& n_held(int c, int k)                 its view; must read the same as held(c, k)
-//   std::string_view n_wire()                  the delta n_diff wrote (bytes, N*W replay)
-//   void n_apply_from(int c, const std::string&)   n_apply of a stored delta (N*W; c = clients)
-//   void n_bview(int c)                        browse (NB): lay out the view, tiles in a ring of slots (untimed)
-//   void n_move(int c, const MapWorld&, const ViewRect&, const std::vector<int32_t>& changed)   browse: the new
-//                                              rectangle, the tiles that entered or left, owner changes; timed in NB.send
+//   void delta_recv(std::string_view)        receive the change into an object that is reused
+//   const auto& delta()                      that object
 
 struct ViewKeys {
-    std::string esend, erecv, ewrecv, usend, urecv, uapply;
-    std::string ewin, ereq, ezstd, ecomp, ecompz, udelta, umsg, uzstd, uunits, umarch, utiles;
-    std::string nsend, ndiff, nrecv, ndelta;
-    std::string esendz, usendz, uwrecv, uwmsg, nsendz, nzstd, nwrecv;   // scoring V3 (2026-11-04)
-    std::string ename, uname, nname, eb_zs, u_zs, n_zs;   // streaming compression prefixes (EBZS, UPZS, NPZS)
-    std::string nmsg, nwmsg;   // NB.deliveries, NBW.deliveries (browse native, 2026-11-05)
-    ViewKeys(const char* e, const char* u, const char* n) : ename(e), uname(u), nname(n) {
-        const std::string E(e), U(u), N(n);
-        esend = E + ".send"; erecv = E + ".recv"; ewrecv = E + "W.recv";
-        ewin = E + ".window"; ereq = E + ".requests"; ezstd = E + ".window_zstd";
-        ecomp = E + ".window_compact"; ecompz = E + ".window_compact_zstd";
-        usend = U + ".send"; urecv = U + ".recv"; uapply = U + ".apply";
-        udelta = U + ".delta"; umsg = U + ".deliveries"; uzstd = U + ".delta_zstd";
-        uunits = U + ".units"; umarch = U + ".marches"; utiles = U + ".tiles";
-        nsend = N + ".send"; ndiff = N + ".diff"; nrecv = N + ".recv"; ndelta = N + ".delta";
-        // The compression keys take their own prefix (EBZ, UPZ, NPZ, ...): tools that sum a
-        // case's stages by prefix (pool_v4, the perf gate) keep their totals.
-        esendz = E + "Z.send"; usendz = U + "Z.send"; uwrecv = U + "W.recv"; uwmsg = U + "W.deliveries";
-        nsendz = N + "Z.send"; nzstd = N + ".delta_zstd"; nwrecv = N + "W.recv";
-        eb_zs = E + "ZS"; u_zs = U + "ZS"; n_zs = N + "ZS";
-        nmsg = N + ".deliveries"; nwmsg = N + "W.deliveries";
-    }
+    std::string pull, delta;   // the prefixes: EB, UP
+    std::string esend = pull + ".send", erecv = pull + ".recv", ewrecv = pull + "W.recv";
+    std::string usend = delta + ".send", urecv = delta + ".recv", uapply = delta + ".apply", uwrecv = delta + "W.recv";
+    ViewKeys(const char* e, const char* u) : pull(e), delta(u) {}
 };
 
-inline std::size_t zstd_size(std::string_view w) {
-#if SLG_WITH_COMPRESSION
-    static thread_local ZSTD_CCtx* cx = ZSTD_createCCtx();
-    static thread_local std::string z;
-    z.resize(ZSTD_compressBound(w.size()));
-    return ZSTD_compressCCtx(cx, z.data(), z.size(), w.data(), w.size(), 3);
-#else
-    return w.size();
-#endif
-}
-
-// Streaming compression (scoring V3, report only): one zstd level 3 context per
-// connection, kept across messages, one ZSTD_e_flush per message (every format the
-// same). Run for the warm devices' connections only (a context is ~1 MB);
-// *ZS.send timed, *_zs bytes, *ZS.ctx = ZSTD_sizeof_CCtx per connection.
-struct ZStream {
-#if SLG_WITH_COMPRESSION
-    ZSTD_CCtx* cx = ZSTD_createCCtx();
-    std::string out;
-    ZStream() { ZSTD_CCtx_setParameter(cx, ZSTD_c_compressionLevel, 3); }
-    ~ZStream() { ZSTD_freeCCtx(cx); }
-    ZStream(const ZStream&) = delete;
-    ZStream& operator=(const ZStream&) = delete;
-    std::size_t flush(std::string_view w) {
-        out.resize(ZSTD_compressBound(w.size()) + 64);
-        ZSTD_inBuffer in{w.data(), w.size(), 0};
-        ZSTD_outBuffer o{out.data(), out.size(), 0};
-        std::size_t r = 0;
-        do {
-            r = ZSTD_compressStream2(cx, &o, &in, ZSTD_e_flush);
-            if (ZSTD_isError(r)) throw std::runtime_error("zstd stream error");
-        } while (r != 0);
-        return o.pos;
-    }
-    std::size_t ctx_bytes() const { return ZSTD_sizeof_CCtx(cx); }
-#else
-    std::size_t flush(std::string_view w) { return w.size(); }
-    std::size_t ctx_bytes() const { return 0; }
-#endif
-};
-// The connections' streams of one case, for one format (one per Ops type and key).
-struct ZStreams {
-    std::vector<std::unique_ptr<ZStream>> s;
-    ZStream& at(std::size_t i) { while (s.size() <= i) s.push_back(std::make_unique<ZStream>()); return *s[i]; }
-    std::size_t ctx_bytes() const { std::size_t b = 0; for (const auto& z : s) b += z->ctx_bytes(); return s.empty() ? 0 : b / s.size(); }
-};
-template <class Ops> ZStreams& zstreams(const std::string& key) {
-    static thread_local std::map<std::string, ZStreams> m;
-    return m[key];
-}
-inline void zstream_timed(CycleStats& st, ZStream& z, const std::string& tkey, const std::string& bkey, std::string_view w) {
-    std::size_t n = 0;
-    timed(st, tkey.c_str(), [&] { n = z.flush(w); });
-    st.bytes[bkey] += n;
-    st.bytes[tkey.substr(0, tkey.find('.')) + ".msgs"] += 1;   // e.g. UPZS.msgs
-}
-
-// The demo cases: 0 browse (class 2), 1..3 static at peace / combat / stress (class 3).
 struct ViewCases {
-    static constexpr int count = 4;
+    static constexpr int count = 4;   // browse, then static at peace, combat and stress
     static constexpr Rate rates[count] = {Rate::Peace, Rate::Peace, Rate::Combat, Rate::Stress};
     static bool browse(int i) { return i == 0; }
     static const ViewKeys& keys(int i) {
-        static const ViewKeys k[count] = {{"EB", "UB", "NB"}, {"EP", "UP", "NP"}, {"EC", "UC", "NC"}, {"ES", "US", "NS"}};
+        static const ViewKeys k[count] = {{"EB", "UB"}, {"EP", "UP"}, {"EC", "UC"}, {"ES", "US"}};
         return k[i];
     }
     static uint64_t seed(uint64_t s, int i) { return mix_seed(s, 0xb10c + uint64_t(i)); }
@@ -929,311 +746,106 @@ struct ViewSession {
     DeltaPlan plan;
     ViewQuery query;
     bool browse = false, primed = false;
-    std::vector<HeldIndex> index;   // per client
-    std::vector<std::size_t> wire_size;   // browse: this round's pull per client (bytes pass check)
-    std::vector<HeldIndex> windex;        // static: the warm devices' indexes (U*W)
+    std::vector<HeldIndex> index;   // per client, then per warm device
     void setup(uint64_t seed, const ViewScale& vs, int which) {
         browse = ViewCases::browse(which); primed = false;
-        wire_size.assign(std::size_t(vs.clients), 0);
         world.setup(ViewCases::seed(seed, which), vs, ViewCases::rates[which]);
         tracker.setup(vs.clients);
-        index.assign(std::size_t(vs.clients), {});
-        windex.assign(std::size_t(warm_devices(vs.clients)), {});
+        index.assign(std::size_t(vs.clients + kWarmDevices), {});
     }
 };
 
-template <class Ops> void run_view_case(ViewSession& s, Ops& ops, const ViewKeys& k, int cycle, CycleStats& st, std::string* keep_view, std::string* keep_delta) {
+template <class Ops> void run_view_case(ViewSession& s, Ops& ops, const ViewKeys& k, int cycle, CycleStats& st) {
     MapWorld& w = s.world;
     const ViewScale& vs = w.scale();
-    constexpr bool native = requires { ops.n_diff(0); };
     const auto query = [](const auto& view) { return query_view(view); };
+    const auto pull = [&](int c, int64_t request_id) {
+        const ViewRect rect = w.rect(c);
+        ops.snap_encode([&](auto& v) { fill_view(v, w, rect, s.query, request_id, w.tick_no()); });
+    };
     if (s.browse) {
-        // NB (XBuffer native, report only): before the first round, every client's
-        // server-side view is laid out at its current rectangle and sent once as a
-        // key delta (untimed, as N*'s first pull), and the warm devices take theirs.
-        const int nb_dev = warm_devices(vs.clients);
-        static thread_local std::vector<int32_t> nbtiles;   // NB: the tiles in view whose owner changed this tick
-        if constexpr (native) if (nb_on() && !s.primed) {
-            for (int c = 0; c < vs.clients; ++c) {
-                const ViewRect rect = w.rect(c);
-                s.tracker.plan(w, c, rect, s.plan);
-                s.plan.tiles.swap(nbtiles); s.plan.tiles.clear();   // the tiles are n_move's (n_update's sit in place)
-                ops.n_bview(c);
-                ops.n_plan(c, w, s.plan);
-                ops.n_update(c, w, s.plan, 0);
-                ops.n_move(c, w, rect, nbtiles);
-                ops.n_key(c);
-                ops.n_key_recv(c, 0, c);
-            }
-            for (int c = 0; c < nb_dev; ++c) ops.n_key_recv(vs.clients + c, 0, c);
-            s.primed = true;
-        }
-        static thread_local std::string nbzbuf;   // this round's NB wires, for the untimed zstd sizes
-        static thread_local std::vector<std::size_t> nbzoff;
-        static thread_local std::vector<std::vector<std::string>> nbwq;   // warm devices' NB wires this cycle (NBW)
-        nbwq.assign(std::size_t(nb_dev), {});
-        // Class 2: every client moves its view and pulls the whole rectangle.
         for (int r = 0; r < vs.rounds; ++r) {
             w.tick();
             const int64_t base = (int64_t(cycle) * vs.rounds + r) * (vs.clients + 1);
             for (int c = 0; c < vs.clients; ++c) {
                 w.move(c);
-                const ViewRect rect = w.rect(c);
-                s.query.run(w, rect);   // the spatial query: server bookkeeping, untimed
-                timed(st, k.esend.c_str(), [&] {
-                    ops.snap_encode(0, [&](auto& v) { fill_view(v, w, rect, s.query, base + c, w.tick_no()); });
-                });
-                uint64_t q = 0;
-                timed(st, k.erecv.c_str(), [&] {
-                    ops.snap_recv(c, 0, 0);
-                    q = look_at(ops.held(c, 0), query);
-                });
-                st.report_sum += q;
-                // The same pull received by one device that holds one view (EBW):
-                // the client's view is reused pull after pull, so it is warm in
-                // cache, as on a real client. EB.recv above keeps every simulated
-                // client's view (vs.clients of them), which is cold by the time
-                // that client pulls again.
-                uint64_t qw = 0;
-                timed(st, k.ewrecv.c_str(), [&] {
-                    ops.snap_recv(vs.clients, 0, 0);
-                    qw = look_at(ops.held(vs.clients, 0), query);
-                });
-                if (qw != q) throw std::runtime_error("warm view differs from the client's view");
-                st.bytes[k.ereq] += 1;
-                st.bytes[k.ewin] += ops.snap_wire(0).size();
-                s.wire_size[std::size_t(c)] = ops.snap_wire(0).size();
-                if (keep_view && c == 0) *keep_view = std::string(ops.snap_wire(0));
+                s.query.run(w, w.rect(c));
+                timed(st, k.esend, [&] { pull(c, base + c); });
+                uint64_t q = 0, warm = 0;
+                timed(st, k.erecv, [&] { ops.snap_recv(c); q = look_at(ops.held(c), query); });
+                timed(st, k.ewrecv, [&] { ops.snap_recv(vs.clients); warm = look_at(ops.held(vs.clients), query); });
+                if (warm != q) throw std::runtime_error("the warm view differs from the client's");
+                st.read_sum += q;
+                st.count(k.pull + ".pull", ops.snap_wire().size());
             }
-            // Bytes only, in a second untimed pass after the timed one: the same
-            // pulls are built again (same world tick, rectangles and request ids,
-            // so the same wires) and compressed. Compressing (zstd's tables) and
-            // the compact save between two timed pulls would evict the server's
-            // working set and charge that to the next pull's EB.send.
-            for (int c = 0; c < vs.clients; ++c) {
-                const ViewRect rect = w.rect(c);
-                s.query.run(w, rect);
-                ops.snap_encode(0, [&](auto& v) { fill_view(v, w, rect, s.query, base + c, w.tick_no()); });
-                if (ops.snap_wire(0).size() != s.wire_size[std::size_t(c)]) throw std::runtime_error("bytes pass: pull differs from the timed one");
-                std::size_t z = 0;
-                timed(st, k.esendz.c_str(), [&] { z = zstd_size(ops.snap_wire(0)); });
-                st.bytes[k.ezstd] += z;
-                if (c < warm_devices(vs.clients)) zstream_timed(st, zstreams<Ops>(k.eb_zs).at(std::size_t(c)), k.eb_zs + ".send", "EB.window_zs", ops.snap_wire(0));
-                if constexpr (requires { ops.snap_compact(0); }) {
-                    const std::string_view cw = ops.snap_compact(0);
-                    st.bytes[k.ecomp] += cw.size();
-                    st.bytes[k.ecompz] += zstd_size(cw);
-                }
+            // The compressed sizes, in a second pass that builds the same messages: the tables of zstd would push what the
+            // server works on out of its cache, and the next pull would pay for that.
+            if (compression) for (int c = 0; c < vs.clients; ++c) {
+                s.query.run(w, w.rect(c));
+                pull(c, base + c);
+                st.count(k.pull + ".pull_zstd", zstd_size(ops.snap_wire()));
             }
-            // NB (XBuffer native, report only), in a third pass after EB's two, so
-            // EB's stages keep their range and working set: the server's view of
-            // each client follows its new rectangle (units and marches that entered,
-            // changed or left, from the same tracker as U*; tiles that entered or
-            // left, tile owners that changed) and writes the delta against the
-            // client's baseline; the client patches. The view must read
-            // as the client's EB pull of this round (same request id and tick).
-            if constexpr (native) if (nb_on()) {
-                for (int c = 0; c < vs.clients; ++c) {
-                    const ViewRect rect = w.rect(c);
-                    s.tracker.plan(w, c, rect, s.plan);
-                    s.plan.tiles.swap(nbtiles); s.plan.tiles.clear();
-                    std::size_t nd = 0;
-                    timed(st, k.nsend.c_str(), [&] { ops.n_plan(c, w, s.plan); ops.n_update(c, w, s.plan, base + c); ops.n_move(c, w, rect, nbtiles); });
-                    timed(st, k.ndiff.c_str(), [&] { nd = ops.n_diff(c); });
-                    timed(st, k.nrecv.c_str(), [&] { ops.n_apply(c, 0); });
-                    if (look_at(ops.n_held(c, 0), query) != look_at(ops.held(c, 0), query)) throw std::runtime_error("native browse delta: view differs from the client's pull");
-                    st.bytes[k.ndelta] += nd;
-                    st.bytes[k.nmsg] += 1;
-                    const auto nw = ops.n_wire();
-                    nbzoff.push_back(nbzbuf.size()); nbzbuf.append(nw.data(), nw.size());
-                    if (c < nb_dev) nbwq[std::size_t(c)].emplace_back(nw);
-                }
-                nbzoff.push_back(nbzbuf.size());
-                for (std::size_t i = 0; i + 1 < nbzoff.size(); ++i) {
-                    std::size_t z = 0;
-                    timed(st, k.nsendz.c_str(), [&] { z = zstd_size(std::string_view(nbzbuf).substr(nbzoff[i], nbzoff[i + 1] - nbzoff[i])); });
-                    st.bytes[k.nzstd] += z;
-                }
-                nbzbuf.clear(); nbzoff.clear();
-            }
-        }
-        st.bytes[k.eb_zs + ".ctx"] = zstreams<Ops>(k.eb_zs).ctx_bytes();
-        // NBW: each warm device's NB deliveries of this cycle, replayed into its own
-        // view; the device reads its view before each one (untimed), as N*W.
-        if constexpr (native) if (nb_on()) {
-            for (int d = 0; d < nb_dev; ++d) {
-                for (const std::string& nw : nbwq[std::size_t(d)]) {
-                    warm_sink = look_at(ops.n_held(vs.clients + d, 0), query);
-                    timed(st, k.nwrecv.c_str(), [&] { ops.n_apply_from(vs.clients + d, nw); });
-                    st.bytes[k.nwmsg] += 1;
-                }
-                if (look_at(ops.n_held(vs.clients + d, 0), query) != look_at(ops.held(d, 0), query)) throw std::runtime_error("warm native browse view differs from the client's pull");
-                ZStream& nzs = zstreams<Ops>(k.n_zs).at(std::size_t(d));
-                for (const std::string& nw : nbwq[std::size_t(d)]) zstream_timed(st, nzs, k.n_zs + ".send", k.nname + ".delta_zs", nw);
-            }
-            st.bytes[k.n_zs + ".ctx"] = zstreams<Ops>(k.n_zs).ctx_bytes();
         }
         return;
     }
+    const int devices = warm_devices(vs.clients);
     if (!s.primed) {
-        const auto make_room = [](auto& view) {
-            view.units.reserve(view.units.size() * 3 / 2 + 16);
-            view.marches.reserve(view.marches.size() * 3 / 2 + 16);
+        // Before the first tick every client pulls its view once, and so do the warm devices after them. The clients keep
+        // their views and change them, so all formats get room for what comes and goes.
+        const auto first = [&](int c, int slot) {
+            s.query.run(w, w.rect(c));
+            pull(c, 0);
+            ops.snap_recv(slot);
+            change(ops.held(slot), [](auto& view) {
+                view.units.reserve(view.units.size() * 3 / 2 + 16);
+                view.marches.reserve(view.marches.size() * 3 / 2 + 16);
+            });
+            look_at(ops.held(slot), [&](const auto& view) { build_index(view, s.index[std::size_t(slot)]); });
         };
-        // Class 3, before the first timed tick: every client pulls its view once
-        // (untimed: that is a class 2 pull) and the server records what it holds.
-        for (int c = 0; c < vs.clients; ++c) {
-            const ViewRect rect = w.rect(c);
-            s.tracker.plan(w, c, rect, s.plan);
-            s.query.run(w, rect);
-            ops.snap_encode(0, [&](auto& v) { fill_view(v, w, rect, s.query, 0, w.tick_no()); });
-            ops.snap_recv(c, 0, 0);
-            // The client keeps this view and edits it: room for the records
-            // that come and go (every format the same).
-            change(ops.held(c, 0), make_room);
-            look_at(ops.held(c, 0), [&](const auto& view) { build_index(view, s.index[std::size_t(c)]); });
-            if constexpr (native) if (native_on()) {
-                ops.n_view(c, w, rect);
-                ops.n_plan(c, w, s.plan);
-                ops.n_update(c, w, s.plan, 0);
-                ops.n_key(c);
-                ops.n_key_recv(c, 0, c);
-                if (look_at(ops.n_held(c, 0), query) != look_at(ops.held(c, 0), query)) throw std::runtime_error("native key delta: view differs from the snapshot");
-            }
-        }
-        // Warm single devices (U*W, N*W): client c's view again (the same tick, so the
-        // same pull) into slot clients + c, after every client's own view is laid out,
-        // so the clients' views keep the addresses they had without the warm copies.
-        for (int c = 0; c < warm_devices(vs.clients); ++c) {
-            const ViewRect rect = w.rect(c);
-            s.query.run(w, rect);
-            ops.snap_encode(0, [&](auto& v) { fill_view(v, w, rect, s.query, 0, w.tick_no()); });
-            ops.snap_recv(vs.clients + c, 0, 0);
-            auto& hw = ops.held(vs.clients + c, 0);
-            change(hw, make_room);
-            look_at(hw, [&](const auto& view) { build_index(view, s.windex[std::size_t(c)]); });
-            if (look_at(hw, query) != look_at(ops.held(c, 0), query)) throw std::runtime_error("warm view differs from the client's first pull");
-            if constexpr (native) if (native_on()) ops.n_key_recv(vs.clients + c, 0, c);
-        }
+        for (int c = 0; c < vs.clients; ++c) { s.tracker.plan(w, c, w.rect(c), s.plan); first(c, c); }
+        for (int d = 0; d < devices; ++d) first(d, vs.clients + d);
         s.primed = true;
     }
-    static thread_local std::string zbuf;          // this round's delta wires, for the untimed zstd sizes
-    static thread_local std::vector<std::size_t> zoff;
-    static thread_local std::string nzbuf;         // the same for the native deltas
-    static thread_local std::vector<std::size_t> nzoff;
-    const int nw_dev = warm_devices(vs.clients);
-    static thread_local std::vector<std::vector<std::string>> wq, nwq;   // warm devices' wires this cycle (U*W, N*W)
-    wq.assign(std::size_t(nw_dev), {}); nwq.assign(std::size_t(nw_dev), {});
+    static thread_local std::vector<std::vector<std::string>> replay;   // what each warm device gets in this cycle
+    replay.assign(std::size_t(devices), {});
+    static thread_local WireLog sent;
+    const auto apply = [&](int slot) {
+        change(ops.held(slot), [&](auto& view) { apply_delta(view, s.index[std::size_t(slot)], ops.delta()); });
+    };
     for (int r = 0; r < vs.rounds; ++r) {
         w.tick();
+        sent.clear();
         const int64_t base = (int64_t(cycle) * vs.rounds + r) * (vs.clients + 1) + 1;
         for (int c = 0; c < vs.clients; ++c) {
             const ViewRect rect = w.rect(c);
             s.tracker.plan(w, c, rect, s.plan);
-            if (s.plan.empty()) continue;   // nothing changed in this view: nothing sent
-            std::size_t nd = 0;
-            if constexpr (native) if (native_on()) {
-                // Slot bookkeeping is timed with the update, as the application-level
-                // client's id index is timed in U*.apply (fairness review 2026-11-03).
-                timed(st, k.nsend.c_str(), [&] { ops.n_plan(c, w, s.plan); ops.n_update(c, w, s.plan, base + c); });
-                timed(st, k.ndiff.c_str(), [&] { nd = ops.n_diff(c); });
-            }
-            std::size_t n = 0;
-            timed(st, k.usend.c_str(), [&] { n = ops.delta_encode([&](auto& d) { fill_delta(d, w, rect, s.plan, base + c); }); });
-            if (keep_delta && c == 0) *keep_delta = std::string(ops.delta_wire());
-            timed(st, k.urecv.c_str(), [&] { ops.delta_recv(); });
-            HeldIndex& at = s.index[std::size_t(c)];
-            timed(st, k.uapply.c_str(), [&] { change(ops.held(c, 0), [&](auto& view) { apply_delta(view, at, ops.delta()); }); });
-            const uint64_t q = look_at(ops.held(c, 0), query);
-            st.report_sum += q;
-            if constexpr (native) if (native_on()) {
-                timed(st, k.nrecv.c_str(), [&] { ops.n_apply(c, 0); });
-                if (look_at(ops.n_held(c, 0), query) != q) throw std::runtime_error("native delta: view differs from the application-level one");
-                st.bytes[k.ndelta] += nd;
-                const auto nw = ops.n_wire();
-                nzoff.push_back(nzbuf.size()); nzbuf.append(nw.data(), nw.size());
-                if (c < nw_dev) nwq[std::size_t(c)].emplace_back(nw);
-            }
-            st.bytes[k.udelta] += n;
-            // zstd size after the round (below): compressing here would evict
-            // the server's working set and charge it to the next timed delivery.
-            { const auto dw = ops.delta_wire(); zoff.push_back(zbuf.size()); zbuf.append(dw.data(), dw.size()); if (c < nw_dev) wq[std::size_t(c)].emplace_back(dw); }
-            st.bytes[k.umsg] += 1;
-            st.bytes[k.uunits] += s.plan.units.size() + s.plan.removed.size();
-            st.bytes[k.umarch] += s.plan.marches.size() + s.plan.removed_marches.size();
-            st.bytes[k.utiles] += s.plan.tiles.size();
+            if (s.plan.empty()) continue;   // nothing changed in this view, so nothing is sent
+            timed(st, k.usend, [&] { ops.delta_encode([&](auto& d) { fill_delta(d, w, rect, s.plan, base + c); }); });
+            timed(st, k.urecv, [&] { ops.delta_recv(ops.delta_wire()); });
+            timed(st, k.uapply, [&] { apply(c); });
+            st.read_sum += look_at(ops.held(c), query);
+            sent.add(ops.delta_wire());
+            if (c < devices) replay[std::size_t(c)].emplace_back(ops.delta_wire());
         }
-        zoff.push_back(zbuf.size());
-        for (std::size_t i = 0; i + 1 < zoff.size(); ++i) {
-            std::size_t z = 0;
-            timed(st, k.usendz.c_str(), [&] { z = zstd_size(std::string_view(zbuf).substr(zoff[i], zoff[i + 1] - zoff[i])); });
-            st.bytes[k.uzstd] += z;
-        }
-        zbuf.clear(); zoff.clear();
-        if (!nzoff.empty()) {
-            nzoff.push_back(nzbuf.size());
-            for (std::size_t i = 0; i + 1 < nzoff.size(); ++i) {
-                std::size_t z = 0;
-                timed(st, k.nsendz.c_str(), [&] { z = zstd_size(std::string_view(nzbuf).substr(nzoff[i], nzoff[i + 1] - nzoff[i])); });
-                st.bytes[k.nzstd] += z;
-            }
-        }
-        nzbuf.clear(); nzoff.clear();
+        count_all(st, k.delta + ".delta", sent);
     }
-    // Warm single devices (U*W, N*W): each one's deliveries of this cycle, replayed
-    // into its own view; the device reads its view before each one (untimed).
-    for (int d = 0; d < nw_dev; ++d) {
-        auto& hw = ops.held(vs.clients + d, 0);
-        for (const std::string& dw : wq[std::size_t(d)]) {
-            warm_sink = look_at(hw, query);
-            timed(st, k.uwrecv.c_str(), [&] {
-                ops.delta_recv_from(dw);
-                change(hw, [&](auto& view) { apply_delta(view, s.windex[std::size_t(d)], ops.delta()); });
-            });
-            st.bytes[k.uwmsg] += 1;
+    for (int d = 0; d < devices; ++d) {
+        const int slot = vs.clients + d;
+        for (const std::string& bytes : replay[std::size_t(d)]) {
+            warm_sink = look_at(ops.held(slot), query);
+            timed(st, k.uwrecv, [&] { ops.delta_recv(bytes); apply(slot); });
         }
-        if (look_at(ops.held(vs.clients + d, 0), query) != look_at(ops.held(d, 0), query)) throw std::runtime_error("warm view differs from the client's view");
-        // The same connection's deliveries through its streaming compressor (report only).
-        ZStream& zs = zstreams<Ops>(k.u_zs).at(std::size_t(d));
-        for (const std::string& dw : wq[std::size_t(d)]) zstream_timed(st, zs, k.u_zs + ".send", k.uname + ".delta_zs", dw);
-        if constexpr (native) if (native_on()) {
-            for (const std::string& nw : nwq[std::size_t(d)]) {
-                warm_sink = look_at(ops.n_held(vs.clients + d, 0), query);
-                timed(st, k.nwrecv.c_str(), [&] { ops.n_apply_from(vs.clients + d, nw); });
-            }
-            if (look_at(ops.n_held(vs.clients + d, 0), query) != look_at(ops.held(d, 0), query)) throw std::runtime_error("warm native view differs from the client's view");
-            ZStream& nzs = zstreams<Ops>(k.n_zs).at(std::size_t(d));
-            for (const std::string& nw : nwq[std::size_t(d)]) zstream_timed(st, nzs, k.n_zs + ".send", k.nname + ".delta_zs", nw);
-        }
+        if (look_at(ops.held(slot), query) != look_at(ops.held(d), query))
+            throw std::runtime_error("the warm view differs from the client's");
     }
-    st.bytes[k.u_zs + ".ctx"] = zstreams<Ops>(k.u_zs).ctx_bytes();
-    if constexpr (native) if (native_on()) st.bytes[k.n_zs + ".ctx"] = zstreams<Ops>(k.n_zs).ctx_bytes();
 }
 
-// Memory (--mode mem, report only): the server's per-client state of the
-// application-level delta, the same for every format: what it records each
-// client holds (the tracker, its interest set) and the client's id index
-// (HeldIndex). The shared world and send buffers are not per client.
-inline void view_memory(const ViewSession& s, const ViewKeys& k, CycleStats& st) {
-    if (s.browse || s.index.empty()) return;
-    const auto n = std::int64_t(s.index.size());
-    st.bytes["MEM." + k.uname + ".interest"] = std::size_t(heap_bytes(s.tracker) / n);
-    st.bytes["MEM." + k.uname + ".held_index"] = std::size_t(heap_bytes(s.index) / n);
-}
-
-// Demo case set, scene <-> storage: players saved to the storage process this cycle
-// (log-outs), then loaded back into the scene (log-ins).
+// The players that are saved in this cycle and loaded again.
 inline std::vector<int> pick_storage(uint64_t seed, int cycle, int players, int n) {
     Rng rng(mix_seed(seed, 0x5703 + uint64_t(cycle)));
     std::vector<int> out;
     for (int i = 0; i < n; ++i) out.push_back(rng.below(players));
     return out;
-}
-
-// Demo case set (bench/README.md). Needs SLG_REUSE=1.
-inline bool demo_cases() {
-    static const bool on = [] { const char* e = std::getenv("SLG_CASES"); return e && std::string_view(e) == "demo"; }();
-    return on;
 }
 
 } // namespace slg

@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
-"""The strategy game server of bench/slg with the new library, against 2.x and against other libraries.
+"""The strategy game server of bench/slg, against 2.x and against other libraries.
 
-    server.py BASE DEPS verify     every format ends in the same state of the game
-    server.py BASE DEPS score      the 15 cells of tools/perf_gate/scorecard.py: the new library has to win all of them
-                                   against its rivals, and may take little more than 2.x in any
-    server.py BASE DEPS memory     what the whole run takes as one process, with glibc and with jemalloc
+    server.py BASE verify     every format ends in the same state of the game
+    server.py BASE score      the 15 cells below: XBuffer has to win all of them against its rivals, and may take little
+                              more than 2.x in any
+    server.py BASE memory     what the whole run takes as one process, with glibc and with jemalloc
 
-BASE is a checkout of 2.x as for compare.py. DEPS has zpp_bits and cista, at the commits that repro_scorecard.sh in
-tools/perf_gate names and leaves in <outdir>/deps. Protocol Buffers takes part in `memory` if protoc and its library are
-installed.
+BASE is a checkout of 2.x as for compare.py. The rivals zpp_bits and cista are fetched into the directory of --deps, at the
+commits below. Protocol Buffers takes part in `memory` if protoc and its library are installed.
 """
 import argparse
 import concurrent.futures
@@ -24,39 +23,64 @@ import compare
 import cost
 
 SLG = compare.ROOT / "bench" / "slg"
-sys.path.insert(0, str(compare.ROOT / "tools" / "perf_gate"))
-import scorecard  # noqa: E402
-
 LIMITS = compare.LIMITS["server"]
+WIN = 0.95  # of the time of the fastest rival
 RIVALS = ("zpp_bits", "cista_unchecked")
+SOURCES = {  # v4.7.6 and v0.16
+    "zpp_bits": ("https://github.com/eyalz800/zpp_bits", "4a57ecd68a481c2cd6e7ee94aaf83282a735fded"),
+    "cista": ("https://github.com/felixguendling/cista", "015b94e66c4c0d7c1ef29742383a024c84fbbba1"),
+}
+# The stages that each cell adds up, as bench/README.md explains them.
+CELLS = {
+    "A": ("A.req_encode", "A.req_decode", "A.res_encode", "A.res_decode", "A.apply"),
+    "B": ("B.out_encode", "B.in_decode", "B.install"),
+    "S": ("S.save_encode", "S.store_recv", "S.load_recv", "S.load_install"),
+    "SD": ("SD.save_encode", "SD.store_recv"),
+    **{key: (key,) for key in ("L.send", "EB.send", "LD.send", "UP.send", "UC.send",
+                               "L.recv", "EBW.recv", "LDW.recv", "UPW.recv", "UCW.recv", "UL.recv")},
+}
+NOT_JUDGED = {
+    **{key: (key,) for key in ("UL.send", "US.send", "USW.recv", "EB.recv")},
+    **{f"{key} cold": (f"{key}.recv", f"{key}.apply") for key in ("LD", "UP", "UC")},
+}
 # What is compared: the program and its format. 2.x is there twice, because the new library clears removed content in marked
 # messages, which players get, and in no others. A program with 2.x clears it in all messages or in none.
-NEW, BASE, CLEARING = "xbuffer_new", "2.x", "2.x clearing"
+NEW, BASE, CLEARING = "xbuffer", "2.x", "2.x clearing"
 CONTENDERS = {NEW: ("new", NEW), BASE: ("2x", "xbuffer_trusted"), CLEARING: ("2x-scrub", "xbuffer_trusted"),
               **{form: ("new", form) for form in (NEW + "_packed", *RIVALS, "protobuf")}}
 UNMARKED_CELLS = ("A", "B")  # battles and migrations, which stay between servers
-CASES = {"SLG_REUSE": "1", "SLG_CASES": "demo", "SLG_NATIVE_OFF": "1"}
+CASES = {"SLG_REUSE": "1", "SLG_CASES": "demo", "SLG_NATIVE_OFF": "1"}  # for the program of 2.x: the cases that are left here
+
+
+def fetch(options):
+    for name, (url, commit) in SOURCES.items():
+        tree = options.deps / name
+        if not (tree / ".git").exists():
+            cost.execute(["git", "init", "-q", tree])
+        if cost.execute(["git", "-C", tree, "rev-parse", "-q", "--verify", "HEAD", "--"], check=False).strip() != commit:
+            cost.execute(["git", "-C", tree, "fetch", "-q", "--depth", "1", url, commit])
+            cost.execute(["git", "-C", tree, "checkout", "-q", "--detach", commit])
 
 
 def build(options):
-    """slg_bench for the new library and its rivals, and that of 2.x. One command each, as in repro_scorecard.sh."""
+    """slg_bench with XBuffer and its rivals, and that of 2.x, without and with XBUFFER_SCRUB."""
     commands = []
     for name, tree in (("new", compare.ROOT), ("2x", options.base), ("2x-scrub", options.base)):
         slg = tree / "bench" / "slg"
         sources, libraries = [slg / "bench" / "slg_bench.cpp"], ["-pthread"]
         if name != "new":
-            library = ["-DSLG_WITH_XBUFFER=1", f"-I{tree}", f"-DXBUFFER_SCRUB={int(name == '2x-scrub')}"]
+            library = [f"-I{tree}", f"-DXBUFFER_SCRUB={int(name == '2x-scrub')}"]
         else:
-            library = ["-DSLG_WITH_XBUFFER_NEW=1", f"-I{options.new / 'include'}", "-DSLG_WITH_ZPP_BITS=1", "-isystem",
-                       options.deps / "zpp_bits", "-DSLG_WITH_CISTA=1", "-isystem", options.deps / "cista" / "include"]
+            library = [f"-I{options.new / 'include'}", "-DSLG_WITH_ZPP_BITS=1", "-isystem", options.deps / "zpp_bits",
+                       "-DSLG_WITH_CISTA=1", "-isystem", options.deps / "cista" / "include"]
             if options.protobuf:
                 cost.execute(["protoc", f"--cpp_out={options.out}", "-I", slg / "schema", slg / "schema" / "slg.proto"])
                 library += ["-DSLG_WITH_PROTOBUF=1", f"-I{options.out}"]
                 sources.append(options.out / "slg.pb.cc")
                 libraries.append("-lprotobuf")
         includes = [f"-I{slg / part}" for part in ("include", "adapters", "bench")]
-        commands.append([options.cxx[0], "-std=c++20", "-O3", "-DNDEBUG", *compare.ALIGNED, *library, *includes, *sources,
-                         "-o", options.out / f"slg-{name}", *libraries])
+        commands.append([options.cxx[0], "-std=c++20", "-O3", "-DNDEBUG", *compare.ALIGNED, "-DSLG_WITH_XBUFFER=1", *library,
+                         *includes, *sources, "-o", options.out / f"slg-{name}", *libraries])
     with concurrent.futures.ThreadPoolExecutor(3) as pool:
         list(pool.map(cost.execute, commands))
 
@@ -79,18 +103,26 @@ def verify(options, report):
     """The program itself compares the formats that it has. 2.x is in another one."""
     lines = [line for contenders in ((*RIVALS, NEW, NEW + "_packed"), (BASE,), (CLEARING,))
              for line in start(options, contenders, "verify", "--scale", "S").splitlines() if line.startswith("cycle ")]
-    states = {(line.split()[1], line.split("state=")[1]) for line in lines}
+    states = {(line.split()[1], line.split("state=")[1].split()[0]) for line in lines}
     cycles = len({cycle for cycle, _ in states})
     report.head("verify", "formats", "cycles")
     report.row("the state of the game", len(lines) // cycles, cycles, value=len(states), limit=cycles)
 
 
+def times(rows):
+    """{key: {cycle: ns}}, without the first cycle, which warms up."""
+    result = {}
+    for row in rows:
+        if "ns" in row and row["cycle"] > 0:
+            result.setdefault(row["metric"], {})[row["cycle"]] = row["ns"]
+    return result
+
+
 def ratio(new, other, keys):
     """The median over the cycles of all batches, in each of which both had the same messages. One batch alone can be off by
     a half: a cell is the time of things that happen seldom, with nothing of them in the caches."""
-    return statistics.median(
-        scorecard.cycle_sum(new[batch][0], keys, cycle) / scorecard.cycle_sum(other[batch][0], keys, cycle)
-        for batch in new for cycle in new[batch][0][keys[0]])
+    return statistics.median(sum(a[key][cycle] for key in keys) / sum(b[key][cycle] for key in keys)
+                             for a, b in zip(new, other, strict=True) for cycle in a[keys[0]])
 
 
 def score(options, report):
@@ -98,6 +130,7 @@ def score(options, report):
     shutil.rmtree(raw, ignore_errors=True)
     raw.mkdir()
     contenders = (NEW, BASE, CLEARING, *RIVALS)
+    runs = {contender: [None] * options.batches for contender in contenders}
     cores = queue.Queue()
     for core in range(1, 1 + options.cores):
         cores.put(core)
@@ -105,7 +138,7 @@ def score(options, report):
     def measure(job):
         batch, contender = job
         core = cores.get()
-        measured(options, contender, "bench", raw / f"{contender}_time_{batch}.jsonl", core=core)
+        runs[contender][batch] = times(measured(options, contender, "bench", raw / f"{contender}-{batch}.jsonl", core=core))
         cores.put(core)
 
     # Those of a batch run side by side or one soon after the other, and every batch begins with another one.
@@ -113,13 +146,12 @@ def score(options, report):
             for i in range(len(contenders))]
     with concurrent.futures.ThreadPoolExecutor(options.cores) as pool:
         list(pool.map(measure, jobs))
-    runs = {contender: scorecard.load(str(raw), contender, "time") for contender in contenders}
     report.head("score", "best rival", "ratio", "limit", "to 2.x", "limit")
-    for _, cell, _, keys, kind in scorecard.CELLS:
+    for cell, keys in {**CELLS, **NOT_JUDGED}.items():
         ratios = {name: ratio(runs[NEW], runs[name], keys) for name in contenders[1:]}
         rival = max(RIVALS, key=ratios.get)
-        judged = kind == "main"
-        limits = {rival: scorecard.WIN,
+        judged = cell in CELLS
+        limits = {rival: WIN,
                   BASE if cell in UNMARKED_CELLS else CLEARING: compare.limit(cell, LIMITS["time"])}
         report.row(cell, rival.split("_")[0], *(text for name, limit in limits.items()
                                                 for text in (f"{ratios[name]:.2f}", f"{limit:.2f}" if judged else "-")),
@@ -152,16 +184,17 @@ def memory(options, report):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("base", type=pathlib.Path)
-    parser.add_argument("deps", type=pathlib.Path)
     parts = {"verify": verify, "score": score, "memory": memory}
     parser.add_argument("what", nargs="+", choices=parts)
     compare.add_options(parser)
+    parser.add_argument("--deps", type=pathlib.Path, default=compare.ROOT / "build" / "bench-deps")
     parser.add_argument("--batches", type=int, default=9, help="processes per format")
     parser.add_argument("--cores", type=int, default=2, help="processes at the same time")
     parser.add_argument("--cycles", type=int, default=5, help="of the game, the first of which is not counted")
     options = compare.resolved(parser.parse_args())
     options.deps = options.deps.resolve()
     options.protobuf = "memory" in options.what and shutil.which("protoc") is not None
+    fetch(options)
     build(options)
     report = cost.Report()
     for what in options.what:

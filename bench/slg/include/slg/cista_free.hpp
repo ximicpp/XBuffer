@@ -1,12 +1,9 @@
-// SLG prototype: free what a deserialized cista object moved to the heap.
+// Frees what a deserialized cista object moved to the heap.
 //
-// A cista object deserialized in place owns nothing; containers that grow past their
-// deserialized size move to self-allocated heap memory. A vector that is not
-// self-allocated does not destroy its elements, so destroying the root does not
-// reach those allocations. cista master (10abc43, 2026-04, after v0.16) added
-// cista::free_self_allocated for this; v0.16 does not have it. This is the same
-// post-order walk (children first, then the container itself), written against
-// v0.16's recurse() overloads. cista is MIT licensed (Felix Gündling).
+// An object that cista deserialized in place owns nothing, and its containers move to the heap when they grow past their
+// deserialized size. A vector that did not move does not destroy its elements, so destroying the object does not reach
+// those. After v0.16 cista got cista::free_self_allocated for this. Here is the same walk, children first, with the
+// recurse() of v0.16. cista has the MIT license (Felix Gündling).
 #pragma once
 #include <cista/mode.h>
 #include <cista/serialization.h>

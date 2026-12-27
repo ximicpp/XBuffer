@@ -1,4 +1,0 @@
-[submodule "external/typelayout"]
-	path = external/typelayout
-	url = https://github.com/ximicpp/TypeLayout.git
-	branch = main
