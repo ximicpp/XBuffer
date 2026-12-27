@@ -98,7 +98,7 @@ jobs:
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.type || 'Release' }} -DCMAKE_CXX_COMPILER=${{ matrix.compiler }} -DXBUFFER_CXX_STANDARD=20 ${{ matrix.flags }}
 
       - name: Build
-        run: cmake --build build --parallel ${{ matrix.jobs }}
+        run: cmake --build build --parallel ${{ matrix.jobs }} -- -k 0  # every error of a build, not only the first
 
       - name: Test
         env:

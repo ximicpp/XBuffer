@@ -3,7 +3,8 @@
 #
 # Each test is a program test_NAME on the new library and test_NAME_on_2x. As long as the library is being written, a test
 # only runs once it is in `linking`; the others are compiled, so that they follow the interface.
-set(linking "")
+set(linking test_buffer test_damaged_messages test_ends_program test_libraries test_model test_no_memory test_operations
+    test_receive test_scopes test_threads test_traces)
 set(XBUFFER_2X_DIR ${PROJECT_SOURCE_DIR} CACHE PATH "The checkout of 2.x that the tests of the public interface also run on")
 
 function(xbuffer_public_options target)
@@ -105,8 +106,8 @@ if(test_libraries IN_LIST linking)
     add_executable(test_libraries test_libraries.cpp)
     target_link_libraries(test_libraries PRIVATE test_libraries_side_a test_libraries_side_b)
     add_test(NAME test_libraries COMMAND test_libraries)
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        # The same library again, which the program does not know when it starts.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CXX_FLAGS MATCHES "fsanitize")
+        # The same library again, which the program does not know when it starts. It needs its own heap, see below.
         add_library(test_libraries_unload MODULE library_side.cpp)
         target_compile_definitions(test_libraries_unload PRIVATE SIDE_NAME=side_a)
         add_test(NAME test_libraries_unload COMMAND test_libraries unload $<TARGET_FILE:test_libraries_unload>)
@@ -120,7 +121,9 @@ if(test_libraries IN_LIST linking)
         xbuffer_public_options(${target})
         target_link_libraries(${target} PRIVATE XBuffer::core)
         set_target_properties(${target} PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
-        xbuffer_public_heap(${target} malloc realloc free)
+        if(NOT CMAKE_CXX_FLAGS MATCHES "fsanitize")  # the runtime of a sanitizer calls these functions itself
+            xbuffer_public_heap(${target} malloc realloc free)
+        endif()
     endforeach()
 else()
     xbuffer_public_test(test_libraries NEW_ONLY)

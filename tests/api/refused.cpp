@@ -5,6 +5,7 @@
 #include <xbuffer/ext/transact.hpp>
 #include <xbuffer/xbuffer.hpp>
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -100,6 +101,162 @@ struct Larger {
 };
 XBUFFER_RECORD(Larger, id, name, level)
 XBUFFER_EVOLVES(Larger, Hero)
+#endif
+
+#ifdef CASE_missing_field
+struct MissingField {
+    std::uint32_t id;
+    std::uint32_t level;
+    std::uint32_t gold;
+};
+XBUFFER_RECORD(MissingField, id, gold)
+XBUFFER_MESSAGE(MissingField, "test.MissingField")
+static_assert(fingerprint<MissingField>() != 0);
+#endif
+#ifdef CASE_missing_last_field
+struct MissingLastField {
+    std::uint64_t id;
+    std::uint32_t level;
+    std::uint32_t gold;
+};
+XBUFFER_RECORD(MissingLastField, id, level)
+XBUFFER_MESSAGE(MissingLastField, "test.MissingLastField")
+static_assert(fingerprint<MissingLastField>() != 0);
+#endif
+#ifdef CASE_missing_small_field
+struct MissingSmallField {  // it lies in what would be padding without it
+    std::uint32_t id;
+    bool alive;
+    bool ready;
+};
+XBUFFER_RECORD(MissingSmallField, id, alive)
+XBUFFER_MESSAGE(MissingSmallField, "test.MissingSmallField")
+static_assert(fingerprint<MissingSmallField>() != 0);
+#endif
+#ifdef CASE_field_order
+struct FieldOrder {
+    std::uint32_t id;
+    std::uint32_t level;
+};
+XBUFFER_RECORD(FieldOrder, level, id)
+XBUFFER_MESSAGE(FieldOrder, "test.FieldOrder")
+static_assert(fingerprint<FieldOrder>() != 0);
+#endif
+#ifdef CASE_field_twice
+struct FieldTwice {
+    std::uint32_t id;
+    std::uint32_t level;
+};
+XBUFFER_RECORD(FieldTwice, id, id)
+XBUFFER_MESSAGE(FieldTwice, "test.FieldTwice")
+static_assert(fingerprint<FieldTwice>() != 0);
+#endif
+#ifdef CASE_base_class
+struct BaseClass : Hero {
+    std::uint32_t level;
+};
+XBUFFER_RECORD(BaseClass, id, name, level)
+XBUFFER_MESSAGE(BaseClass, "test.BaseClass")
+static_assert(fingerprint<BaseClass>() != 0);
+#endif
+#ifdef CASE_bit_field
+struct BitField {
+    std::uint32_t id;
+    std::uint32_t level : 8;
+};
+XBUFFER_RECORD(BitField, id)
+XBUFFER_MESSAGE(BitField, "test.BitField")
+static_assert(fingerprint<BitField>() != 0);
+#endif
+#ifdef CASE_packed
+#pragma pack(push, 1)
+struct Packed {
+    std::uint8_t kind;
+    std::uint32_t id;
+};
+#pragma pack(pop)
+XBUFFER_RECORD(Packed, kind, id)
+XBUFFER_MESSAGE(Packed, "test.Packed")
+static_assert(fingerprint<Packed>() != 0);
+#endif
+#ifdef CASE_aligned_field
+struct AlignedField {
+    std::uint32_t id;
+    alignas(8) std::uint32_t level;
+};
+XBUFFER_RECORD(AlignedField, id, level)
+XBUFFER_MESSAGE(AlignedField, "test.AlignedField")
+static_assert(fingerprint<AlignedField>() != 0);
+#endif
+#ifdef CASE_contains_itself
+struct Tree {
+    std::uint32_t id;
+    XVector<Tree> children;
+};
+XBUFFER_RECORD(Tree, id, children)
+XBUFFER_MESSAGE(Tree, "test.Tree")
+static_assert(fingerprint<Tree>() != 0);
+#endif
+#ifdef CASE_empty_array
+struct EmptyArray {
+    std::uint32_t id;
+    std::array<std::uint32_t, 0> none;
+};
+XBUFFER_RECORD(EmptyArray, id, none)
+XBUFFER_MESSAGE(EmptyArray, "test.EmptyArray")
+static_assert(fingerprint<EmptyArray>() != 0);
+#endif
+#ifdef CASE_client_padding
+struct ClientPadding {
+    std::uint64_t id;
+    std::uint32_t level;
+};
+XBUFFER_RECORD(ClientPadding, id, level)
+XBUFFER_CLIENT_MESSAGE(ClientPadding, "test.ClientPadding")
+static_assert(fingerprint<ClientPadding>() != 0);
+#endif
+#ifdef CASE_key_padding
+struct PaddedKey {
+    std::uint32_t zone;
+    std::uint8_t kind;
+};
+struct KeyPadding {
+    XMap<PaddedKey, std::uint32_t> map;
+};
+XBUFFER_RECORD(PaddedKey, zone, kind)
+XBUFFER_RECORD(KeyPadding, map)
+XBUFFER_MESSAGE(KeyPadding, "test.KeyPadding")
+static_assert(fingerprint<KeyPadding>() != 0);
+#endif
+#ifdef CASE_key_with_float
+struct Point {
+    float x;
+    float y;
+};
+struct KeyWithFloat {
+    XMap<Point, std::uint32_t> map;
+};
+XBUFFER_RECORD(Point, x, y)
+XBUFFER_RECORD(KeyWithFloat, map)
+XBUFFER_MESSAGE(KeyWithFloat, "test.KeyWithFloat")
+static_assert(fingerprint<KeyWithFloat>() != 0);
+#endif
+#ifdef CASE_spare_in_list
+struct SpareInList {
+    XVector<XSpare<8>> list;
+};
+XBUFFER_RECORD(SpareInList, list)
+XBUFFER_MESSAGE(SpareInList, "test.SpareInList")
+static_assert(fingerprint<SpareInList>() != 0);
+#endif
+#ifdef CASE_default_at_run_time
+std::uint32_t next_id();
+struct DefaultAtRunTime {
+    std::uint32_t id = next_id();
+};
+XBUFFER_RECORD(DefaultAtRunTime, id)
+XBUFFER_MESSAGE(DefaultAtRunTime, "test.DefaultAtRunTime")
+XBuffer<DefaultAtRunTime> default_at_run_time;
 #endif
 
 void use(XBuffer<Unit>& unit, const XBuffer<Unit>& constant, const XReceiver<XLink::trusted>& receiver,

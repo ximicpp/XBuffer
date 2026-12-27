@@ -22,7 +22,12 @@ constexpr std::string_view SIGN = "#T";  // begins every text, with seven digits
 constexpr std::size_t TEXT = 9;
 constexpr std::uint32_t NUMBER = 0x71000000;  // the first byte of every number
 
-[[gnu::noinline]] void make_stack_dirty() {
+#if defined(_MSC_VER) && !defined(__clang__)
+__declspec(noinline)
+#else
+[[gnu::noinline]]
+#endif
+void make_stack_dirty() {
     volatile unsigned char bytes[20000];
     for (volatile unsigned char& byte : bytes) {
         byte = DIRT;

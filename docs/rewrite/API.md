@@ -5,7 +5,8 @@ every call does in every state, what every code means, and the rules that hold a
 [FINGERPRINT.md](FINGERPRINT.md). Programs written against the interface are in [tests/api/samples](../../tests/api/samples).
 
 The library is being written on the branch `rewrite/core`. It shares neither the message format nor the interface with the
-headers in the root of the repository. `type.hpp` already computes descriptions and fingerprints; the other headers only declare.
+headers in the root of the repository. The core works: everything that `<xbuffer/xbuffer.hpp>` includes. The hooks of `image.hpp`
+and the extensions are only declared so far, except the fingerprints.
 
 ## Headers and targets
 
@@ -149,7 +150,7 @@ Four rules for `XString`, `XVector`, `XMap` and `XOptional`:
    [memory handler](#memory). For a count that came from outside use `try_resize()`, which returns `false` and does nothing if
    the elements cannot fit under the limit of the buffer or the heap has no memory for them. It does not ask the handler.
 
-New elements and values are `T{}`, with the default values of the C++ type. The bytes of a missing `XOptional` are 0.
+New elements and values are `T{}`, with the default values of the C++ type, which have to be constants. The bytes of a missing `XOptional` are 0.
 
 Keys of an `XMap` are integers (not `bool`, `char` or the character types), enums, `XString`, and records of integers, enums and
 such records without padding. Integers and enums are ordered by their number, negative ones first; strings by their unsigned
@@ -188,7 +189,8 @@ without the mark can still contain removed content. A program with the mark ther
 | | `XLink::trusted` | `XLink::untrusted` |
 | --- | --- | --- |
 | Takes | images and compact messages | compact messages, what `pack()` writes |
-| Checks | steps 1 to 5 below | everything: every block is where `pack()` puts it, every byte that is not content is 0 except padding in records, `bool` is 0 or 1, keys ascend |
+| `load()` and `commit()` check | steps 2 to 5 below | everything: every block is where `pack()` puts it, every byte that is not content is 0 except padding in records, `bool` is 0 or 1, keys ascend |
+| `view()` checks | steps 1 to 5 below | that everything a program can read is inside the message |
 | An image | is accepted | `not_compact` |
 | For | servers, storage, a server's messages at the client | what comes from players |
 
@@ -206,10 +208,16 @@ The first check that fails decides the result:
 | 4 | `used` is the number of bytes, a multiple of 8, and has room for the header and the root | `damaged` |
 | 5 | `used` is within the limit of the receiver | `over_limit` |
 | 6 | only untrusted: in the header the bit `CLEAN` is set, and `dead` and `free` are 0 | `not_compact` |
-| 7 | only untrusted: all the rest, by walking through the content | `damaged`, or `not_compact` for a block with room to spare. With several faults either is right |
+| 7 | only untrusted: the content, by walking through it | `damaged`, or `not_compact` for a block with room to spare. With several faults either is right |
 | 8 | there is memory for the content | `no_memory` |
 
 `load()` copies, so its bytes can start anywhere. An untrusted message is checked as a whole before the target changes.
+
+A `view()` on an untrusted link takes messages that `load()` refuses. It checks that every block lies in the message, that all
+blocks together are not larger than the message, that texts end with a zero, and that `bool` and the flag of an `XOptional` are 0
+or 1. So whatever it takes can be read completely, in a time that depends on the size of the message alone. But two lists can
+share their bytes, and in a map whose keys do not ascend `find()` can miss a key that is there. Use `load()` for a message that is
+kept or passed on.
 
 Not checked are the values of enums, the bytes in an `XSpare`, and whether text is UTF-8 or contains zeros.
 
@@ -295,11 +303,11 @@ All files of a program use the same values; different values of `XBUFFER_DEBUG` 
 
 ## What does not compile
 
-Now: what the cases of [tests/api/refused.cpp](../../tests/api/refused.cpp) show. With the checks of a message type, which come
-with the implementation of `type.hpp`: an `XBUFFER_RECORD` line that leaves out, repeats or reorders fields; records with base
-classes, bit-fields, packing or fields with their own `alignas`; records that contain themselves; `std::array<T, 0>`; padding in
-the records of a marked type; keys with padding or with fields that are no keys; an `XSpare` that is not a direct field of a
-record.
+The cases of [tests/api/refused.cpp](../../tests/api/refused.cpp) show it, each with the error it gives. For a message type: an
+`XBUFFER_RECORD` line that leaves out, repeats or reorders fields; records with base classes, bit-fields, packing or fields with
+their own `alignas`; records that contain themselves; `std::array<T, 0>`; padding in the records of a marked type; keys with
+padding or with fields that are no keys; an `XSpare` that is not a direct field of a record; default values that are not
+constants.
 
 ## Hooks
 
@@ -309,7 +317,7 @@ What the core offers to extensions, in `image.hpp`, `type.hpp` and `format.hpp`,
 | --- | --- |
 | `Type`, `Field`, `Message` and `type_of<T>()`: the description, a constant in C++ | reflection fills it; big endian, C#, fixed messages, debuggers read it |
 | `make_table()`, `element_table()`: the same types at run time | C# |
-| `EvolvesFrom<T>`: which fields the fingerprint covers | evolution |
+| `EVOLVES_FROM<T>`: which fields the fingerprint covers | evolution |
 | `buffer_of()`, `bytes_of()`, `lay_out()`, `open_image()`: the image, to read and to write | delta, big endian |
 | `message_of()`, `fingerprint_of()`: which message a buffer holds | delta, C# |
 | `change_of()`: the same number means the same bytes; every change gives a new one, unique in the process | delta |

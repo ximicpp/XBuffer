@@ -95,4 +95,33 @@ private:
     XStatus mStatus;
 };
 
+inline const char* XStatus::message() const noexcept {
+    switch (mCode) {
+    case XErrc::ok:
+        return "ok";
+    case XErrc::over_limit:
+        return mApplied ? "the change is done, but the content is larger than the limit of the buffer"
+                        : "the message is larger than the limit";
+    case XErrc::no_memory:
+        return "there is not enough memory; nothing has changed";
+    case XErrc::busy:
+        return "the buffer is inside its own edit() or transact(); nothing has changed";
+    case XErrc::refused:
+        return "the function of transact() returned false; nothing has changed";
+    case XErrc::no_space:
+        return "the memory for the message is too small; size() says how much is needed";
+    case XErrc::wrong_type:
+        return "not a message of this type, or its fields are those of another version";
+    case XErrc::not_compact:
+        return "an image came over an untrusted link; the sender has to use pack()";
+    case XErrc::damaged:
+        return "the message is damaged or not complete";
+    case XErrc::misaligned:
+        return "the message does not start at a multiple of 8 bytes; load() accepts it";
+    case XErrc::need_whole:
+        return "the delta does not follow from the content of the receiver; the sender has to send a whole one";
+    }
+    return "unknown";
+}
+
 }  // namespace xbuffer
