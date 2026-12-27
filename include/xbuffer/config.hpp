@@ -6,6 +6,7 @@
 #include <climits>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>   // __GLIBC__
 
 // 1: wrong use is reported where it happens. Without a setting: builds without NDEBUG, and builds with AddressSanitizer.
 #ifndef XBUFFER_DEBUG
@@ -25,6 +26,29 @@
 // library that opened the edit(). 2 in the library that exports one list for all, 1 in those that use it, 0 otherwise.
 #ifndef XBUFFER_SHARED_SCOPES
 #define XBUFFER_SHARED_SCOPES 0
+#endif
+
+// Functions of a few instructions on the paths that a program calls all the time, and functions that are rarely called.
+#if defined(__GNUC__) || defined(__clang__)
+#define XBUFFER_INLINE [[gnu::always_inline]] inline
+#define XBUFFER_NOINLINE [[gnu::noinline]] inline
+#define XBUFFER_COLD [[gnu::noinline, gnu::cold]] inline
+#elif defined(_MSC_VER)
+#define XBUFFER_INLINE __forceinline
+#define XBUFFER_NOINLINE __declspec(noinline) inline
+#define XBUFFER_COLD __declspec(noinline) inline
+#else
+#define XBUFFER_INLINE inline
+#define XBUFFER_NOINLINE inline
+#define XBUFFER_COLD inline
+#endif
+
+// Variables that every thread has for itself. In a shared library on glibc this model saves a call at each use; the other
+// C libraries do not allow it for a library that is loaded later.
+#if defined(__GLIBC__)
+#define XBUFFER_THREAD [[gnu::tls_model("initial-exec")]] inline constinit thread_local
+#else
+#define XBUFFER_THREAD inline constinit thread_local
 #endif
 
 namespace xbuffer::image {

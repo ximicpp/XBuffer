@@ -1,0 +1,356 @@
+// The walks over the content of a message along its table: pack() writes it in order, inspect() accepts exactly what pack()
+// writes. Neither takes memory.
+#pragma once
+
+#include <xbuffer/format.hpp>
+#include <xbuffer/keys.hpp>
+#include <xbuffer/layout.hpp>
+#include <xbuffer/status.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <utility>
+
+namespace xbuffer::image {
+
+// ---------------------------------------------------------------- pack
+
+// compact: nothing but the content, and only one way to write it. growing: for a buffer that is changed further; what has
+// grown before keeps some room, so that the next elements do not need a new block at once.
+enum class Form { compact, growing };
+
+// wide: the output is one new piece of memory, written from front to back, and COPY_SLACK bytes behind it and behind the
+// source can be touched. tight: nothing is touched but the content.
+enum class Copies { wide, tight };
+
+// Bytes of a block, a multiple of 8 and not 0.
+template <Copies COPIES>
+XBUFFER_INLINE void copy_block(std::byte* to, const std::byte* from, std::uint64_t bytes, std::uint64_t content) noexcept {
+    if constexpr (COPIES == Copies::wide) {
+        if (bytes <= COPY_SLACK) [[likely]] {
+            std::memcpy(to, from, COPY_SLACK);
+        } else {
+            std::memcpy(to, from, bytes);
+        }
+        clear_tail(to + bytes, bytes - content);
+    } else {
+        store(to + bytes - 8, std::uint64_t{0});
+        std::memcpy(to, from, content);
+    }
+}
+
+// A string that has become short moves from its block into its head.
+XBUFFER_INLINE Head inline_head(const char* text, std::uint32_t length) noexcept {
+    std::byte bytes[sizeof(Head)]{};
+    bytes[0] = static_cast<std::byte>(static_cast<std::uint32_t>(State::inline_string) | length << 2);
+    if (length >= 4) {
+        std::memcpy(bytes + 1, text, 4);
+        if (length > 8) {
+            std::memcpy(bytes + 5, text + 4, 4);
+        }
+        std::memcpy(bytes + length - 3, text + length - 4, 4);
+    } else {
+        bytes[1] = static_cast<std::byte>(text[0]);
+        bytes[length / 2 + 1] = static_cast<std::byte>(text[length / 2]);
+        bytes[length] = static_cast<std::byte>(text[length - 1]);
+    }
+    return load<Head>(bytes);
+}
+
+XBUFFER_NOINLINE void clear_gaps(std::byte* elements, std::uint32_t count, const Table& table) noexcept {
+    for (const Gap *gap = table.gaps, *const end = gap + table.gap_count; gap != end; ++gap) {
+        std::byte* at = elements + gap->offset;
+        if (gap->size == 4) [[likely]] {
+            for (std::uint32_t i = 0; i != count; ++i, at += table.size) {
+                store(at, std::uint32_t{0});
+            }
+        } else {
+            for (std::uint32_t i = 0; i != count; ++i, at += table.size) {
+                std::memset(at, 0, gap->size);
+            }
+        }
+    }
+}
+
+// Room behind `size` elements in the growing form, in elements; for a string in bytes. 0: a block of exact size.
+constexpr std::uint32_t MIN_BYTES_WITH_ROOM = 64;
+inline std::uint32_t growing_capacity(const Slot& slot, std::uint32_t size, std::uint32_t capacity) noexcept {
+    // What has grown keeps its room, up to half its size. Taking all of it away would make the next change grow it again,
+    // which leaves a free block behind, which soon calls for the next tidying up.
+    std::uint64_t least = std::uint64_t{size} + size / 8;
+    if (slot.text != 0) {
+        if (capacity == 0) {
+            return 0;
+        }
+        least = std::uint64_t{size} + 1;
+    } else if (std::uint64_t{size} * slot.stride < MIN_BYTES_WITH_ROOM) {
+        return 0;
+    }
+    const std::uint64_t most = std::uint64_t{size} + size / 2;
+    std::uint64_t kept = capacity < most ? capacity : most;
+    kept = kept > least ? kept : least;
+    return static_cast<std::uint32_t>(slot.text != 0 ? round_up(kept) : kept);
+}
+
+// The elements were copied from `from` to `to`, byte for byte. Gives each container in them a block of its own at `out`, in
+// the order of the fields, each followed by the blocks of its own elements. Returns the end of the last one.
+template <Form FORM, Copies COPIES>
+std::byte* pack_below(const std::byte* from, std::byte* to, std::uint32_t count, const Table& table, std::byte* out) noexcept {
+    const Slot* const slots = table.slots;
+    const Slot* const slots_end = slots + table.slot_count;
+    for (; count != 0; --count, from += table.size, to += table.size) {
+        for (const Slot* slot = slots; slot != slots_end; ++slot) {
+            const Head& source = *object_at<Head>(from + slot->offset);
+            std::byte* const target = to + slot->offset;
+            const State state = source.state();
+            if (state == State::inline_string) {
+                continue;   // it came along with its record
+            }
+            const std::uint32_t size = source.size;
+            if (size <= (FORM == Form::compact ? INLINE_LENGTH * slot->text : 0)) [[unlikely]] {
+                store(target, size == 0 ? Head{} : inline_head(reinterpret_cast<const char*>(source.data()), size));
+                continue;
+            }
+            const std::byte* const data = source.data();
+            const std::uint64_t content = std::uint64_t{size} * slot->stride;
+            const std::uint64_t bytes = round_up(content + slot->text);
+            std::uint32_t capacity = 0;
+            if constexpr (FORM == Form::growing) {
+                capacity = growing_capacity(*slot, size, state == State::roomy ? room_at(data) : 0);
+            }
+            std::byte* const block = out + (capacity != 0 ? sizeof(Room) : 0);
+            copy_block<COPIES>(block, data, bytes, content);
+            out = block + bytes;
+            if (capacity != 0) {
+                const std::uint64_t room = round_up(std::uint64_t{capacity} * slot->stride);
+                std::memset(out, 0, room - bytes);
+                out = block + room;
+                set_room(block, capacity);
+            }
+            Head::store_word(target, Head::word_of(static_cast<std::uint64_t>(block - target),
+                                                   capacity != 0 ? State::roomy : State::exact));
+            if (!slot->plain) {
+                if (slot->element->gap_count != 0) {
+                    clear_gaps(block, size, *slot->element);
+                }
+                if (slot->element->slot_count != 0) {
+                    out = pack_below<FORM, COPIES>(data, block, size, *slot->element, out);
+                }
+            }
+        }
+    }
+    return out;
+}
+
+// What the blocks below the elements take in the compact form.
+inline std::uint64_t compact_below(const std::byte* elements, std::uint32_t count, const Table& table) noexcept {
+    std::uint64_t result = 0;
+    for (; count != 0; --count, elements += table.size) {
+        for (const Slot *slot = table.slots, *const end = slot + table.slot_count; slot != end; ++slot) {
+            const Head& head = *object_at<Head>(elements + slot->offset);
+            if (head.in_block() && head.size > INLINE_LENGTH * slot->text) {
+                result += round_up(std::uint64_t{head.size} * slot->stride + slot->text);
+                if (slot->element->slot_count != 0) {
+                    result += compact_below(head.data(), head.size, *slot->element);
+                }
+            }
+        }
+    }
+    return result;
+}
+
+// Writes a whole message: header, root and blocks. `root` is where the content lies now. Returns the size.
+template <Form FORM, Copies COPIES = Copies::wide>
+std::uint32_t pack_message(const std::byte* root, std::byte* out, const Table& table, bool clean) noexcept {
+    std::byte* const to = out + sizeof(Header);
+    const std::uint64_t bytes = round_up(table.size);
+    std::memcpy(to, root, table.size);
+    std::memset(to + table.size, 0, bytes - table.size);
+    if (table.gap_count != 0) {
+        clear_gaps(to, 1, table);
+    }
+    const std::byte* const end = pack_below<FORM, COPIES>(root, to, 1, table, to + bytes);
+    const std::uint32_t used = static_cast<std::uint32_t>(end - out);
+    store(out, make_header(table.fingerprint, used, clean));
+    return used;
+}
+
+// ---------------------------------------------------------------- inspect
+
+// Steps 2 to 5 of the table in docs/rewrite/API.md, "Receiving": all that a trusted link checks.
+XBUFFER_INLINE XErrc inspect_header(XBytes message, const Table& table, std::size_t limit) noexcept {
+    if (message.size() < sizeof(Header)) {
+        return XErrc::damaged;
+    }
+    const Header header = load<Header>(message.data());
+    const Header expected = make_header(table.fingerprint, 0, false);
+    if (header.mark[0] != expected.mark[0] || header.mark[1] != expected.mark[1] || header.version != expected.version ||
+        header.type != expected.type) {
+        return XErrc::wrong_type;
+    }
+    if (header.used != message.size() || header.used % BLOCK_ALIGN != 0 || header.used < root_end(table) ||
+        header.used > MAX_USED) {
+        return XErrc::damaged;
+    }
+    return header.used > limit ? XErrc::over_limit : XErrc::ok;
+}
+
+// Accepts exactly the compact form: every block stands where pack() puts it. So the word of a head has one right value, and
+// one comparison shows that the block is there, inside the message, and apart from all others.
+struct Inspection {
+    const std::byte* message;
+    std::uint64_t blocks;    // where the first block can be
+    std::uint64_t end;       // the size of the message
+    std::uint64_t at;        // where the next block has to be
+    std::uint64_t bad = 0;   // not 0: a byte has a value that pack() does not write
+};
+
+// A short string: 1 to 10 characters, and zeros behind them.
+XBUFFER_INLINE std::uint64_t inspect_inline_string(std::uint64_t word, std::uint32_t last) noexcept {
+    const std::uint32_t length = static_cast<std::uint32_t>(word >> 2 & 0x3f);
+    if (length <= 7) {
+        return std::uint64_t{length == 0} | word >> 8 >> 8 * length | last;
+    }
+    return std::uint64_t{length > INLINE_LENGTH} | little(last) >> (8 * (length - 7) & 31);
+}
+
+// Looks at the head of a container. This decides everything about its place, and leaves the elements to the caller.
+enum class Found {
+    done,      // empty, or a string: there are no elements to look at
+    elements,  // `size` elements at `data`, and the next block has to follow them
+    stray,     // its block is somewhere else, or not all there. `bad` is not 0 if it is one with room to spare
+};
+// Does the Room of this head lie in the message? Then the sender has sent an image, and nothing is damaged so far.
+XBUFFER_COLD bool points_to_room(const Inspection& inspection, const std::byte* place, std::uint64_t word) noexcept {
+    const std::uint64_t head = static_cast<std::uint64_t>(place - inspection.message);
+    const std::uint64_t room = head + (word & ~std::uint64_t{3}) - sizeof(Room);
+    return (word & 3) == static_cast<std::uint32_t>(State::roomy) && room % BLOCK_ALIGN == 0 &&
+           room - inspection.blocks < inspection.end - inspection.blocks;
+}
+XBUFFER_INLINE Found inspect_head(Inspection& inspection, const Slot& slot, const std::byte* place, const std::byte*& data,
+                                  std::uint32_t& size) noexcept {
+    const std::uint64_t word = Head::word_at(place);
+    size = Head::size_at(place);
+    const std::uint64_t distance = inspection.at - static_cast<std::uint64_t>(place - inspection.message);
+    if (word == Head::word_of(distance, State::exact)) [[likely]] {
+        const std::uint64_t content = std::uint64_t{size} * slot.stride;
+        const std::uint64_t bytes = round_up(content + slot.text);
+        if (bytes > inspection.end - inspection.at || size == 0) [[unlikely]] {
+            inspection.bad = 0;
+            return Found::stray;
+        }
+        data = inspection.message + inspection.at;
+        inspection.at += bytes;
+        if (slot.text != 0 || slot.stride % 8 != 0) {
+            inspection.bad |= tail_of(data + bytes, bytes - content);
+        }
+        if (slot.text != 0) {
+            inspection.bad |= size <= INLINE_LENGTH;
+            return Found::done;
+        }
+        return Found::elements;
+    }
+    if (slot.text != 0 && (word & 3) == static_cast<std::uint32_t>(State::inline_string)) {
+        inspection.bad |= inspect_inline_string(word, size);
+        return Found::done;
+    }
+    if ((word | size) != 0) [[unlikely]] {
+        inspection.bad = inspection.bad == 0 && points_to_room(inspection, place, word);
+        return Found::stray;
+    }
+    return Found::done;
+}
+
+XBUFFER_INLINE std::uint64_t inspect_flag(const std::byte* element, const Flag& flag) noexcept {
+    std::uint64_t bad = 0;
+    const std::byte* const at = element + flag.offset;
+    for (std::uint32_t i = 0; i != flag.count; ++i) {
+        bad |= load<std::uint8_t>(at + i) & 0xfeu;
+    }
+    for (std::uint32_t i = 0; i != flag.rest; ++i) {
+        bad |= load<std::uint8_t>(at + 1 + i);
+    }
+    if (flag.value != 0 && load<std::uint8_t>(at) == 0) {
+        for (std::uint32_t i = 0; i != flag.value; ++i) {
+            bad |= load<std::uint8_t>(at - flag.value + i);
+        }
+    }
+    return bad;
+}
+XBUFFER_INLINE std::uint64_t inspect_gap(const std::byte* element, const Gap& gap) noexcept {
+    std::uint64_t bad = 0;
+    for (std::uint32_t i = 0; i != gap.size; ++i) {
+        bad |= load<std::uint8_t>(element + gap.offset + i);
+    }
+    return bad;
+}
+
+// The elements of a container for a type that the compiler knows: every step is a constant. False: a block is not where it
+// has to be. KEY is the type of the keys if the elements are entries.
+template <const Table& TABLE, const Type& KEY = NO_KEY>
+bool inspect_elements(Inspection& outer, const std::byte* element, std::uint32_t count) noexcept;
+
+template <const Table& TABLE, std::size_t SLOT>
+XBUFFER_INLINE bool inspect_slot(Inspection& inspection, const std::byte* element) noexcept {
+    constexpr Slot slot = TABLE.slots[SLOT];
+    const std::byte* data;
+    std::uint32_t size;
+    const Found found = inspect_head(inspection, slot, element + slot.offset, data, size);
+    if (found != Found::elements) {
+        return found == Found::done;
+    }
+    if constexpr (slot.sorted && slot.key->kind != Kind::string) {
+        inspection.bad |= !ascending_keys<*slot.key>(data, size, slot.stride);
+    }
+    if constexpr (!slot.plain || slot.element->flag_count != 0) {
+        return inspect_elements<*slot.element, *slot.key>(inspection, data, size);
+    }
+    return true;
+}
+
+template <const Table& TABLE, const Type& KEY>
+XBUFFER_NOINLINE bool inspect_elements(Inspection& outer, const std::byte* element, std::uint32_t count) noexcept {
+    Inspection inspection = outer;   // the compiler keeps a copy in registers
+    bool whole = true;
+    for (std::uint32_t i = 0; i != count && whole; ++i, element += TABLE.size) {
+        [&]<std::size_t... I>(std::index_sequence<I...>) {
+            inspection.bad |= (std::uint64_t{0} | ... | inspect_gap(element, TABLE.gaps[I]));
+        }(std::make_index_sequence<TABLE.gap_count>{});
+        [&]<std::size_t... I>(std::index_sequence<I...>) {
+            inspection.bad |= (std::uint64_t{0} | ... | inspect_flag(element, TABLE.flags[I]));
+        }(std::make_index_sequence<TABLE.flag_count>{});
+        whole = [&]<std::size_t... I>(std::index_sequence<I...>) {
+            return (inspect_slot<TABLE, I>(inspection, element) && ...);
+        }(std::make_index_sequence<TABLE.slot_count>{});
+        if constexpr (KEY.kind == Kind::string) {
+            // Only now is it certain that both texts are inside the message.
+            if (i != 0 && whole && inspection.bad == 0) {
+                inspection.bad = compare_keys<KEY>(element - TABLE.size, element) >= 0;
+            }
+        }
+    }
+    outer = inspection;
+    return whole;
+}
+
+// Steps 6 and 7, after inspect_header(): what an untrusted link checks in addition.
+template <const Table& TABLE>
+XErrc inspect_content(XBytes message) noexcept {
+    const Header header = load<Header>(message.data());
+    if ((header.flags & CLEAN) == 0 || header.dead != 0 || header.free != 0) {
+        return XErrc::not_compact;
+    }
+    const std::byte* const root = message.data() + sizeof(Header);
+    Inspection inspection{message.data(), root_end(TABLE), header.used, root_end(TABLE)};
+    inspection.bad = (std::uint64_t{header.flags} - CLEAN) | header.reserved;
+    for (std::uint64_t i = TABLE.size; i != round_up(TABLE.size); ++i) {
+        inspection.bad |= load<std::uint8_t>(root + i);
+    }
+    if (!inspect_elements<TABLE>(inspection, root, 1)) {
+        return inspection.bad != 0 ? XErrc::not_compact : XErrc::damaged;
+    }
+    return inspection.at == header.used && inspection.bad == 0 ? XErrc::ok : XErrc::damaged;
+}
+
+}  // namespace xbuffer::image

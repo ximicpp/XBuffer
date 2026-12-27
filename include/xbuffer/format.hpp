@@ -4,8 +4,10 @@
 
 #include <xbuffer/config.hpp>
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <type_traits>
 
 namespace xbuffer::image {
@@ -14,6 +16,55 @@ inline constexpr std::uint8_t FORMAT_VERSION = 1;
 inline constexpr std::uint32_t BLOCK_ALIGN = 8;              // of every block, and of the message itself
 inline constexpr std::uint32_t MAX_USED = 0x7fff'fff8;       // 2 GiB - 8: the largest message
 inline constexpr std::uint32_t COPY_SLACK = 32;              // bytes behind the end that a copy may write
+
+// ---------------------------------------------------------------- bytes and objects
+
+template <class T>
+XBUFFER_INLINE T load(const std::byte* from) noexcept {
+    T value;
+    std::memcpy(&value, from, sizeof(T));
+    return value;
+}
+template <class T>
+XBUFFER_INLINE void store(std::byte* to, T value) noexcept {
+    std::memcpy(to, &value, sizeof(T));
+}
+
+// The only place where bytes of a message become objects. All of them are implicit-lifetime types.
+template <class T>
+XBUFFER_INLINE T* object_at(std::byte* at) noexcept {
+    return reinterpret_cast<T*>(at);
+}
+template <class T>
+XBUFFER_INLINE const T* object_at(const std::byte* at) noexcept {
+    return reinterpret_cast<const T*>(at);
+}
+// From one block to another a program has to count in addresses: they can lie in different pieces of memory.
+XBUFFER_INLINE std::uintptr_t address_of(const void* place) noexcept { return reinterpret_cast<std::uintptr_t>(place); }
+XBUFFER_INLINE std::byte* place_at(std::uintptr_t address) noexcept { return reinterpret_cast<std::byte*>(address); }
+XBUFFER_INLINE std::byte* bytes_at(void* object) noexcept { return static_cast<std::byte*>(object); }
+XBUFFER_INLINE const std::byte* bytes_at(const void* object) noexcept { return static_cast<const std::byte*>(object); }
+
+constexpr std::uint64_t round_up(std::uint64_t bytes) noexcept { return (bytes + 7) & ~std::uint64_t{7}; }
+
+// The bits of the last `count` bytes, 0 to 8, of a word in memory.
+XBUFFER_INLINE std::uint64_t last_bytes(std::uint64_t count) noexcept {
+    const std::uint64_t half = 4 * count;   // a shift by 64 is not allowed, two by 32 are
+    if constexpr (std::endian::native == std::endian::little) {
+        return ~(~std::uint64_t{0} >> half >> half);
+    } else {
+        return ~(~std::uint64_t{0} << half << half);
+    }
+}
+// The last `padding` bytes of a block that ends at `end`: sets them to 0, or returns something else than 0 if they are not.
+XBUFFER_INLINE void clear_tail(std::byte* end, std::uint64_t padding) noexcept {
+    store(end - 8, load<std::uint64_t>(end - 8) & ~last_bytes(padding));
+}
+XBUFFER_INLINE std::uint64_t tail_of(const std::byte* end, std::uint64_t padding) noexcept {
+    return load<std::uint64_t>(end - 8) & last_bytes(padding);
+}
+
+// ---------------------------------------------------------------- the header
 
 // The first 32 bytes. The root object follows at offset 32, then the blocks, which have no header of their own.
 struct Header {
@@ -32,6 +83,12 @@ static_assert(sizeof(Header) == 32 && offsetof(Header, type) == 8 && std::is_tri
 // other buffers, whatever they received.
 inline constexpr std::uint8_t CLEAN = 1;
 
+constexpr Header make_header(std::uint64_t type, std::uint32_t used, bool clean) noexcept {
+    return {{'X', 'B'}, FORMAT_VERSION, clean ? CLEAN : std::uint8_t{0}, used, type, 0, 0, 0};
+}
+
+// ---------------------------------------------------------------- the head of a container
+
 // The two low bits of the word of a container's head.
 enum class State : std::uint32_t {
     empty = 0,          // all 12 bytes are 0
@@ -41,21 +98,119 @@ enum class State : std::uint32_t {
 };
 inline constexpr std::uint32_t INLINE_LENGTH = 10;
 
-// What a container is in its record: 12 bytes, aligned to 4. The word is `high << 32 | low`, on big-endian hosts too: the
-// distance in bytes from the head to the first element, a multiple of 4, with the State in its two low bits.
-struct Head {
-    std::uint32_t low = 0;
-    std::uint32_t high = 0;
-    std::uint32_t size = 0;   // elements, or characters without the final zero
-};
-static_assert(sizeof(Head) == 12 && alignof(Head) == 4 && std::is_standard_layout_v<Head>);
+// The numbers that describe a block have a type that no element has. So a compiler knows that a loop which writes numbers into
+// a list does not change the list's size, capacity or place, and keeps them in registers.
+using Own = char32_t;
 
 // In front of the first element of a roomy block.
 struct Room {
-    std::uint32_t capacity;   // elements; for a string bytes, a multiple of 8, with the final zero
-    std::uint32_t zero;
+    Own capacity;   // elements; for a string bytes, a multiple of 8, with the final zero
+    Own zero;
 };
 static_assert(sizeof(Room) == 8);
+
+// The word is stored with its lowest byte first on every host: byte 0 is also the first byte of an inline string.
+constexpr std::uint32_t little(std::uint32_t value) noexcept {
+    if constexpr (std::endian::native == std::endian::little) {
+        return value;
+    } else {
+        return value >> 24 | (value >> 8 & 0xff00) | (value << 8 & 0xff'0000) | value << 24;
+    }
+}
+
+// What a container is in its record: 12 bytes, aligned to 4. The word is `high << 32 | low`: the distance in bytes from the
+// head to the first element, a multiple of 4, with the State in its two low bits.
+struct Head {
+    Own low = 0;
+    Own high = 0;
+    Own size = 0;   // elements, or characters without the final zero
+
+    // These read the low half only: it is often read right after a wider write that the whole word would straddle.
+    XBUFFER_INLINE State state() const noexcept { return static_cast<State>(little(low) & 3); }
+    XBUFFER_INLINE bool in_block() const noexcept { return (little(low) & 1) != 0; }
+    // For all containers but strings, which are the only ones with inline content.
+    XBUFFER_INLINE bool has_room() const noexcept { return (little(low) & 2) != 0; }
+
+    // Written as two fields for the reason given at Own. The compilers make one access of it.
+    XBUFFER_INLINE std::uint64_t word() const noexcept { return std::uint64_t{little(high)} << 32 | little(low); }
+    XBUFFER_INLINE void set_word(std::uint64_t word) noexcept {
+        low = little(static_cast<std::uint32_t>(word));
+        high = little(static_cast<std::uint32_t>(word >> 32));
+    }
+
+    // The same for a head in a message whose bytes start anywhere.
+    XBUFFER_INLINE static std::uint64_t word_at(const std::byte* head) noexcept {
+        const std::uint64_t word = load<std::uint64_t>(head);
+        if constexpr (std::endian::native == std::endian::little) {
+            return word;
+        } else {
+            return std::uint64_t{little(static_cast<std::uint32_t>(word))} << 32 | little(static_cast<std::uint32_t>(word >> 32));
+        }
+    }
+    XBUFFER_INLINE static void store_word(std::byte* head, std::uint64_t word) noexcept {
+        if constexpr (std::endian::native != std::endian::little) {
+            word = std::uint64_t{little(static_cast<std::uint32_t>(word))} << 32 | little(static_cast<std::uint32_t>(word >> 32));
+        }
+        store(head, word);
+    }
+    XBUFFER_INLINE static std::uint32_t size_at(const std::byte* head) noexcept {
+        return load<std::uint32_t>(head + 8);
+    }
+    constexpr static std::uint64_t word_of(std::uint64_t distance, State state) noexcept {
+        return distance | static_cast<std::uint32_t>(state);
+    }
+
+    // The rest needs a block. The first element:
+    XBUFFER_INLINE std::byte* data() noexcept { return at_distance(word() & ~std::uint64_t{3}); }
+    XBUFFER_INLINE const std::byte* data() const noexcept { return at_distance(word() & ~std::uint64_t{3}); }
+    // The same if the state is known, which saves the mask.
+    XBUFFER_INLINE std::byte* data(State known) noexcept { return at_distance(word() - static_cast<std::uint32_t>(known)); }
+    XBUFFER_INLINE void point(const std::byte* data, State state) noexcept {
+        const std::int64_t distance = static_cast<std::intptr_t>(address_of(data) - address_of(this));
+        set_word(word_of(static_cast<std::uint64_t>(distance), state));
+    }
+    // The head was copied to another place, `moved` bytes further on, and its block stays where it is.
+    XBUFFER_INLINE static std::uint64_t moved(std::uint64_t word, std::ptrdiff_t moved) noexcept {
+        return word - (static_cast<std::uint64_t>(moved) & (0 - (word & 1)));
+    }
+
+    // A short string: byte 0 has the length, the characters follow.
+    XBUFFER_INLINE std::uint32_t inline_length() const noexcept { return little(low) >> 2 & 0x3f; }
+    XBUFFER_INLINE const char* inline_text() const noexcept { return reinterpret_cast<const char*>(this) + 1; }
+
+private:
+    XBUFFER_INLINE std::byte* at_distance(std::uint64_t distance) const noexcept {
+        return place_at(address_of(this) + static_cast<std::uintptr_t>(distance));
+    }
+};
+static_assert(sizeof(Head) == 12 && alignof(Head) == 4 && std::is_standard_layout_v<Head>);
+static_assert(std::is_trivially_copyable_v<Head>);
+
+XBUFFER_INLINE std::uint32_t room_at(const std::byte* data) noexcept { return object_at<Room>(data - sizeof(Room))->capacity; }
+XBUFFER_INLINE void set_room(std::byte* data, std::uint32_t capacity) noexcept {
+    *object_at<Room>(data - sizeof(Room)) = Room{capacity, 0};
+}
+// Elements that the block has room for; for a string with room bytes, with the final zero.
+XBUFFER_INLINE std::uint32_t capacity_of(const Head& head, const std::byte* data) noexcept {
+    return head.state() == State::roomy ? room_at(data) : head.size;
+}
+
+// The bytes of a container outside its record.
+struct Extent {
+    std::byte* start;
+    std::uint32_t bytes;   // a multiple of 8
+};
+// `stride` is the size of an element, `text` 1 for a string and 0 for all others.
+XBUFFER_INLINE Extent extent_of(Head& head, std::uint32_t stride, std::uint32_t text) noexcept {
+    std::byte* const data = head.data();
+    if (head.state() == State::roomy) {
+        const std::uint64_t bytes = round_up(std::uint64_t{room_at(data)} * stride) + sizeof(Room);
+        return {data - sizeof(Room), static_cast<std::uint32_t>(bytes)};
+    }
+    return {data, static_cast<std::uint32_t>(round_up(std::uint64_t{head.size} * stride + text))};
+}
+
+// ---------------------------------------------------------------- free blocks
 
 // The first word of a free block of up to 512 bytes. Blocks of one size form a chain; its first block also leads to the
 // chain of the next smaller size, and Header::free leads to the chain of the largest.
@@ -64,5 +219,17 @@ static_assert(sizeof(Room) == 8);
 //   bits 56-63  first block of a chain only: size / 8 - 1
 inline constexpr std::uint32_t MAX_CHAINED = 512;
 inline constexpr std::uint32_t FREE_OFFSET_BITS = 28;
+inline constexpr std::uint32_t CHAINS = MAX_CHAINED / 8;
+
+constexpr std::uint64_t chain_link(std::uint64_t next, std::uint64_t next_chain, std::uint32_t chain) noexcept {
+    return next | next_chain << FREE_OFFSET_BITS | std::uint64_t{chain} << (2 * FREE_OFFSET_BITS);
+}
+constexpr std::uint64_t next_in_chain(std::uint64_t link) noexcept { return link & ((1u << FREE_OFFSET_BITS) - 1); }
+constexpr std::uint64_t next_chain(std::uint64_t link) noexcept {
+    return link >> FREE_OFFSET_BITS & ((1u << FREE_OFFSET_BITS) - 1);
+}
+constexpr std::uint32_t chain_of(std::uint64_t link) noexcept {
+    return static_cast<std::uint32_t>(link >> (2 * FREE_OFFSET_BITS));
+}
 
 }  // namespace xbuffer::image
