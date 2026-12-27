@@ -15,6 +15,7 @@
 
   <ItemGroup>
     <Compile Include="*.cs" />
+    <EmbeddedResource Include="../../tests/format/samples/*.*" LogicalName="%(Filename)%(Extension)" />
     <None Include="$(NativeDirectory)/*xbuffer_*.*" CopyToOutputDirectory="PreserveNewest" Visible="false" />
     <ProjectReference Include="Messages/Messages.csproj" />
   </ItemGroup>

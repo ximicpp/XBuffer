@@ -11,6 +11,7 @@ internal static class Program {
         int damaged = args.Length > 1 ? int.Parse(args[1], CultureInfo.InvariantCulture) : 100000;
         try {
             Messages();
+            Frozen.Samples.Run();
             Use.Run();
             foreach (bool checks in new[] { false, true }) {
                 XChecks.Enabled = checks;

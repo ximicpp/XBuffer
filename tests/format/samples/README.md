@@ -2,8 +2,9 @@
 
 The library wrote these files on x86-64 when the [format](../../../docs/rewrite/FORMAT.md) was frozen. Every later version has to
 read them, on every platform and in every language. [test_samples](../../public/test_samples.cpp) does that in C++, and compares
-the content with a model and with what [checker.hpp](../checker.hpp) finds, which shares no code with the library. The types are
-in [samples.hpp](../../public/samples.hpp), as C++ structs and in the short form that the text files use.
+the content with a model and with what [checker.hpp](../checker.hpp) finds, which shares no code with the library.
+[Samples.cs](../../../csharp/tests/Samples.cs) does it in C#, from the text files alone. The types are in
+[samples.hpp](../../public/samples.hpp), as C++ structs and in the short form that the text files use.
 
 | Files | What they are | A later version |
 | --- | --- | --- |

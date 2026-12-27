@@ -28,11 +28,12 @@ dotnet run --project csharp/tests/bench -c Release             # time, next to M
 ```
 
 The tests make the same random changes in C# and C++ and compare the images, the messages and the deltas byte by byte;
-`Tests SEEDS DAMAGED` says how many. CTest covers the generator (`test_csharp_generator`; `--write` updates the committed files)
-and the native library (`test_native_core`).
+`Tests SEEDS DAMAGED` says how many. They also read the [frozen messages](../tests/format/samples) of the format, without C++
+(`tests/Samples.cs`). CTest covers the generator (`test_csharp_generator`; `--write` updates the committed files) and the native
+library (`test_native_core`).
 
-For NativeAOT, publish a project of your own with `<PublishAot>true</PublishAot>` that compiles `tests/*.cs` and refers to
-`tests/Messages/Messages.csproj`; `-p:PublishAot=true` on the command line does not work.
+For NativeAOT, publish a project of your own with `<PublishAot>true</PublishAot>` and the items of `tests/Tests.csproj`;
+`-p:PublishAot=true` on the command line does not work.
 
 `.github/workflows/native.yml` builds and tests the native library for every platform and makes the package, for pull requests
 that change it and by hand for a release ([RELEASING.md](../docs/RELEASING.md)).
