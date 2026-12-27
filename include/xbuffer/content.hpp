@@ -180,66 +180,92 @@ XBUFFER_INLINE bool is_temporary(const Scope& scope, std::uint64_t bytes) noexce
     return scope.buffer->pieces != nullptr || bytes > scope.buffer->room - scope.buffer->used;
 }
 
+// The entries of a map with signposts, to a new block with place for them. There they lie in the order of their keys, so that a
+// walk goes through the memory in one direction again.
+XBUFFER_NOINLINE void move_in_order(const std::byte* from, std::byte* to, std::uint32_t count, const Table& entry) noexcept {
+    const std::uint32_t signpost = entry.signpost;
+    for (std::uint32_t i = 0; i != count; ++i) {
+        const std::byte* const sign = signpost_at(from, i, signpost);
+        const std::byte* const old = from + entry_of(sign, signpost);
+        const std::uint32_t place = i * entry.size;
+        std::memcpy(to + place, old, entry.size);
+        follow_move(to + place, 1, entry, to + place - old);
+        std::memcpy(signpost_at(to, i, signpost), sign, signpost - 4);
+        set_entry(signpost_at(to, i, signpost), signpost, place);
+    }
+}
+
 // Room for `needed` elements, and usually for twice as many as there was. A block of exact size, as a message from elsewhere
 // has them, first becomes a quarter larger: most of them get one or two elements more, and the room travels with the message.
 // The first `kept` elements come along; the old block stays readable as long as `old` lives. False only if it was a wish.
+// The new block of a map has place for signposts if it had some, which come along, or `with_signs`: then the caller writes them.
 constexpr std::uint32_t MIN_BYTES_FOR_QUARTER = 256;
 XBUFFER_NOINLINE bool grow(Head& head, const Table& element, std::uint64_t needed, std::uint32_t kept, Outgrown& old,
-                           Need need = Need::must) {
+                           Need need = Need::must, bool with_signs = false) {
     Scope& scope = scope_of(&head);
     std::byte* const before = head.in_block() ? head.data() : nullptr;
     const std::uint32_t capacity = before != nullptr ? capacity_of(head, before) : 0;
-    const std::uint64_t least = needed <= MAX_BLOCK ? round_up(needed * element.size) : MAX_USED;
+    const bool exact = need == Need::exact || need == Need::exact_wish;
+    const bool may_fail = need == Need::wish || need == Need::exact_wish;
+    const bool had_signs = head.state() == State::roomy && has_signs_at(before);
+    const std::uint32_t signpost = with_signs || had_signs ? element.signpost : 0;
+    const auto bytes_for = [&](std::uint64_t count) { return round_up(count * element.size) + front_size(count, signpost); };
+    const std::uint64_t least = needed <= MAX_BLOCK ? bytes_for(needed) : MAX_USED;
     if (least > MAX_BLOCK) [[unlikely]] {
-        if (need == Need::wish) {
+        if (may_fail) {
             return false;
         }
         fail_large_container();
     }
     const bool first = head.state() == State::exact && std::uint64_t{capacity} * element.size >= MIN_BYTES_FOR_QUARTER;
     std::uint64_t wanted = needed;
-    if (need != Need::exact) {
+    if (!exact) {
         wanted = std::max(std::uint64_t{capacity} + (first ? capacity / 4 : capacity), needed);
     }
     if (scope.emptied == &head) [[unlikely]] {
         wanted = std::max<std::uint64_t>(wanted, scope.emptied_bytes / element.size);
         scope.emptied = nullptr;
     }
-    std::uint64_t bytes = round_up(wanted * element.size);
-    if (bytes >= LARGE_BLOCK && need != Need::exact && is_temporary(scope, bytes)) {
+    std::uint64_t bytes = bytes_for(wanted);
+    if (bytes >= LARGE_BLOCK && !exact && is_temporary(scope, bytes)) {
         // This memory is not kept after the scope. So room that is not used costs little, but every copy on the way to the
         // final size does.
         wanted = std::max(4 * std::uint64_t{capacity}, needed);
-        bytes = round_up(wanted * element.size);
+        bytes = bytes_for(wanted);
     }
     if (bytes > MAX_BLOCK) [[unlikely]] {
         wanted = needed;
         bytes = least;
     }
-    if (head.state() == State::roomy) {
+    if (head.state() == State::roomy && signpost == 0 && front_at(before) == 0) {
         const std::uint64_t had = round_up(std::uint64_t{capacity} * element.size);
         if (extend_block(scope, before + had, static_cast<std::uint32_t>(bytes - had))) {
             set_room(before, static_cast<std::uint32_t>(wanted));
             return true;
         }
     }
-    std::byte* block = allocate(scope, static_cast<std::uint32_t>(bytes + sizeof(Room)), bytes == least ? need : Need::wish);
+    std::byte* block = allocate(scope, static_cast<std::uint32_t>(bytes + sizeof(Room)), may_fail || bytes != least ? Need::wish : Need::must);
     if (block == nullptr) [[unlikely]] {
         wanted = needed;
-        block = bytes == least ? nullptr : allocate(scope, static_cast<std::uint32_t>(least + sizeof(Room)), need);
+        block = bytes == least ? nullptr : allocate(scope, static_cast<std::uint32_t>(least + sizeof(Room)), may_fail ? Need::wish : Need::must);
         if (block == nullptr) {
             return false;
         }
     }
-    block += sizeof(Room);
+    const std::uint32_t front = static_cast<std::uint32_t>(front_size(wanted, signpost));
+    block += front + sizeof(Room);
     if (before != nullptr) {
-        std::memcpy(block, before, std::size_t{kept} * element.size);
-        if (element.slot_count != 0) {
-            follow_move(block, kept, element, block - before);
+        if (had_signs) {
+            move_in_order(before, block, kept, element);
+        } else {
+            std::memcpy(block, before, std::size_t{kept} * element.size);
+            if (element.slot_count != 0) {
+                follow_move(block, kept, element, block - before);
+            }
         }
         old.hold(scope, extent_of(head, element.size, 0));
     }
-    set_room(block, static_cast<std::uint32_t>(wanted));
+    set_room(block, static_cast<std::uint32_t>(wanted), front | (had_signs ? IN_USE : 0));
     head.point(block, State::roomy);
     return true;
 }
@@ -337,7 +363,7 @@ XBUFFER_NOINLINE Grown grow_for_one(Head& head, const Table& element, std::uint6
         const std::uint64_t capacity = 2 * std::uint64_t{room_at(data)};
         const std::uint64_t had = round_up(capacity / 2 * element.size);
         const std::uint64_t more = round_up(capacity * element.size) - had;
-        if (capacity != 0 && is_last(*scope, data + had) && !is_held(*scope, data) && take_from_end(*scope, more) != nullptr) {
+        if (capacity != 0 && front_at(data) == 0 && is_last(*scope, data + had) && !is_held(*scope, data) && take_from_end(*scope, more) != nullptr) {
             set_room(data, static_cast<std::uint32_t>(capacity));
             return {word, static_cast<std::uint32_t>(capacity)};
         }
@@ -362,7 +388,11 @@ constexpr std::uint32_t KEPT_ROOM = 256;   // bytes that a container never gives
 // all the rest. False: a block of exact size that is too small for a Room.
 XBUFFER_INLINE bool keep_block(Head& head, const Table& element, Extent block) noexcept {
     std::uint32_t used = block.bytes;
-    if (head.state() == State::exact) {
+    std::uint32_t front = 0;
+    if (head.state() == State::roomy) {
+        front = front_at(head.data());
+        set_room(head.data(), room_at(head.data()), front);
+    } else {
         const std::uint32_t capacity = (block.bytes - static_cast<std::uint32_t>(sizeof(Room))) / element.size;
         if (capacity == 0) {
             return false;
@@ -373,7 +403,8 @@ XBUFFER_INLINE bool keep_block(Head& head, const Table& element, Extent block) n
     }
     head.size = 0;
     if (gives_up_zeros(&head)) {
-        std::memset(block.start + sizeof(Room), 0, used - sizeof(Room));
+        std::memset(block.start, 0, front);
+        std::memset(block.start + front + sizeof(Room), 0, used - front - sizeof(Room));
     }
     if (used != block.bytes) {
         release_tail(scope_of(&head), block.start + used, block.bytes - used);
@@ -418,8 +449,13 @@ XBUFFER_NOINLINE void give_back(Head& head, const Table& element, std::uint32_t 
     const std::uint32_t rest = static_cast<std::uint32_t>(round_up(std::uint64_t{kept} * element.size));
     if (rest < had) {
         if (roomy) {
-            set_room(data, kept);
+            const std::uint32_t front = front_at(data);
+            const std::uint32_t signs = front != 0 ? static_cast<std::uint32_t>(front_size(kept, element.signpost)) : 0;
+            set_room(data, kept, signs | (has_signs_at(data) ? IN_USE : 0));
             release(scope, data + rest, had - rest);
+            if (front != signs) {
+                release(scope, data - sizeof(Room) - front, front - signs);
+            }
         } else {
             release_tail(scope, data + rest, had - rest);
         }
@@ -460,20 +496,18 @@ XBUFFER_INLINE void remove_tail(Head& head, std::uint32_t size) noexcept {
     remove_tail_slowly(head, TABLE, size);
 }
 
-// An insert moves the entries behind the new one, so it ends the references to them. For AddressSanitizer all go to another block.
-XBUFFER_NOINLINE void leave_block([[maybe_unused]] Head& head, [[maybe_unused]] const Table& entry,
-                                  [[maybe_unused]] Outgrown& old) noexcept {
+// An entry that comes or goes ends the references to the others. For AddressSanitizer all of them go to another block.
+XBUFFER_INLINE void leave_block([[maybe_unused]] Head& head, [[maybe_unused]] const Table& entry,
+                                [[maybe_unused]] Outgrown& old) noexcept {
 #if XBUFFER_POISON
-    const std::uint32_t capacity = head.in_block() ? capacity_of(head, head.data()) : 0;
-    if (head.size == capacity || std::uint64_t{capacity} * entry.size > LARGE_BLOCK) {
-        return;   // it gets one anyway, or this takes too long
-    }
     Scope& scope = scope_of(&head);
     const Extent before = extent_of(head, entry.size, 0);
-    if (std::byte* const block = allocate(scope, before.bytes, Need::wish)) {
+    std::byte* const block = before.bytes <= LARGE_BLOCK ? allocate(scope, before.bytes, Need::wish) : nullptr;
+    if (block != nullptr) {   // else it takes too long, or there is no memory
+        std::byte* const data = block + (head.data() - before.start);
         std::memcpy(block, before.start, before.bytes);
-        follow_move(block + sizeof(Room), head.size, entry, block - before.start);
-        head.point(block + sizeof(Room), State::roomy);
+        follow_move(data, head.size, entry, block - before.start);
+        head.point(data, head.state());
         old.hold(scope, before);
     }
 #endif
@@ -550,16 +584,14 @@ std::uint32_t erase_elements_if(Head& head, P& predicate) {
 
 // Copies elements with all that is below them to the end of a message in which nothing is free, which is how a message is
 // composed from parts of others. So the content is walked through once, not first for its size. Null: no room.
-XBUFFER_NOINLINE std::byte* pack_at_top(Scope& scope, const std::byte* source, std::uint32_t size, const Table& element,
-                                        std::uint64_t bytes) noexcept {
+XBUFFER_NOINLINE std::byte* pack_at_top(Scope& scope, const Head& from, const Table& element, std::uint64_t bytes) noexcept {
     Buffer& buffer = *scope.buffer;
     std::byte* const block = scope.start + buffer.used;
     std::byte* const limit = scope.start + buffer.zeroed;
     if (buffer.free.bytes != 0 || bytes > buffer.zeroed - buffer.used) {
         return nullptr;
     }
-    copy_block<Copies::tight>(block, source, bytes, std::uint64_t{size} * element.size);
-    std::byte* const end = pack_below<Form::compact, Copies::tight>(source, block, size, element, block + bytes, limit);
+    std::byte* const end = pack_elements<Form::compact, Copies::tight>(from, block, element, bytes, limit);
     if (end == nullptr) {
         std::memset(block, 0, static_cast<std::size_t>(limit - block));   // it may be of another message
         return nullptr;
@@ -592,7 +624,7 @@ XBUFFER_NOINLINE void copy_elements(Head& to, const Head& from, const Table& ele
     const std::uint64_t bytes = round_up(content);
     std::byte* block = nullptr;
     if (element.slot_count != 0) {
-        block = pack_at_top(scope_of(&to), source, size, element, bytes);
+        block = pack_at_top(scope_of(&to), from, element, bytes);
     }
     if (block == nullptr) {
         const std::uint64_t all = bytes + (element.slot_count != 0 ? compact_below(source, size, element) : 0);
@@ -600,10 +632,7 @@ XBUFFER_NOINLINE void copy_elements(Head& to, const Head& from, const Table& ele
             fail_large_container();
         }
         block = allocate(scope_of(&to), static_cast<std::uint32_t>(all));
-        copy_block<Copies::tight>(block, source, bytes, content);
-        if (element.slot_count != 0) {
-            pack_below<Form::compact, Copies::tight>(source, block, size, element, block + bytes, block + all);
-        }
+        pack_elements<Form::compact, Copies::tight>(from, block, element, bytes, block + all);
     }
     if (to.in_block()) {
         Scope& scope = scope_of(&to);

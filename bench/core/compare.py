@@ -25,7 +25,7 @@ import tomllib
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 SUBJECTS = ("2x", "new")
-PROGRAMS = ("characters", "small", "operations")
+PROGRAMS = ("characters", "small", "operations", "crowd")
 # changes.cpp, transactions and deltas, joins them when the new library has these two.
 LIMITS = tomllib.loads((HERE / "limits.toml").read_text())
 

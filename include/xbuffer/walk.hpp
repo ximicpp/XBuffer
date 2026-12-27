@@ -132,6 +132,12 @@ inline std::uint32_t growing_capacity(const Slot& slot, std::uint32_t size, std:
     return static_cast<std::uint32_t>(slot.text != 0 ? round_up(kept) : kept);
 }
 
+// The entries of a map that has signposts, with all that is below them: like copy_block() and pack_below(), but one by one in
+// the order of their keys. `capacity` is that of the new block, whose signposts follow from it; 0 if it has none.
+template <Form FORM, Copies COPIES>
+std::byte* pack_signed(const std::byte* data, std::byte* block, std::uint32_t size, const Table& entry, std::uint32_t capacity,
+                       std::byte* out, const std::byte* end) noexcept;
+
 // The elements were copied from `from` to `to`, byte for byte. Gives each container in them a block of its own at `out`, in
 // the order of the fields, each followed by the blocks of its own elements. Returns the end of the last one. A tight copy stops
 // at `end` and returns null if there is more.
@@ -156,6 +162,7 @@ std::byte* pack_below(const std::byte* from, std::byte* to, std::uint32_t count,
             const std::byte* const data = source.data();
             const std::uint64_t content = std::uint64_t{size} * slot->stride;
             const std::uint64_t bytes = round_up(content + slot->text);
+            const bool signed_order = state == State::roomy && has_signs_at(data);
             std::uint32_t capacity = 0;
             if constexpr (FORM == Form::growing) {
                 capacity = growing_capacity(*slot, size, state == State::roomy ? room_at(data) : 0);
@@ -163,19 +170,23 @@ std::byte* pack_below(const std::byte* from, std::byte* to, std::uint32_t count,
             if (COPIES == Copies::tight && bytes > static_cast<std::size_t>(end - out)) [[unlikely]] {
                 return nullptr;
             }
-            std::byte* const block = out + (capacity != 0 ? sizeof(Room) : 0);
-            copy_block<COPIES>(block, data, bytes, content);
+            const std::uint64_t signs = capacity != 0 && signed_order ? front_size(capacity, slot->element->signpost) : 0;
+            std::byte* const block = out + signs + (capacity != 0 ? sizeof(Room) : 0);
+            if (!signed_order) [[likely]] {
+                copy_block<COPIES>(block, data, bytes, content);
+            }
             out = block + bytes;
             if (capacity != 0) {
                 const std::uint64_t room = round_up(std::uint64_t{capacity} * slot->stride);
                 std::memset(out, 0, static_cast<std::size_t>(room - bytes));
                 out = block + room;
-                set_room(block, capacity);
+                set_room(block, capacity, static_cast<std::uint32_t>(signs) | (signed_order ? IN_USE : 0));
             }
             Head::store_word(target, Head::word_of(static_cast<std::uint64_t>(block - target),
                                                    capacity != 0 ? State::roomy : State::exact));
             if (!slot->plain) {
-                out = pack_below<FORM, COPIES>(data, block, size, *slot->element, out, end);
+                out = !signed_order ? pack_below<FORM, COPIES>(data, block, size, *slot->element, out, end)
+                                 : pack_signed<FORM, COPIES>(data, block, size, *slot->element, capacity, out, end);
                 if (COPIES == Copies::tight && out == nullptr) [[unlikely]] {
                     return nullptr;
                 }
@@ -183,6 +194,44 @@ std::byte* pack_below(const std::byte* from, std::byte* to, std::uint32_t count,
         }
     }
     return out;
+}
+
+template <Form FORM, Copies COPIES>
+XBUFFER_NOINLINE std::byte* pack_signed(const std::byte* data, std::byte* block, std::uint32_t size, const Table& entry,
+                                        std::uint32_t capacity, std::byte* out, const std::byte* end) noexcept {
+    const std::uint32_t signpost = entry.signpost;
+    const std::byte* sign = signpost_at(data, 0, signpost);
+    std::byte* new_sign = signpost_at(block, 0, signpost);
+    std::byte* to = block;
+    store(block + round_up(std::uint64_t{size} * entry.size) - 8, std::uint64_t{0});
+    if (capacity != 0) {
+        const std::size_t used = std::size_t{size} * signpost;
+        const std::size_t front = static_cast<std::size_t>(front_size(capacity, signpost));
+        std::memset(new_sign + signpost - front, 0, front - used);
+        std::memcpy(new_sign + signpost - used, signpost_at(data, size - 1, signpost), used);
+    }
+    for (std::uint32_t i = 0; i != size && (COPIES == Copies::wide || out != nullptr); ++i) {
+        const std::byte* const from = data + entry_of(sign, signpost);
+        std::memcpy(to, from, entry.size);
+        out = pack_below<FORM, COPIES>(from, to, 1, entry, out, end);
+        if (capacity != 0) {
+            set_entry(new_sign, signpost, static_cast<std::uint32_t>(to - block));
+            new_sign -= signpost;
+        }
+        sign -= signpost;
+        to += entry.size;
+    }
+    return out;
+}
+// The elements of a container and all that is below them, to a block of exact size and behind it.
+template <Form FORM, Copies COPIES>
+std::byte* pack_elements(const Head& from, std::byte* block, const Table& element, std::uint64_t bytes, const std::byte* end) noexcept {
+    const std::byte* const data = from.data();
+    if (from.state() == State::roomy && has_signs_at(data)) {
+        return pack_signed<FORM, COPIES>(data, block, from.size, element, 0, block + bytes, end);
+    }
+    copy_block<COPIES>(block, data, bytes, std::uint64_t{from.size} * element.size);
+    return pack_below<FORM, COPIES>(data, block, from.size, element, block + bytes, end);
 }
 
 // What the blocks below the elements take in the compact form.

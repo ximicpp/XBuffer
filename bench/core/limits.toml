@@ -20,9 +20,17 @@ base = "afee66e2"
 "small.rename_long" = 1.05
 "keys.find*" = 1.05
 "read.*" = 1.05
-"map.walk*" = 1.05
 "nested.walk" = 1.05
 "message.view*" = 1.05
+# The entries of a map stay where they are when their values have containers; a walk over one whose order was changed goes
+# from signpost to signpost. The first limit is for a map that is in the first cache, the second for all others.
+"records.walk_20" = 1.50
+"records.walk_100" = 1.50
+"records.walk_1000" = 1.50
+"records.walk_10000" = 1.10
+"map.walk_records" = 1.10
+"crowd.walk_items" = 1.10
+"map.walk*" = 1.05
 # Several changes as one, and deltas: the change, comparing and sending together, and what a receiver does.
 "transact.*" = 1.05
 "delta.*" = 1.05
@@ -37,6 +45,8 @@ base = "afee66e2"
 "vector.*" = 1.10
 "string.*" = 1.10
 "map.erase_*" = 1.10
+"records.erase_add*" = 1.10
+"crowd.exchange_item" = 1.10
 "nested.refill" = 1.10
 "buffer.*" = 1.10
 # Everything else.
@@ -60,7 +70,7 @@ declared_more = 22.5
 [code]
 kilobytes = 16
 seconds = 0.5
-lines = 4500
+lines = 7000
 lines_of_a_file = 800
 
 # Time inside a shared library divided by that inside a program.

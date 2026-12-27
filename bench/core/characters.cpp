@@ -6,6 +6,8 @@
 namespace {
 
 using bench::cell;
+using bench::drop_item;
+using bench::dropped_key;
 using bench::keep;
 using bench::need;
 using bench::Object;
@@ -80,28 +82,6 @@ constexpr const char* TITLES[] = {"Title_RaidVictor_Season07", "Title_MythicSlay
                                   "Title_WorldBreaker_Epoch4"};
 constexpr const char* OBJECTIVES[] = {"Obj_Defeated_Boss_Phase02", "Obj_Secured_Citadel_Gate4", "Obj_Cleared_Dungeon_Wing3",
                                       "Obj_Harvested_Core_Shards"};
-constexpr const char* ITEMS[] = {"Item_Mythic_Blade_Drop099", "Item_Arcane_Relic_Drop104", "Item_Dragon_Scale_Drop211",
-                                 "Item_Astral_Crown_Drop308"};
-
-std::uint64_t dropped_key(std::size_t step) { return 0x8000000000000000ull + (step & 1023); }
-
-void drop_item(model::RichCharacter& c, std::uint64_t key, std::size_t step) {
-    model::RichItem& item = c.items[key];
-    item.id = 9001 + static_cast<std::uint32_t>(step & 15);
-    item.number = 1;
-    item.uuid = key;
-    item.timestamp = 1795660000 + step;
-    item.name = ITEMS[step & 3];
-    item.affixes.clear();
-    item.affixes.reserve(2);
-    item.affixes.push_back({101, 42.5f});
-    item.affixes.push_back({202, 18.25f});
-    item.flags.clear();
-    item.flags.reserve(2);
-    item.flags.push_back(1);
-    item.flags.push_back(4);
-}
-
 // What one server changes before the character moves on: numbers, two texts, a point of the path, one item for another.
 void change(model::RichCharacter& c, std::size_t step, std::uint64_t key, std::uint64_t gone) {
     c.level += 1;

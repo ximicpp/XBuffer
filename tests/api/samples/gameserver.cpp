@@ -173,7 +173,7 @@ bool create(OwnedPlayer& e, std::uint64_t id, std::string_view name) {
 
 void collect(OwnedPlayer& e) {
     const std::int32_t farm = e.city.read([](const City& c) {
-        const auto* found = c.buildings.find(Building::farm);
+        const auto found = c.buildings.find(Building::farm);
         return found == c.buildings.end() ? 0 : found->second;
     });
     const XStatus status = e.player.edit([&](Player& p) {
