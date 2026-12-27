@@ -160,10 +160,6 @@
 #include "../contrib/handshake/xbuffer_handshake.hpp"
 #include "../experimental/xbuffer_hash_map.hpp"
 #include "../experimental/xbuffer_delta_changes.hpp"
-#include "../csharp/xbuffer_csharp.hpp"
-#if !XBUFFER_DETAIL_BIG_ENDIAN  // the core of the C# library: little-endian hosts only (docs/CSHARP.md)
-#  include "../csharp/native/runtime_root.hpp"
-#endif
 #include "../xbuffer_receiver.hpp"
 
 using namespace xbuffer;

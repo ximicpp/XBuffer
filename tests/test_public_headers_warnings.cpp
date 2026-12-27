@@ -33,10 +33,6 @@
 #include "../xbuffer_fixed_message.hpp"
 #include "../experimental/xbuffer_hash_map.hpp"
 #include "../experimental/xbuffer_delta_changes.hpp"
-#include "../csharp/xbuffer_csharp.hpp"
-#if !XBUFFER_DETAIL_BIG_ENDIAN  // the core of the C# library: little-endian hosts only (docs/CSHARP.md)
-#  include "../csharp/native/runtime_root.hpp"
-#endif
 #include "../xbuffer_fixed_string.hpp"
 #include "../xbuffer_proxy.hpp"
 #include "../xbuffer_schema_names.hpp"
