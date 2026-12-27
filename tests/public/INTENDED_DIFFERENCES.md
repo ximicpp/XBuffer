@@ -28,6 +28,9 @@ difference is a mistake in the new library or in the test.
 | `XVector::emplace(at)` | not there | a new element in place | `game.hpp` |
 | `append_range()` | that name | `append()` | `game.hpp` |
 | Transactions | proxies write | writes are named with `XWriter` | adapter |
+| `next()` without a change | no bytes | a frame that is `empty()`, which shows whether one before it got lost | `test_deltas` |
+| A frame that did not fit | is sent by the next call, without what changed since | the next call sends one with everything | `test_deltas` |
+| The buffer of a receiver was changed by somebody else | seen only with a digest in the frame | always `need_whole` | `test_deltas` |
 | Proxies, `sort()`, `rotate()`, `swap()` of elements, `XHashMap`, growth policies | there | not there | |
 
 "Adapter" means that `on_2x.hpp` hides the difference, so that the rest of the test can be compared.
