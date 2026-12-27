@@ -18,5 +18,5 @@ add_test(NAME test_checker COMMAND test_checker)
 xbuffer_format_program(check_messages)
 
 xbuffer_format_program(test_delta_blocks)
-target_link_libraries(test_delta_blocks PRIVATE XBuffer::core)
+target_link_libraries(test_delta_blocks PRIVATE XBuffer::big_endian)   # a big-endian host needs it
 add_test(NAME test_delta_blocks COMMAND test_delta_blocks)

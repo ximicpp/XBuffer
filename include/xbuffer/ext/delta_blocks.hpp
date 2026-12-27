@@ -58,7 +58,7 @@ XBUFFER_INLINE void store_word(std::byte* to, std::uint64_t word) noexcept { sto
 // Bytes of a frame that ends at `end` and has at least 8: up to 8 of them, with anything behind the last one.
 XBUFFER_INLINE std::uint64_t load_before(const std::byte* from, const std::byte* end) noexcept {
     const std::ptrdiff_t missing = 8 - (end - from);
-    return missing <= 0 ? load<std::uint64_t>(from) : load<std::uint64_t>(from - missing) >> (8 * missing & 63);
+    return missing <= 0 ? load_word(from) : load_word(from - missing) >> (8 * missing & 63);
 }
 
 inline constexpr std::uint64_t EACH_BYTE = 0x0101'0101'0101'0101;

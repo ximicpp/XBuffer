@@ -28,11 +28,21 @@ struct Shelf {
     lib::XMap<std::int16_t, lib::XString> by_short;
     lib::XMap<std::uint64_t, lib::XVector<double>> by_long;
 };
+// Numbers at places that do not depend on how a buffer grows.
+struct Scale {
+    std::uint16_t place;
+    std::uint16_t shelf;
+    std::uint32_t count;
+    std::int64_t change;
+    double weight;
+};
 
 }  // namespace shelf
 
 XBUFFER_RECORD(shelf::Shelf, by_name, by_byte, by_short, by_long)
 XBUFFER_MESSAGE(shelf::Shelf, "test.Shelf")
+XBUFFER_RECORD(shelf::Scale, place, shelf, count, change, weight)
+XBUFFER_MESSAGE(shelf::Scale, "test.Scale")
 
 namespace {
 
@@ -218,6 +228,44 @@ void calls() {
     EXPECT(test::packed(buffer) == before);
 }
 
+// A delta has the same bytes on every host, except for the number of its stream, which is random. The frames of this host are
+// compared with those that follow from ext/delta.hpp and ext/delta_blocks.hpp, and these also arrive.
+void deltas() {
+    using namespace std::string_literals;
+    const std::string stream = "\x01\x02\x03\x04\x05\x06\x07\x08";
+    std::string type;
+    for (int shift = 0; shift != 64; shift += 8) {
+        type.push_back(static_cast<char>(lib::fingerprint<shelf::Scale>() >> shift));
+    }
+    // Whole, with a size and blocks. Frame 0, 7 words. The last block: words 4, 5 and 6 and their masks, of which the second
+    // says that the rest of its bytes are inverted.
+    const std::string whole = "XD\x01\x07"s + stream + "\0"s + type + "\x07"s +
+                              "\0\x70\xf3\x81\xc0"s + "\x02\x01\x04\x03\x02\x01"s + "\xfe\xff"s + "\xe0\x3f"s;
+    // Only blocks. Frame 1: words 4 and 5, and one byte of each.
+    const std::string next = "XD\x01\x04"s + stream + "\x01"s + "\0\x30\x10\x01"s + "\x05\xfd"s;
+
+    lib::XBuffer<shelf::Scale> buffer, copy;
+    lib::XDeltaSender<shelf::Scale> sender;
+    lib::XDeltaReceiver<shelf::Scale> receiver;
+    std::string frame;
+    const auto expect_frame = [&](const std::string& right) {
+        EXPECT(frame.size() == right.size());
+        frame.replace(4, stream.size(), stream);
+        EXPECT(frame == right);
+        EXPECT(receiver.apply(copy, right, test::LARGE_LIMIT));
+        EXPECT(test::packed(copy) == test::packed(buffer));
+    };
+    EXPECT(buffer.edit([](shelf::Scale& scale) { scale = {0x0102, 0, 0x01020304, -2, 0.5}; }));
+    EXPECT(sender.next(buffer, frame));
+    expect_frame(whole);
+    EXPECT(buffer.edit([](shelf::Scale& scale) { scale.count += 1, scale.change -= 1; }));
+    EXPECT(sender.next(buffer, frame));
+    expect_frame(next);
+    EXPECT(copy.read([](const shelf::Scale& scale) { return scale.count == 0x01020305 && scale.change == -3; }));
+    EXPECT(sender.whole(frame));
+    EXPECT(static_cast<unsigned char>(frame[12]) == 1 && frame.substr(13, 8) == type);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -228,5 +276,6 @@ int main(int argc, char** argv) {
     Test<shelf::Shelf>(seed).run(messages);
     EXPECT_THAT(argc > 1 || gHash == HIGHEST_FIRST, std::to_string(gHash));
     calls();
+    deltas();
     return test::finish("test_big_endian");
 }

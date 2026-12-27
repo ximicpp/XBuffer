@@ -5,6 +5,7 @@
 #pragma once
 
 #include <xbuffer/format.hpp>
+#include <xbuffer/image.hpp>
 #include <xbuffer/layout.hpp>
 #include <xbuffer/receiver.hpp>
 #include <xbuffer/status.hpp>
@@ -308,6 +309,30 @@ XBUFFER_NOINLINE XErrc convert_arriving(std::span<std::byte> message, std::size_
         return inspect<L, T>({message.data(), message.size()}, limit);
     }
     return XErrc::damaged;
+}
+
+// ---------------------------------------------------------------- the content of a buffer, for deltas
+
+// The content of a buffer that is laid out, as it travels, in a buffer of the same type that was empty. That one has the same
+// change number, and what it knows of its free blocks is right too, but not for reading.
+template <class T>
+XErrc copy_leaving(const Buffer& buffer, Buffer& copy) noexcept {
+    XErrc error = image::copy(copy, buffer);
+    if (error == XErrc::ok && copy.data == nullptr) {   // the content is T{}
+        std::byte* data;
+        error = open_image(copy, root_end(*copy.table), MAX_USED, data);
+        copy.change = change_of(buffer);
+    }
+    return error == XErrc::ok ? convert_leaving<T>({copy.data, copy.used}) : error;
+}
+// And back, after a delta has changed the copy. Not ok: the buffer is as before.
+template <class T>
+XErrc copy_arriving(Buffer& copy, Buffer& buffer) noexcept {
+    if (const XErrc error = convert_arriving<XLink::trusted, T>({copy.data, copy.used}, MAX_USED); error != XErrc::ok) {
+        return error;
+    }
+    image_written(copy, !copy.unclean);
+    return image::copy(buffer, copy);
 }
 
 // Bytes that a call can write to: std::string, std::vector, std::span<std::byte>.

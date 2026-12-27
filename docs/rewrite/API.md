@@ -7,8 +7,8 @@ interface are in [tests/api/samples](../../tests/api/samples).
 
 The library is being written on the branch `rewrite/core`. It shares neither the message format nor the interface with the
 headers in the root of the repository. The core works: everything that `<xbuffer/xbuffer.hpp>` includes. So do transactions,
-deltas, the handshake, type evolution, fixed messages, messages without a C++ type and big-endian hosts. Deltas on big-endian
-hosts and the C# library come later.
+deltas, the handshake, type evolution, fixed messages, messages without a C++ type and big-endian hosts. The C# library comes
+later.
 
 ## Headers and targets
 
@@ -377,6 +377,10 @@ if (status) {
 - Converted are the numbers of the content and what the library needs to find it. The bytes of an `XSpare`, of padding and of free
   blocks stay as they are. So an older version of a type hands on fields that it does not know, and two programs on such hosts
   that exchange messages without the conversion need the same version. Messages are stored after `to_little_endian()`.
+- [Deltas](#deltas) take no call: the frames are the same on every host, and `XDeltaSender` and `XDeltaReceiver` convert a copy
+  of the content by themselves. So on such a host `apply()` needs memory too, where the content has its old size, and `next()`
+  compares all of it after a transaction. A frame from there has a few more bytes: numbers in blocks that became free count as
+  changed. A frame after which a block would not be inside the message is `damaged`.
 - Fingerprints and the [handshake](#handshake) are the same on all hosts. [Fixed messages](#fixed-messages) are not converted.
 
 ## Platforms
@@ -439,10 +443,10 @@ What the core offers to extensions, in `image.hpp`, `type.hpp`, `format.hpp` and
 | --- | --- |
 | `Type`, `Field`, `Message` and `type_of<T>()`: the description, a constant in C++ | reflection fills it; big endian, C#, fixed messages, the handshake, evolution, debuggers read it |
 | `EVOLVES_FROM<T>`: which fields the fingerprint covers | evolution |
-| `buffer_of()`, `bytes_of()`, `lay_out()`, `open_image()`, `open_same_image()`, `image_written()`: the image, to read and to write | delta |
+| `buffer_of()`, `bytes_of()`, `lay_out()`, `open_image()`, `open_same_image()`, `image_written()`: the image, to read and to write | delta, big endian |
 | `message_of()`, `fingerprint_of()`: which message a buffer holds | delta, C# |
 | `change_of()`: the same number means the same bytes; every change gives a new one, unique in the process | delta |
-| `load()`, `prepare()`, `commit()`, `clear()`, `reserve()`, `copy()`, `pack_into()` without a C++ type | C# |
+| `load()`, `prepare()`, `commit()`, `clear()`, `reserve()`, `copy()`, `pack_into()` without a C++ type | C#; `copy()` also big endian |
 | `begin()`, `end()`, `give_up()`: a scope without a C++ function around it, with a `Held` for one that can be put back. `EndReport` says which old bytes the core wrote at the end, and whether it laid the content out again | transactions, delta, C# |
 | `place_of()`, `compact_size()` | transactions |
 | `Head`, `State`, `Room`, `Header`, signposts and free blocks in `format.hpp`; `inspect_header()`, `inspect_head()` in `walk.hpp` | big endian |
