@@ -223,15 +223,14 @@ XBUFFER_INLINE XErrc inspect_header(XBytes message, const Table& table, std::siz
     if (message.size() < sizeof(Header)) {
         return XErrc::damaged;
     }
-    const Header header = load<Header>(message.data());
-    if (!has_mark(message.data()) || header.type != table.fingerprint) {
+    if (!has_mark(message.data()) || type_at(message.data()) != table.fingerprint) {
         return XErrc::wrong_type;
     }
-    if (header.used != message.size() || header.used % BLOCK_ALIGN != 0 || header.used < root_end(table) ||
-        header.used > MAX_USED) {
+    const std::uint32_t used = used_at(message.data());
+    if (used != message.size() || used % BLOCK_ALIGN != 0 || used < root_end(table) || used > MAX_USED) {
         return XErrc::damaged;
     }
-    return header.used > limit ? XErrc::over_limit : XErrc::ok;
+    return used > limit ? XErrc::over_limit : XErrc::ok;
 }
 
 // Accepts exactly the compact form: every block stands where pack() puts it. So the word of a head has one right value, and

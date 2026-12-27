@@ -27,19 +27,23 @@ struct FreeBlocks {
 XBUFFER_INLINE FreeBlocks free_blocks_of(const Header& header) noexcept {
     return {header.dead, header.free, header.free != 0 ? ~std::uint64_t{0} : 0};
 }
+XBUFFER_INLINE FreeBlocks free_blocks_at(const std::byte* message) noexcept {
+    const std::uint32_t first = load<std::uint32_t>(message + offsetof(Header, free));
+    return {load<std::uint32_t>(message + offsetof(Header, dead)), first, first != 0 ? ~std::uint64_t{0} : 0};
+}
 
 // XBuffer<T> without its type. All code that does not need the type works on this. The members belong to the core;
 // extensions go through xbuffer/image.hpp.
 //
 // What is in use and what is free is written here while a scope is open; the message, which is often not in the cache, only
 // gets it at the end. If the content is in pieces, `used` and `zeroed` are those of the last one, and `free` counts for all.
-struct Buffer {
+struct alignas(64) Buffer {
     Buffer(const Table& table, std::size_t limit) noexcept;  // allocates nothing
     Buffer(Buffer&& other) noexcept;                         // an open edit() goes along
     Buffer& operator=(Buffer&& other) noexcept;
     ~Buffer();
 
-    // What every edit() reads comes first, so that it is one cache line for most buffers.
+    // All that an edit() reads is in the first of two cache lines: in a server most buffers are not in the cache.
     std::byte* data = nullptr;     // the message, with COPY_SLACK bytes behind it
     Piece* pieces = nullptr;       // not null: the content is in pieces, because it has grown or there was no memory to join it
     std::uint32_t used = 0;
@@ -103,7 +107,7 @@ struct Scope {
     std::uint32_t reach;
     // The header still says what is right if Buffer::used is what it was in the beginning and no free block came or went.
     std::uint32_t used;
-    bool other_free;
+    std::uint64_t free_changes;   // how many came or went
     Held* held;                // only if Buffer::held
     // The list that was emptied last, and the bytes it had. It gets as many again when it is filled.
     std::uint32_t emptied_bytes;
@@ -265,12 +269,13 @@ XBUFFER_NOINLINE void read_chains(Scope& scope, std::uint32_t wanted) noexcept {
 }
 
 // As long as nobody has read a chain, the one of the smallest blocks can be changed where it lies. That is all that a scope
-// with a small change does. False: this is not that chain.
+// with a small change does. For more changes it is cheaper to read the chains. False: this is not that chain.
+constexpr std::uint64_t CHANGES_IN_MESSAGE = 4;
 XBUFFER_INLINE bool add_to_message(Scope& scope, std::byte* block, std::uint32_t chain) noexcept {
     Buffer& buffer = *scope.buffer;
     FreeBlocks& free = buffer.free;
     const std::uint64_t bit = std::uint64_t{1} << chain;
-    if (scope.known != 0 || (free.sizes & (bit - 1)) != 0 || buffer.pieces != nullptr) {
+    if (scope.known != 0 || scope.free_changes > CHANGES_IN_MESSAGE || (free.sizes & (bit - 1)) != 0 || buffer.pieces != nullptr) {
         return false;
     }
     std::uint64_t next = 0;
@@ -294,7 +299,7 @@ XBUFFER_INLINE std::byte* take_from_message(Scope& scope, std::uint32_t chain) n
     Buffer& buffer = *scope.buffer;
     FreeBlocks& free = buffer.free;
     const std::uint64_t bit = std::uint64_t{1} << chain;
-    if (scope.known != 0 || (free.sizes & up_to(chain)) != bit) {
+    if (scope.known != 0 || scope.free_changes > CHANGES_IN_MESSAGE || (free.sizes & up_to(chain)) != bit) {
         return nullptr;
     }
     std::byte* const block = buffer.data + std::uint64_t{free.first} * BLOCK_ALIGN;
@@ -311,7 +316,7 @@ XBUFFER_INLINE std::byte* take_from_message(Scope& scope, std::uint32_t chain) n
     }
     free.first = static_cast<std::uint32_t>(next != 0 ? next : next_chain(link));
     free.bytes -= (chain + 1) * BLOCK_ALIGN;
-    scope.other_free = true;
+    ++scope.free_changes;
     return block;
 }
 
@@ -361,7 +366,7 @@ XBUFFER_NOINLINE std::byte* take_large(Scope& scope, std::uint32_t bytes) noexce
                 }
                 store(block, LargeBlock{});
                 scope.buffer->free.bytes -= bytes;
-                scope.other_free = true;
+                ++scope.free_changes;
                 if (found.bytes != bytes) {
                     add_free(scope, block + bytes, static_cast<std::uint32_t>(found.bytes) - bytes);
                 }
@@ -535,7 +540,7 @@ XBUFFER_INLINE std::byte* take_first(Scope& scope, std::uint32_t chain) noexcept
     scope.chains[chain] = next;
     buffer.free.sizes &= ~(std::uint64_t{next == 0} << chain);
     buffer.free.bytes -= (chain + 1) * BLOCK_ALIGN;
-    scope.other_free = true;
+    ++scope.free_changes;
     return block;
 }
 XBUFFER_NOINLINE std::byte* allocate_slowly(Scope& scope, std::uint32_t bytes, Need need) {
@@ -623,7 +628,7 @@ XBUFFER_INLINE void use_again(Scope& scope, std::byte* block, std::uint32_t byte
         buffer.used -= bytes;
         return;
     }
-    scope.other_free = true;
+    ++scope.free_changes;
     buffer.free.bytes += bytes;
     add_free(scope, block, bytes);
 }
@@ -650,7 +655,7 @@ XBUFFER_NOINLINE bool poison(Scope& scope, std::byte* block, std::uint32_t bytes
     ASAN_POISON_MEMORY_REGION(block, bytes);
     scope.poisoned_bytes += bytes;
     scope.buffer->free.bytes += bytes;
-    scope.other_free = true;
+    ++scope.free_changes;
     return true;
 }
 #else
@@ -663,7 +668,7 @@ XBUFFER_NOINLINE bool release_carefully(Scope& scope, std::byte* block, std::uin
     if (is_held(scope, block)) {
         scope.held->lost |= !note(*scope.held, block, bytes);
         scope.buffer->free.bytes += bytes;
-        scope.other_free = true;
+        ++scope.free_changes;
         return false;
     }
     if (scope.buffer->clean) {
@@ -691,7 +696,7 @@ XBUFFER_INLINE void release_tail(Scope& scope, std::byte* block, std::uint32_t b
         return;
     }
     scope.buffer->free.bytes += bytes;
-    scope.other_free = true;
+    ++scope.free_changes;
 }
 
 // ---------------------------------------------------------------- the end
