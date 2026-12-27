@@ -7,6 +7,7 @@
 #include <xbuffer/xbuffer.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -20,14 +21,15 @@ class XWriter;
 
 namespace image {
 
-// Where the image may differ from the one before, in blocks of 64 bytes: XDeltaSender compares only these. A transaction adds
-// what it changed. What lies behind `size` is always compared.
+// Where an image may differ from an older one, in blocks of 64 bytes: XDeltaSender compares only these. A transaction adds what
+// it changed.
 struct ChangedRanges {
     static constexpr std::uint32_t BLOCK = 64;
 
     std::uint64_t* blocks = nullptr;   // a bit for each block
-    std::uint32_t size = 0;            // bytes of the image that they stand for
+    std::uint32_t size = 0;            // bytes of the image that they stand for. Nothing is said about what lies behind
     bool all = false;                  // any byte may differ
+    std::uint64_t change = 0;          // the image of which this is right
 
     XBUFFER_INLINE void add(std::uint32_t offset, std::uint32_t bytes) noexcept {
         if (offset < size && bytes != 0) {
@@ -79,6 +81,13 @@ public:
             }
             at = start_of(piece->before) + piece->place;
         }
+    }
+    std::size_t bytes() const noexcept {
+        std::size_t all = static_cast<std::size_t>(mAt - start_of(mPieces));
+        for (const Piece* piece = mPieces; piece != nullptr; piece = piece->before) {
+            all += piece->place;
+        }
+        return all;
     }
     void put_back(std::byte* message) const noexcept {
         backwards([message](const std::byte* bytes, std::uint32_t offset, std::uint32_t size) {
@@ -258,7 +267,13 @@ XBUFFER_NOINLINE XStatus Transaction::commit(ChangedRanges* changed) noexcept {
         }
         if (end(mScope, &report) != XErrc::no_memory) [[likely]] {   // over_limit was decided above
             mMessage = nullptr;
+            if constexpr (XBUFFER_DEBUG != 0) {
+                if (!is_sound(bytes_of(buffer), *buffer.table)) {
+                    fail("transact(): the function has written something that is no content, or changed the order of the keys of a map");
+                }
+            }
             if (changed != nullptr) {
+                changed->change = buffer.change;
                 changed->all |= report.laid_out;
                 mSaved.backwards([changed](const std::byte*, std::uint32_t offset, std::uint32_t size) { changed->add(offset, size); });
             }
@@ -282,11 +297,17 @@ public:
 
     template <class X>
     X& write(const X& value) {  // the value and everything below it
-        const image::SaveIsSmall small(*mTransaction);
+        [[maybe_unused]] const std::size_t before = XBUFFER_DEBUG != 0 ? mTransaction->mSaved.bytes() : 0;
         mTransaction->save(&value, sizeof(X));
         if constexpr (!std::is_arithmetic_v<X> && !std::is_enum_v<X>) {
             if constexpr (constexpr const image::Table& TABLE = image::Layout<image::Described<X>::type>::TABLE; TABLE.slot_count != 0) {
                 mTransaction->save_below(image::bytes_at(&value), 1, TABLE);
+            }
+        }
+        if constexpr (XBUFFER_DEBUG != 0) {
+            static constinit std::atomic<bool> said{false};
+            if (mTransaction->mSaved.bytes() - before > (16u << 10)) {
+                image::hint(said, "one write() of a transaction saves more than 16 KB; it is faster to name only what changes");
             }
         }
         return const_cast<X&>(value);
@@ -367,9 +388,9 @@ private:
 
 namespace image {
 
-// Also for XDeltaSender::transact(), which wants to know what changed.
-template <class T, class F>
-XStatus transact(XBuffer<T>& buffer, F&& f, ChangedRanges* changed) {
+// changed() is asked before the commit where to note what changed: null for nowhere.
+template <class T, class F, class C>
+XStatus transact(XBuffer<T>& buffer, F&& f, C changed) {
     static_assert(std::is_same_v<std::invoke_result_t<F, const T&, XWriter&>, bool>,
                   "transact(): the function returns bool, true to keep the changes");
     Transaction transaction(buffer_of(buffer));
@@ -379,7 +400,7 @@ XStatus transact(XBuffer<T>& buffer, F&& f, ChangedRanges* changed) {
             return transaction.refuse();
         }
     }
-    return transaction.commit(changed);
+    return transaction.commit(changed());
 }
 
 }  // namespace image
@@ -388,7 +409,7 @@ XStatus transact(XBuffer<T>& buffer, F&& f, ChangedRanges* changed) {
 // (refused), the content is over the limit and larger than before (over_limit), or there is no memory (no_memory).
 template <class T, class F>
 XStatus transact(XBuffer<T>& buffer, F&& f) {
-    return image::transact(buffer, std::forward<F>(f), nullptr);
+    return image::transact(buffer, std::forward<F>(f), []() -> image::ChangedRanges* { return nullptr; });
 }
 
 }  // namespace xbuffer

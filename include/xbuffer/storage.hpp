@@ -85,6 +85,7 @@ XBUFFER_NOINLINE void drop_memory(Buffer& buffer) noexcept {
     buffer.change = 0;
     buffer.grown = false;
     buffer.reserved = false;
+    buffer.unclean = false;
 }
 
 // A message of this size was written over the old one, which ends at buffer.used.
@@ -95,6 +96,7 @@ XBUFFER_INLINE void set_written(Buffer& buffer, std::uint32_t used, const FreeBl
     buffer.zeroed = std::max(buffer.zeroed, used);
     buffer.used = used;
     buffer.free = free;
+    buffer.unclean = false;
 }
 
 inline Buffer::Buffer(const Table& type, std::size_t most) noexcept
@@ -116,6 +118,7 @@ XBUFFER_INLINE void take_content(Buffer& from, Buffer& to) noexcept {
     to.limit = from.limit;
     to.grown = std::exchange(from.grown, false);
     to.reserved = std::exchange(from.reserved, false);
+    to.unclean = std::exchange(from.unclean, false);
     if (current_scope() != nullptr) [[unlikely]] {
         scope_follows(from, to);
         to.set_held(from.held);
@@ -254,6 +257,7 @@ XBUFFER_NOINLINE bool move_content(Buffer& buffer, Form form, std::uint32_t leas
     buffer.used = used;
     buffer.free = {};
     buffer.grown = true;
+    buffer.unclean = false;
     return true;
 }
 
@@ -631,6 +635,7 @@ XBUFFER_NOINLINE XErrc copy(Buffer& target, const Buffer& source) noexcept {
     }
     std::memcpy(target.data, source.data, source.used);
     set_written(target, source.used, source.free);
+    target.unclean = source.unclean;
     target.change = source.change;
     return XErrc::ok;
 }
@@ -639,7 +644,7 @@ XBUFFER_NOINLINE XErrc copy(Buffer& target, const Buffer& source) noexcept {
 
 // Can the message be sent as it lies there?
 XBUFFER_INLINE bool is_laid_out(const Buffer& buffer) noexcept {
-    return buffer.pieces == nullptr && !is_untidy(buffer.used, buffer.free.bytes);
+    return buffer.pieces == nullptr && !is_untidy(buffer.used, buffer.free.bytes) && !buffer.unclean;
 }
 // Joins the content if it is in pieces, and leaves out the free blocks if there are many. Only this step can fail without a
 // consequence.
