@@ -138,6 +138,7 @@ internal static class Bench {
         using var sender = new XDeltaSender<WorldView>();
         using var follower = new XBuffer<WorldView>();
         var receiver = new XDeltaReceiver<WorldView>();
+        Require(fromServer.Load(source, wire));     // without the room that filling it has left
         Require(receiver.Apply(follower, sender.Next(source).Bytes, 1 << 26));
         int turn = 0;
         Time("change one hp, make and apply the delta", milliseconds, () => {

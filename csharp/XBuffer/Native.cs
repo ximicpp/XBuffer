@@ -8,7 +8,7 @@ namespace XBufferNet {
         const CallingConvention Call = CallingConvention.Winapi;  // XC_CALL
 
         // XC_INTERFACE of that file, and the release both sides come from.
-        const uint Interface = 4, Version = 2 << 16 | 5 << 8 | 0;
+        const uint Interface = 5, Version = 2 << 16 | 5 << 8 | 0;
 
         // Throws when the loaded library belongs to another version of this package, such as one left beside the program.
         internal static void CheckVersion() {

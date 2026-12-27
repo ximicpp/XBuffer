@@ -134,20 +134,31 @@ inline const Table& make_message(const Message& message) noexcept {
 
 // ---------------------------------------------------------------- checks
 
-// inspect_elements() of walk.hpp for a table that is known only now. `key` is NO_KEY if the elements are not entries.
-bool inspect_elements(Inspection& inspection, const std::byte* element, std::uint32_t count, const Table& table,
-                      const Type& key) noexcept;
+// The walk of inspect_content() in walk.hpp for a table that is known only now. What it has found out so far goes from one
+// function to the next in two registers: memory that has just been written in parts takes long to read as a whole.
+struct Inspected {
+    std::uint64_t at;    // where the next block has to be, or 0: the block of a head is somewhere else, or not all there
+    std::uint64_t bad;   // as in Inspection. If `at` is 0: where the head is if it can be one with room to spare, else 0
+};
+inline constexpr Slot TEXT_SLOT{0, 1, &NO_ELEMENTS, &NO_KEY, 1, false, true};
 
+// `list` is the container of the elements.
+Inspected inspect_elements(const std::byte* message, Inspected before, const std::byte* element, std::uint32_t count,
+                           const Slot& list) noexcept;
+
+XBUFFER_INLINE Inspected stray_head(const Inspection& inspection, const std::byte* place) noexcept {
+    return {0, inspection.bad != 0 ? static_cast<std::uint64_t>(place - inspection.message) : 0};
+}
 // ONLY_HEADS: there is nothing to look at but the heads of the containers, as in most records. The rest needs so many registers
 // that it would take as long as the heads do, even where there is none of it.
 template <bool ONLY_HEADS>
-bool inspect_elements_as(Inspection& outer, const std::byte* element, std::uint32_t count, const Table& table,
-                         const Type& key) noexcept {
-    // A copy, so that the compiler can keep it in registers: it has to take the bytes of the message for a part of `outer`.
-    Inspection inspection = outer;
-    const std::uint32_t stride = table.size;
+XBUFFER_INLINE Inspected inspect_elements_as(const std::byte* message, Inspected before, const std::byte* element,
+                                             std::uint32_t count, const Slot& list) noexcept {
+    const Table& table = *list.element;
+    Inspection inspection{message, 0, used_at(message), before.at, before.bad};
     const Slot *const slots = table.slots, *const slots_end = slots + table.slot_count;
-    for (std::uint32_t i = 0; i != count; ++i, element += stride) {
+    const std::byte *const first = element, *const end = element + std::size_t{count} * table.size;
+    for (; element != end; element += table.size) {
         for (std::uint32_t gap = 0; !ONLY_HEADS && gap != table.gap_count; ++gap) {
             inspection.bad |= inspect_gap(element, table.gaps[gap]);
         }
@@ -155,62 +166,98 @@ bool inspect_elements_as(Inspection& outer, const std::byte* element, std::uint3
             inspection.bad |= inspect_flag(element, table.flags[flag]);
         }
         for (const Slot* slot = slots; slot != slots_end; ++slot) {
+            const std::byte* const place = element + slot->offset;
             const std::byte* data;
             std::uint32_t size;
-            const Found found = inspect_head(inspection, *slot, element + slot->offset, data, size);
+            // For a text the compiler knows the rest of the slot.
+            const Found found = slot->text != 0 ? inspect_head(inspection, TEXT_SLOT, place, data, size)
+                                                : inspect_head(inspection, *slot, place, data, size);
             if (found == Found::done) {
                 continue;
             }
-            outer = inspection;
             if (found == Found::stray) [[unlikely]] {
-                return false;
+                return stray_head(inspection, place);
             }
             if (slot->sorted && slot->key->kind != Kind::string) {
                 for (std::uint32_t entry = 1; entry < size; ++entry) {
                     const std::byte* const at = data + std::size_t{entry} * slot->stride;
-                    outer.bad |= compare_keys(*slot->key, at - slot->stride, at) >= 0;
+                    inspection.bad |= compare_keys(*slot->key, at - slot->stride, at) >= 0;
                 }
             }
-            if ((!slot->plain || slot->element->gap_count != 0 || slot->element->flag_count != 0) &&
-                !inspect_elements(outer, data, size, *slot->element, *slot->key)) {
-                return false;
+            if (!slot->plain || slot->element->gap_count != 0 || slot->element->flag_count != 0) {
+                const Inspected after = inspect_elements(message, {inspection.at, inspection.bad}, data, size, *slot);
+                if (after.at == 0) [[unlikely]] {
+                    return after;
+                }
+                inspection.at = after.at;
+                inspection.bad = after.bad;
             }
-            inspection = outer;
         }
-        if (!ONLY_HEADS && key.kind == Kind::string && i != 0 && inspection.bad == 0) {
-            inspection.bad = compare_keys(key, element - stride, element) >= 0;
+        if (!ONLY_HEADS && list.key->kind == Kind::string && element != first && inspection.bad == 0) {
+            inspection.bad = compare_keys(*list.key, element - table.size, element) >= 0;
         }
     }
-    outer = inspection;
-    return true;
+    return {inspection.at, inspection.bad};
 }
-inline bool inspect_elements(Inspection& inspection, const std::byte* element, std::uint32_t count, const Table& table,
-                             const Type& key) noexcept {
-    const bool only_heads = table.gap_count == 0 && table.flag_count == 0 && key.kind != Kind::string;
-    return only_heads ? inspect_elements_as<true>(inspection, element, count, table, key)
-                      : inspect_elements_as<false>(inspection, element, count, table, key);
+// Records with one text and nothing else to look at, such as names in a list. inspect_head() knows short texts too, but jumps
+// about for them; in a loop as small as this one the processor then no longer foresees the end.
+inline Inspected inspect_texts(const std::byte* message, Inspected before, std::uint64_t offset, std::uint32_t count,
+                               std::uint32_t stride) noexcept {
+    Inspection inspection{message, 0, used_at(message), before.at, before.bad};
+    for (; count != 0; --count, offset += stride) {
+        const std::byte* const place = message + offset;
+        const std::uint64_t word = Head::word_at(place);
+        if ((word & 3) == static_cast<std::uint32_t>(State::inline_string)) [[likely]] {
+            inspection.bad |= inspect_inline_string(word, Head::size_at(place));
+            continue;
+        }
+        const std::byte* data;
+        std::uint32_t size;
+        if (inspect_head(inspection, TEXT_SLOT, place, data, size) == Found::stray) [[unlikely]] {
+            return stray_head(inspection, place);
+        }
+    }
+    return {inspection.at, inspection.bad};
+}
+constexpr bool has_only_heads(const Table& table) noexcept { return table.gap_count == 0 && table.flag_count == 0; }
+XBUFFER_NOINLINE Inspected inspect_elements(const std::byte* message, Inspected before, const std::byte* element,
+                                            std::uint32_t count, const Slot& list) noexcept {
+    const Table& table = *list.element;
+    if (!has_only_heads(table) || list.key->kind == Kind::string) {
+        return inspect_elements_as<false>(message, before, element, count, list);
+    }
+    if (table.slot_count == 1 && table.slots->text != 0) {
+        const std::uint64_t offset = static_cast<std::uint64_t>(element - message) + table.slots->offset;
+        return inspect_texts(message, before, offset, count, table.size);
+    }
+    return inspect_elements_as<true>(message, before, element, count, list);
 }
 // inspect_content() of walk.hpp: steps 6 and 7 of the table in docs/rewrite/API.md, "Receiving".
-XBUFFER_NOINLINE XErrc inspect_content(XBytes message, const Table& table) noexcept {
-    const Header header = load<Header>(message.data());
-    if ((header.flags & CLEAN) == 0 || header.dead != 0 || header.free != 0) {
+inline XErrc inspect_content(XBytes bytes, const Table& table) noexcept {
+    const std::byte* const message = bytes.data();
+    const std::uint64_t flags = flags_at(message);
+    if ((flags & CLEAN) == 0 || load<std::uint64_t>(message + offsetof(Header, dead)) != 0) {   // and `free`
         return XErrc::not_compact;
     }
-    const std::byte* const root = message.data() + sizeof(Header);
-    Inspection inspection{message.data(), root_end(table), header.used, root_end(table)};
-    inspection.bad = (std::uint64_t{header.flags} - CLEAN) | header.reserved;
-    for (std::uint64_t i = table.size; i != round_up(table.size); ++i) {
-        inspection.bad |= load<std::uint8_t>(root + i);
+    const std::uint64_t blocks = root_end(table);
+    const std::uint64_t padding = tail_of(message + blocks, blocks - sizeof(Header) - table.size);
+    const Inspected before{blocks, (flags - CLEAN) | load<std::uint64_t>(message + offsetof(Header, reserved)) | padding};
+    const Slot root{0, table.size, &table, &NO_KEY, 0, false, false};
+    const std::byte* const start = message + sizeof(Header);
+    const Inspected after = has_only_heads(table) ? inspect_elements_as<true>(message, before, start, 1, root)
+                                                  : inspect_elements_as<false>(message, before, start, 1, root);
+    if (after.at == 0) {
+        const std::byte* const head = message + after.bad;
+        return after.bad != 0 && is_among_blocks(room_at(message, head, Head::word_at(head)), blocks, bytes.size())
+                   ? XErrc::not_compact
+                   : XErrc::damaged;
     }
-    if (!inspect_elements(inspection, root, 1, table, NO_KEY)) {
-        return inspection.bad != 0 ? XErrc::not_compact : XErrc::damaged;
-    }
-    return inspection.at == header.used && inspection.bad == 0 ? XErrc::ok : XErrc::damaged;
+    return after.at == bytes.size() && after.bad == 0 ? XErrc::ok : XErrc::damaged;
 }
 
 // How much of a message is looked at. sound: for a trusted link, what debug builds of a C++ program do.
 enum class Care : std::uint8_t { header, sound, content };
-XBUFFER_NOINLINE XErrc inspect(XBytes message, const Table& table, Care care, std::size_t limit) noexcept {
+inline XErrc inspect(XBytes message, const Table& table, Care care, std::size_t limit) noexcept {
     if (const XErrc error = inspect_header(message, table, limit); error != XErrc::ok) {
         return error;
     }
@@ -225,7 +272,7 @@ XBUFFER_NOINLINE XErrc inspect(XBytes message, const Table& table, Care care, st
 inline XErrc take_as_it_is(XBytes, std::size_t) noexcept { return XErrc::ok; }   // it has been looked at
 
 // Like XReceiver::load(), prepare() and XIncoming::commit(). The limit of an Incoming is that of its memory.
-XBUFFER_NOINLINE XErrc load(Buffer& buffer, XBytes message, Care care, std::size_t limit) noexcept {
+inline XErrc load(Buffer& buffer, XBytes message, Care care, std::size_t limit) noexcept {
     if (care == Care::header && load_in_place(buffer, message, *buffer.table, limit)) {
         return XErrc::ok;
     }
@@ -235,9 +282,14 @@ XBUFFER_NOINLINE XErrc load(Buffer& buffer, XBytes message, Care care, std::size
     if (const XErrc error = inspect(message, *buffer.table, care, limit); error != XErrc::ok) {
         return error;
     }
+    if (XBUFFER_DEBUG == 0 && care == Care::content && message.size() <= buffer.room && buffer.pieces == nullptr &&
+        (!buffer.clean || message.size() >= buffer.used)) [[likely]] {
+        write_message(buffer, message, buffer.clean ? CLEAN : std::uint8_t{0}, next_change());   // as load_in_place()
+        return XErrc::ok;
+    }
     return load(buffer, message, limit, &take_as_it_is).code();
 }
-XBUFFER_NOINLINE XErrc commit(Incoming& incoming, Buffer& target, std::size_t actual, Care care) noexcept {
+inline XErrc commit(Incoming& incoming, Buffer& target, std::size_t actual, Care care) noexcept {
     const Buffer& memory = incoming.memory;
     if (memory.data != nullptr && !is_busy(target) && actual <= incoming.size) {
         if (const XErrc error = inspect({memory.data, actual}, *memory.table, care, memory.limit); error != XErrc::ok) {

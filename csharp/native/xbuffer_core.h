@@ -32,7 +32,7 @@ extern "C" {
 #endif
 
 // Raised with every change of what C# and this library share.
-#define XC_INTERFACE 4u
+#define XC_INTERFACE 5u
 
 // A type, and a message with its name. Both stay for the rest of the process.
 typedef struct XType XType;
@@ -72,6 +72,11 @@ typedef struct XCtl {
     uint32_t writing;       // the version while an edit is open, else 0
     uint32_t checks;        // 1: notes which places a change ends, and changes the version then
     uint32_t error;         // the XErrc of the last call that returned null
+    // An edit that only writes values needs no call. If `quiet` is 1, C# begins one alone, with untold = 1. The next call tells
+    // the core and clears `untold`; if that happens before the end of the edit, it ends with xc_end().
+    uint32_t quiet;
+    uint32_t untold;
+    uint32_t sendable;      // the size of the image if xc_borrow() would find it 32 bytes in front of the root, else 0
     void* core;             // null: disposed
     struct XCtl* next;
 } XCtl;
@@ -92,6 +97,7 @@ XC_API const XMessage* XC_CALL xc_message(const char* name, uint32_t length, con
 XC_API XCtl* XC_CALL xc_new(const XMessage* message, uint32_t limit, uint32_t checks);
 XC_API void XC_CALL xc_free(XCtl* c);
 
+// For an edit that begins while `quiet` is 0; the second also for one that `untold` does not tell of any more.
 XC_API uint32_t XC_CALL xc_begin(XCtl* c);
 XC_API uint32_t XC_CALL xc_end(XCtl* c);
 

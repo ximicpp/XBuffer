@@ -93,6 +93,103 @@ void set(Unit& unit, std::uint32_t id, std::string_view name) {
     unit.name = name;
 }
 
+// What C# does in an edit that begins while `quiet` is 1.
+void begin_quietly(XCtl* c) {
+    require(c->quiet == 1 && c->writing == 0, "an edit without a call");
+    c->untold = 1;
+    c->writing = ++c->version;
+}
+std::uint32_t end(XCtl* c) {
+    if (c->untold == 0) {
+        return xc_end(c);
+    }
+    c->version = c->writing + 1;
+    c->writing = 0;
+    return 0;
+}
+World& world_of(XCtl* c) { return *reinterpret_cast<World*>(c->root); }
+
+// Edits that only write values, of which the core hears with the next call; `a` and `b` have the same content.
+void quiet_edits(XCtl* a, XCtl* b) {
+    const auto pack_of = [](XCtl* c) {
+        std::uint32_t bytes = 0;
+        const void* const packed = xc_pack(c, &bytes);
+        return std::string(static_cast<const char*>(packed), bytes);
+    };
+    const auto code = [](xbuffer::XErrc error) { return static_cast<std::uint32_t>(error); };
+    const std::string before = pack_of(a);
+    require(pack_of(b) == before, "two buffers with the same content");
+
+    // A sender notices them, and a receiver whose buffer has changed refuses the next frame.
+    XSender* const sender = xc_new_sender();
+    XFrame frame{};
+    XStream stream{};
+    require(xc_next(sender, a, &frame) == 0 && xc_apply(b, &stream, frame.start, frame.bytes, 1 << 20) == 0, "a whole frame");
+    for (const std::uint64_t tick : {11u, 12u, 13u}) {
+        begin_quietly(a);
+        require(xc_next(sender, a, &frame) == code(xbuffer::XErrc::busy) && a->untold == 0, "xc_next inside an edit");
+        world_of(a).tick = tick;
+        require(end(a) == 0, "an edit that the core has heard of");
+        begin_quietly(a);
+        world_of(a).units[0].hp = static_cast<std::int32_t>(tick);
+        require(end(a) == 0 && a->untold == 1, "an edit that the core has not heard of");
+        std::uint32_t bytes = 0;
+        require(a->sendable != 0 && xc_borrow(a, &bytes) == a->root - 32 && bytes == a->sendable, "sendable");
+        if (tick == 13) {
+            begin_quietly(b);
+            end(b);
+        }
+        require(xc_next(sender, a, &frame) == 0 && frame.empty == 0, "the change of an edit without a call");
+        require(xc_apply(b, &stream, frame.start, frame.bytes, 1 << 20) == (tick != 13 ? 0 : code(xbuffer::XErrc::need_whole)),
+                "a delta after an edit without a call");
+    }
+    require(world_of(b).tick == 12 && world_of(b).units[0].hp == 12, "what the deltas brought");
+    xc_free_sender(sender);
+
+    // The core hears of the outer edit after the inner one, which ends first.
+    for (XCtl* const outer : {a, b}) {
+        XCtl* const inner = outer == a ? b : a;
+        begin_quietly(outer);
+        begin_quietly(inner);
+        for (XCtl* const c : {inner, outer, inner}) {
+            for (std::uint32_t i = 0; i != 40; ++i) {
+                set(c, xc_add(c, UNITS, c->root + offsetof(World, units)), i, LONG);
+            }
+        }
+        require(inner->untold == 0 && end(inner) == 0 && outer->untold == 0, "the inner edit");
+        set(outer, xc_add(outer, UNITS, outer->root + offsetof(World, units)), 1, LONG);
+        require(end(outer) == 0, "the outer edit");
+        xbuffer::XBuffer<World> buffer;
+        const std::string packed = pack_of(outer);
+        require(bool(xbuffer::XReceiver<xbuffer::XLink::untrusted>(1 << 20).load(buffer, packed)), "the message after both edits");
+        require(buffer.read([&](const World& world) {
+            return world.units.size() == world_of(outer).units.size() && world.units.back().name == LONG;
+        }), "the content after both edits");
+    }
+
+    // The limit, and what the buffer gets as a whole.
+    begin_quietly(a);
+    world_of(a).tick = 1;
+    end(a);
+    xc_set_limit(a, 100);
+    require(a->quiet == 0 && xc_begin(a) == 0 && xc_end(a) == code(xbuffer::XErrc::over_limit), "over the limit");
+    xc_set_limit(a, UINT32_MAX);
+    require(a->quiet == 1, "within the limit");
+    begin_quietly(a);
+    require(xc_load(a, before.data(), static_cast<std::uint32_t>(before.size()), 2, 1 << 20) == code(xbuffer::XErrc::busy) &&
+                xc_copy(a, b) == code(xbuffer::XErrc::busy) && xc_clear(a) == code(xbuffer::XErrc::busy) && end(a) == 0,
+            "a new content inside an edit");
+    begin_quietly(a);
+    world_of(a).tick = 2;
+    end(a);
+    require(xc_load(a, before.data(), static_cast<std::uint32_t>(before.size()), 2, 1 << 20) == 0 && pack_of(a) == before,
+            "a message after an edit without a call");
+    begin_quietly(a);
+    world_of(a).tick = 3;
+    end(a);
+    require(xc_copy(b, a) == 0 && world_of(b).tick == 3 && pack_of(a) == pack_of(b), "a copy after an edit without a call");
+}
+
 }  // namespace
 
 int main() {
@@ -175,6 +272,14 @@ int main() {
     xc_restart(sender);
     require(xc_whole(sender, &frame) == static_cast<std::uint32_t>(xbuffer::XErrc::need_whole), "xc_whole after xc_restart");
     xc_free_sender(sender);
+
+    require(c->quiet == 0, "the places that a change ends are only known to the core");
+    XCtl* const same = xc_new(message, UINT32_MAX, 0);
+    require(xc_load(same, sent.data(), bytes, 2, 1 << 20) == 0 && xc_load(other, sent.data(), bytes, 0, 1 << 20) == 0, "xc_load");
+    require(other->quiet == 0, "larger than its limit");
+    xc_set_limit(other, UINT32_MAX);
+    quiet_edits(same, other);
+    xc_free(same);
 
     char hello[256];
     std::uint32_t size = sizeof hello;

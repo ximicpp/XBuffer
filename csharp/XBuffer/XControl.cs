@@ -45,8 +45,27 @@ namespace XBufferNet {
         internal uint writing;      // the version while an Edit is open, else 0
         internal uint checks;
         internal uint error;
+        internal uint quiet;        // 1: an Edit that only writes values needs no call of the core
+        internal uint untold;       // 1: there was one since the last call of the core, or one is open
+        internal uint sendable;     // the size of the image if there is nothing to do before it is sent, else 0
         internal void* core;        // null: disposed
         internal void* next;
+
+        internal const int Header = 32;     // the bytes in front of the root
+
+        // What xc_begin and xc_end do for such an Edit.
+        [MethodImpl(XT.Inline)]
+        internal static void Begin(XCtl* c) {
+            c->untold = 1;
+            c->writing = c->version = After(c->version);
+        }
+        [MethodImpl(XT.Inline)]
+        internal static void End(XCtl* c) {
+            c->version = After(c->writing);     // the core has not heard of the Edit, so nobody has changed `version`
+            c->writing = 0;
+        }
+        [MethodImpl(XT.Inline)]
+        static uint After(uint version) => version != uint.MaxValue ? version + 1 : 1;    // 0 is no version
 
         // The place of a view that is going to be read, or changed.
         [MethodImpl(XT.Inline)]

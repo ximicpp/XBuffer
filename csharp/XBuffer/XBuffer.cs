@@ -40,11 +40,10 @@ namespace XBufferNet {
         // Valid until the buffer changes.
         public R Root {
             [MethodImpl(XT.Inline)]
-            get {
-                var c = Live;
-                return default(R).At(c, c->root, c->version);
-            }
+            get => RootOf(Live);
         }
+        [MethodImpl(XT.Inline)]
+        static R RootOf(XCtl* c) => default(R).At(c, c->root, c->version);
 
         // The only place where the content can be changed: calls `change` with the root. Views taken before the Edit end when it
         // begins, and those taken inside when it ends; inside, a list ends the views of its elements when it gets or loses one.
@@ -61,17 +60,27 @@ namespace XBufferNet {
             if (change == null) throw new ArgumentNullException(nameof(change));
             var c = Live;
             if (c->writing != 0) {
-                change(Root, state);
+                change(RootOf(c), state);
                 return XError.Ok;
             }
-            Done(Native.xc_begin(c));
-            XError result = XError.Ok;
+            if (c->quiet != 0) XCtl.Begin(c);
+            else Done(Native.xc_begin(c));
+            // The finally block neither uses `c` nor does more than this: otherwise the JIT keeps `c` in memory, and calls the
+            // block like a function each time.
+            bool thrown = true;
             try {
-                change(Root, state);
+                change(RootOf(c), state);
+                thrown = false;
             } finally {
-                result = Native.xc_end(c);
+                if (thrown) End(control);
             }
-            return result;
+            return End(c);
+        }
+        [MethodImpl(XT.Inline)]
+        static XError End(XCtl* c) {
+            if (c->untold == 0) return Native.xc_end(c);
+            XCtl.End(c);
+            return XError.Ok;
         }
 
         // ---- sending
@@ -79,8 +88,10 @@ namespace XBufferNet {
         // The image as it lies in memory, without a copy: between servers that trust each other, and for a peer that goes on
         // changing the message. Valid until the buffer changes. It can have to join the content first: that ends views.
         public ReadOnlySpan<byte> Borrow() {
-            uint bytes;
-            byte* image = Native.xc_borrow(Live, &bytes);
+            var c = Live;
+            uint bytes = c->sendable;
+            if (bytes != 0 && c->writing == 0) return new ReadOnlySpan<byte>(c->root - XCtl.Header, (int)bytes);
+            byte* image = Native.xc_borrow(c, &bytes);
             return Bytes(image, bytes);
         }
         // The compact form: the smallest, for players, for storage and for all untrusted links. Valid until the next Pack of

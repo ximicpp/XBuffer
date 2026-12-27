@@ -9,6 +9,7 @@ using XBufferNet;
 internal static class Use {
     internal static void Run() {
         Edits();
+        EditsOfValues();
         Views();
         WrongUse();
         EndedInside();
@@ -96,6 +97,70 @@ internal static class Use {
         Test.Require(string.Join(" ", keys) == "0 a1 b1 h\u00e9llo5 " + Long + Long.Length, "the order of the keys");
         Test.Require(other.Root.stats["h\u00e9llo"] == 5 && other.Root.stats.TryGetValue("b", out int one) && one == 1, "a key");
         Test.Require(other.Root.by_name["m"].id == 5 && !other.Root.by_name.ContainsKey("n"), "a key");
+    }
+
+    // An Edit that only writes values does not call the core, which hears of it later or in the middle.
+    static void EditsOfValues() {
+        Test.Doing = "edits of values";
+        bool checks = XChecks.Enabled;
+        XChecks.Enabled = false;
+        using var a = new XBuffer<Kitchen>();
+        using var b = new XBuffer<Kitchen>();
+        XChecks.Enabled = checks;
+        a.Edit(k => k.lines.Add().Set(Long));
+        b.CopyFrom(a);
+        var before = a.Root;
+        Test.Require(a.Edit(k => k.i32 = 1) == XError.Ok && a.Root.i32 == 1, "a value");
+        Test.Throws<InvalidOperationException>(() => _ = before.i32, "a view from before the Edit");
+        Test.Require(a.Borrow().Length == a.SizeBytes && !a.Borrow().SequenceEqual(b.Borrow()), "the image after the Edit");
+        b.Edit(k => k.i32 = 1);
+        Test.Require(a.Borrow().SequenceEqual(b.Borrow()) && a.Pack().SequenceEqual(b.Pack()), "the same Edit of a copy");
+
+        Kitchen inside = default;
+        Test.Throws<FormatException>(() => a.Edit(k => {
+            inside = k;
+            k.i32 = 2;
+            throw new FormatException();
+        }), "the exception of the function");
+        Test.Require(a.Root.i32 == 2, "what was done until the exception");
+        Test.Throws<InvalidOperationException>(() => inside.i32 = 3, "a view from inside the Edit");
+
+        // Inside the Edit the buffer is busy, and the values that it has written stay.
+        var receiver = new XReceiver(XLink.Trusted, 100000);
+        var message = b.Pack().ToArray();
+        a.Edit(k => {
+            k.i32 = 4;
+            Test.Require(receiver.Load(a, message) == XError.Busy, "Load inside the Edit");
+            k.u32 = 5;
+            Test.Throws<XBufferException>(() => a.CopyFrom(b), "CopyFrom inside the Edit");
+            Test.Throws<XBufferException>(() => a.Borrow(), "Borrow inside the Edit");
+        });
+        Test.Require(a.Root.i32 == 4 && a.Root.u32 == 5, "the values after the Edit");
+
+        // Two buffers, of which the core hears in either order.
+        foreach (bool outer_first in new[] { true, false }) {
+            a.Edit(x => {
+                x.i32 = 6;
+                b.Edit(y => {
+                    y.i32 = 7;
+                    if (outer_first) x.lines.Add().Set(Long);
+                    y.lines.Add().Set(Long);
+                    for (int i = 0; i < 100; ++i) (i % 3 != 0 ? x : y).lines.Add().Set(Long + i);
+                });
+                x.lines.Add().Set("last");
+            });
+            Test.Require(a.Root.i32 == 6 && b.Root.i32 == 7 && a.Root.lines[a.Root.lines.Count - 1].ToString() == "last", "two Edits");
+            Test.Require(b.Root.lines[b.Root.lines.Count - 1].ToString() == Long + 99, "the inner Edit");
+        }
+        Test.Require(a.Root.lines.Count == 1 + 1 + 2 * (66 + 1) && b.Root.lines.Count == 1 + 2 * (1 + 34), "both lists");
+
+        // The limit counts the content without the room that the image has to spare.
+        int content = a.Pack().Length;
+        Test.Require(content < a.SizeBytes, "room to spare");
+        a.SetLimit(content - 8);
+        Test.Require(a.Edit(k => k.i32 = 8) == XError.OverLimit && a.Root.i32 == 8, "over a limit that is new");
+        a.SetLimit(content);
+        Test.Require(a.Edit(k => k.i32 = 9) == XError.Ok && a.Root.i32 == 9, "a limit that is just large enough");
     }
 
     static void Views() {
