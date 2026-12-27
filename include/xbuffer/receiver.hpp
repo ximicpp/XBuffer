@@ -107,7 +107,7 @@ XBUFFER_INLINE bool load_in_place(Buffer& buffer, XBytes message, const Table& t
         (clean && ((flags_at(message.data()) & CLEAN) == 0 || message.size() < buffer.used))) [[unlikely]] {
         return false;
     }
-    write_message(buffer, message, clean ? CLEAN : std::uint8_t{0});
+    write_message(buffer, message, clean ? CLEAN : std::uint8_t{0}, ++last_change);  // has_numbers()
     return true;
 }
 

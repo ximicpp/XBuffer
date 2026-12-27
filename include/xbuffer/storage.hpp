@@ -52,7 +52,7 @@ XBUFFER_INLINE std::uint64_t next_change() noexcept {
 
 // ---------------------------------------------------------------- the memory of a buffer
 
-inline constexpr std::uint32_t FIRST_ROOM = 960;            // of a buffer whose size nobody has given
+inline constexpr std::uint32_t FIRST_ROOM = 896;            // of a buffer whose size nobody has given
 inline constexpr std::uint32_t MIN_ROOM_TO_REDUCE = 16384;  // a smaller buffer never gets a smaller block
 
 // The content in pieces goes. All of the message was in use.
@@ -70,7 +70,7 @@ XBUFFER_INLINE void replace_memory(Buffer& buffer, std::byte* data, std::uint32_
         drop_pieces(std::exchange(buffer.pieces, nullptr));
     }
     buffer.data = data;
-    buffer.release = &release_to_heap;
+    buffer.release = &release_message;
     buffer.room = room;
     buffer.zeroed = zeroed;
 }
@@ -155,7 +155,7 @@ XBUFFER_INLINE bool take_first_block(Buffer& buffer, const Table& table, std::ui
     }
     std::memcpy(data, table.empty, root_end(table));
     buffer.data = data;
-    buffer.release = &release_to_heap;
+    buffer.release = &release_message;
     buffer.room = static_cast<std::uint32_t>(bytes);
     buffer.zeroed = root_end(table);
     buffer.used = root_end(table);
@@ -192,7 +192,7 @@ XBUFFER_NOINLINE std::size_t size_bytes(const Buffer& buffer) noexcept {
     return static_cast<std::size_t>(bytes);
 }
 XBUFFER_NOINLINE std::size_t memory_bytes(const Buffer& buffer) noexcept {
-    std::uint64_t bytes = buffer.data != nullptr ? std::uint64_t{buffer.room} + COPY_SLACK : 0;
+    std::uint64_t bytes = buffer.data != nullptr ? std::uint64_t{buffer.room} + MESSAGE_EXTRA : 0;
     for (Piece* piece = buffer.pieces; piece != nullptr; piece = piece->before) {
         bytes += piece->bytes + sizeof(Piece) + COPY_SLACK;
     }
@@ -215,12 +215,12 @@ constexpr std::uint64_t growing_bound(std::uint64_t live) noexcept { return roun
 // The room of a buffer that has just grown to this size. The first time a sixteenth more, because many objects grow once. After
 // that at least a quarter, because this one keeps growing, and up to a size that heaps hand out, {4, 5, 6, 7} * 2^n.
 constexpr std::uint32_t room_after_growth(std::uint32_t used, bool grown_before) noexcept {
-    std::uint64_t block = std::uint64_t{used} + used / (grown_before ? 4 : 16) + 64 + COPY_SLACK;
+    std::uint64_t block = std::uint64_t{used} + used / (grown_before ? 4 : 16) + 64 + MESSAGE_EXTRA;
     if (grown_before) {
         const std::uint64_t unit = std::bit_floor(block) / 4;
         block = (block + unit - 1) / unit * unit;
     }
-    return static_cast<std::uint32_t>(std::min<std::uint64_t>(round_up(block) - COPY_SLACK, MAX_USED));
+    return static_cast<std::uint32_t>(std::min<std::uint64_t>(round_up(block) - MESSAGE_EXTRA, MAX_USED));
 }
 
 // The room that a buffer gets at least when its content was in pieces: it has grown for about as much before, and that was not
@@ -403,7 +403,7 @@ XBUFFER_NOINLINE bool join_pieces(Scope& scope) noexcept {
 
     Buffer joined(*buffer.table, buffer.limit);
     joined.data = to;
-    joined.release = &release_to_heap;
+    joined.release = &release_message;
     joined.room = room;
     joined.used = static_cast<std::uint32_t>(used);
     joined.free.bytes = buffer.free.bytes;
@@ -583,9 +583,9 @@ XBUFFER_NOINLINE void copy_and_set_flags(std::byte* to, XBytes message, std::uin
 }
 // The message replaces the content, of which nothing is left behind it that has to become 0. The bytes are copied last: so
 // nothing has to be kept in registers meanwhile.
-XBUFFER_INLINE void write_message(Buffer& buffer, XBytes message, std::uint8_t flags) noexcept {
+XBUFFER_INLINE void write_message(Buffer& buffer, XBytes message, std::uint8_t flags, std::uint64_t change) noexcept {
     set_used(buffer, static_cast<std::uint32_t>(message.size()), free_blocks_at(message.data()));
-    buffer.change = next_change();
+    buffer.change = change;
     if (flags_at(message.data()) != flags) {
         return copy_and_set_flags(buffer.data, message, flags);
     }
@@ -611,7 +611,7 @@ XBUFFER_NOINLINE XErrc replace_with_message(Buffer& buffer, XBytes message) noex
     if (message.size() < buffer.used && buffer.clean) {
         std::memset(buffer.data + message.size(), 0, buffer.used - message.size());
     }
-    write_message(buffer, message, buffer.clean ? CLEAN : std::uint8_t{0});
+    write_message(buffer, message, buffer.clean ? CLEAN : std::uint8_t{0}, next_change());
     return XErrc::ok;
 }
 
@@ -680,7 +680,7 @@ XBUFFER_INLINE std::size_t pack_bound(const Buffer& buffer) noexcept {
     const std::uint64_t live = buffer.data != nullptr ? live_bytes(buffer) : root_end(*buffer.table);
     return static_cast<std::size_t>(live + COPY_SLACK);
 }
-XBUFFER_INLINE std::uint32_t pack(const Buffer& buffer, std::byte* out) noexcept {
+XBUFFER_INLINE void hint_at_padding([[maybe_unused]] const Buffer& buffer) noexcept {
     if constexpr (XBUFFER_DEBUG != 0) {
         static constinit std::atomic<bool> said{false};
         if (!said.load(std::memory_order_relaxed) && has_padding(*buffer.table->message->type)) {
@@ -688,24 +688,15 @@ XBUFFER_INLINE std::uint32_t pack(const Buffer& buffer, std::byte* out) noexcept
                        "XBUFFER_CLIENT_MESSAGE refuses such types");
         }
     }
-    return pack_message<Form::compact>(root_of(buffer), out, *buffer.table, true);
 }
-// Into a string or a vector of the program, which can throw when it grows.
-template <class Bytes>
-XErrc pack_to(const Buffer& buffer, Bytes& out) {
-    if (is_open(buffer)) {
-        return XErrc::busy;
-    }
-    out.resize(pack_bound(buffer));
-    out.resize(pack(buffer, reinterpret_cast<std::byte*>(out.data())));
-    return XErrc::ok;
-}
+// Along the table, also into less room than pack_bound(). With enough room pack.hpp is faster.
 XBUFFER_NOINLINE XWire pack_into(const Buffer& buffer, std::byte* out, std::size_t bytes) noexcept {
     if (is_open(buffer)) {
         return XWire(XErrc::busy);
     }
+    hint_at_padding(buffer);
     if (bytes >= pack_bound(buffer)) {
-        return XWire(XBytes(out, pack(buffer, out)));
+        return XWire(XBytes(out, pack_message<Form::compact>(root_of(buffer), out, *buffer.table, true)));
     }
     const std::uint64_t needed = compact_size(buffer);
     if (needed > bytes) {

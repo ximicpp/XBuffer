@@ -80,8 +80,9 @@ private:
 class [[nodiscard]] XWire {
 public:
     constexpr XWire() noexcept : mStatus(XErrc::wrong_type) {}  // no message
-    constexpr explicit XWire(XBytes bytes) noexcept : mData(bytes.data()), mSize(bytes.size()) {}
-    constexpr explicit XWire(XErrc error, std::size_t needed = 0) noexcept : mSize(needed), mStatus(error) {}
+    constexpr explicit XWire(XBytes bytes) noexcept : mData(bytes.data()), mSize(static_cast<std::uint32_t>(bytes.size())) {}
+    constexpr explicit XWire(XErrc error, std::size_t needed = 0) noexcept
+        : mSize(static_cast<std::uint32_t>(needed)), mStatus(error) {}
 
     constexpr explicit operator bool() const noexcept { return bool(mStatus); }
     constexpr XStatus status() const noexcept { return mStatus; }
@@ -91,7 +92,7 @@ public:
 
 private:
     const std::byte* mData = nullptr;
-    std::size_t mSize = 0;
+    std::uint32_t mSize = 0;  // no message is larger; so an XWire fits into two registers
     XStatus mStatus;
 };
 
