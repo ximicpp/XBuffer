@@ -158,7 +158,7 @@ namespace {
 
 using namespace city;
 using checker::Verdict;
-using test::Aligned, test::content_in, test::content_of, test::packed, test::text_of;
+using test::Aligned, test::content_in, test::content_of, test::from_wire, test::packed, test::text_of, test::to_wire;
 
 const lib::XReceiver<lib::XLink::untrusted> UNTRUSTED(test::LARGE_LIMIT);
 const lib::XReceiver<lib::XLink::trusted> TRUSTED(test::LARGE_LIMIT);
@@ -191,15 +191,15 @@ void exchange(test::Random& random, int messages) {
         const bool written = i % 2 != 0;
         fill_spare(*from.root, content, random, written);
         const std::string message = checker::pack(from, FINGERPRINT, content);
-        const Aligned bytes(message);
         lib::XBuffer<FROM> sender;
-        REQUIRE(UNTRUSTED.load(sender, bytes.bytes()));
+        REQUIRE(UNTRUSTED.load(sender, from_wire<FROM>(message)));
         EXPECT(content_in(sender) == content);
 
         // Only in an XSpare that a program has written to can be something that the later version does not take.
         const checker::Result expected = checker::check_compact(to, FINGERPRINT, message);
         EXPECT(expected.verdict == Verdict::ok || (expected.verdict == Verdict::damaged && written));
         const lib::XErrc code = expected.verdict == Verdict::ok ? lib::XErrc::ok : lib::XErrc::damaged;
+        const Aligned bytes(from_wire<TO>(message));
         lib::XBuffer<TO> receiver;
         EXPECT(UNTRUSTED.load(receiver, bytes.bytes()).code() == code);
         lib::XBuffer<TO> reused;
@@ -217,13 +217,14 @@ void exchange(test::Random& random, int messages) {
         EXPECT(view && content_of(*view) == expected.content);
         // It goes on as it came, with the fields that this program does not know.
         EXPECT(content_in(receiver) == expected.content);
-        EXPECT(packed(receiver) == message);
+        EXPECT(to_wire<TO>(packed(receiver)) == message);
         test::verify_content(arrived, expected.content);
 
         // Between servers it travels as the image of the sender's memory.
         const lib::XWire wire = sender.borrow();
         REQUIRE(wire);
-        const lib::XBytes image = wire;
+        const Aligned arrived_image(from_wire<TO>(to_wire<FROM>(std::string(text_of(wire)))));
+        const lib::XBytes image = arrived_image.bytes();
         const auto image_view = TRUSTED.template view<TO>(image);
         EXPECT(image_view && content_of(*image_view) == expected.content);
         lib::XBuffer<TO> from_image;
@@ -237,7 +238,7 @@ void exchange(test::Random& random, int messages) {
 // A message on its way between servers, or from the archive of an old one into a new one.
 template <class FROM, class TO>
 void send(const lib::XBuffer<FROM>& from, lib::XBuffer<TO>& to) {
-    REQUIRE(UNTRUSTED.load(to, Aligned(packed(from)).bytes()));
+    REQUIRE(UNTRUSTED.load(to, from_wire<TO>(to_wire<FROM>(packed(from)))));
 }
 
 // An old program does not see the new fields, and does not lose them.
@@ -302,12 +303,12 @@ void fields_an_old_program_does_not_know() {
 void bytes_in_a_spare() {
     lib::XBuffer<City1> old;
     EXPECT(old.edit([](City1& city) { city.stats.rest.bytes[2] = XSpare<12>::Byte{7}; }));  // where Stats2 has `ready`
-    const Aligned message(packed(old));
-    EXPECT(UNTRUSTED.load(old, message.bytes()));
+    EXPECT(UNTRUSTED.load(old, packed(old)));
+    const std::string message = from_wire<City2>(to_wire<City1>(packed(old)));
     lib::XBuffer<City2> later;
-    EXPECT(UNTRUSTED.load(later, message.bytes()).code() == lib::XErrc::damaged);
+    EXPECT(UNTRUSTED.load(later, message).code() == lib::XErrc::damaged);
     // On a trusted one only debug builds look at it.
-    EXPECT(TRUSTED.load(later, message.bytes()).code() == (XBUFFER_DEBUG != 0 ? lib::XErrc::damaged : lib::XErrc::ok));
+    EXPECT(TRUSTED.load(later, message).code() == (XBUFFER_DEBUG != 0 ? lib::XErrc::damaged : lib::XErrc::ok));
 }
 
 }  // namespace

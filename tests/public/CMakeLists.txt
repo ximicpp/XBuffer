@@ -3,17 +3,25 @@
 #
 # Each test is a program test_NAME on the new library and test_NAME_on_2x. As long as the library is being written, a test
 # only runs once it is in `linking`; the others are compiled, so that they follow the interface.
-set(linking test_buffer test_buffer_bare test_damaged_messages test_debug test_ends_program test_evolution test_fixed
-    test_handshake test_held_scopes test_libraries test_maps test_model test_no_memory test_operations test_operations_bare
-    test_operations_reflected test_receive test_receive_bare test_same_bytes test_same_bytes_reflected test_scopes
-    test_threads test_traces test_wide_records)
+set(linking test_big_endian test_buffer test_buffer_bare test_damaged_messages test_debug test_ends_program test_evolution
+    test_fixed test_handshake test_held_scopes test_libraries test_maps test_model test_no_memory test_operations
+    test_operations_bare test_operations_reflected test_receive test_receive_bare test_same_bytes test_same_bytes_reflected
+    test_scopes test_threads test_traces test_wide_records)
 set(XBUFFER_2X_DIR ${PROJECT_SOURCE_DIR} CACHE PATH "The checkout of 2.x that the tests of the public interface also run on")
 option(XBUFFER_TEST_2X "Run the tests of the public interface on 2.x too" ON)
+if(CMAKE_CXX_BYTE_ORDER STREQUAL "BIG_ENDIAN")
+    set(big_endian ON)
+else()
+    set(big_endian OFF)
+endif()
 
 # The tests count in 64 bits, which is only right on 64-bit hosts: no warnings about conversions on others. tests/api compiles
 # the headers with them everywhere.
 function(xbuffer_public_options target)
     target_compile_features(${target} PRIVATE cxx_std_20)
+    if(big_endian)
+        target_link_libraries(${target} PRIVATE XBuffer::big_endian)   # and byte_order.hpp uses it
+    endif()
     if(MSVC)
         target_compile_options(${target} PRIVATE /W3 /bigobj $<$<EQUAL:${CMAKE_SIZEOF_VOID_P},4>:/wd4244>)
     else()
@@ -106,6 +114,7 @@ find_package(Threads REQUIRED)
 xbuffer_public_test(test_buffer HEAP)
 xbuffer_public_test(test_buffer_bare SOURCE test_buffer.cpp NEW_ONLY HEAP BARE)
 xbuffer_public_test(test_buffer_transact SOURCE test_buffer.cpp TRANSACT HEAP)
+xbuffer_public_test(test_big_endian NEW_ONLY EXTENSIONS big_endian)
 xbuffer_public_test(test_damaged_messages NEW_ONLY)
 xbuffer_public_test(test_debug NEW_ONLY)
 target_compile_definitions(test_debug PRIVATE XBUFFER_DEBUG=1)
@@ -113,7 +122,9 @@ xbuffer_public_test(test_deltas DELTA HEAP)
 xbuffer_public_test(test_ends_program NEW_ONLY HEAP)
 xbuffer_public_test(test_ends_program_transact SOURCE test_ends_program.cpp NEW_ONLY TRANSACT HEAP)
 xbuffer_public_test(test_evolution NEW_ONLY EXTENSIONS evolution)
-xbuffer_public_test(test_fixed NEW_ONLY EXTENSIONS fixed evolution)
+if(NOT big_endian)   # tests/api shows that it is refused there
+    xbuffer_public_test(test_fixed NEW_ONLY EXTENSIONS fixed evolution)
+endif()
 xbuffer_public_test(test_handshake NEW_ONLY EXTENSIONS handshake evolution)
 xbuffer_public_test(test_held_scopes NEW_ONLY HEAP)
 xbuffer_public_test(test_maps NEW_ONLY HEAP)

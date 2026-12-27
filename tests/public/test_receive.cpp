@@ -173,13 +173,20 @@ void both_links() {
 }
 
 #if !TEST_ON_2X
+// A message from the network.
+template <XLink L, class Message>
+XErrc arrive(std::string message, std::size_t limit, const Model& expected) {
+    const lib::XStatus status = test::from_wire<Message>(lib::XReceiver<L>(limit), message);
+    return status ? receive<L, Message>(message, limit, expected) : status.code();
+}
+
 // Several things are wrong with a message; the first check of the table in API.md that fails decides.
 template <class Message>
 void order_of_checks() {
     lib::XBuffer<Message> buffer;
     Model model{};
     set(buffer, model, 10);
-    const std::string good = test::packed(buffer);
+    const std::string good = test::to_wire<Message>(test::packed(buffer));
     enum : std::size_t { MARK = 0, VERSION = 2, FLAGS = 3, USED = 4, TYPE = 8, DEAD = 16, FREE = 20 };
     const auto with = [&](std::initializer_list<std::pair<std::size_t, int>> changes, int more = 0) {
         std::string message = good;
@@ -191,8 +198,8 @@ void order_of_checks() {
     };
     const std::size_t enough = good.size() + 100;
     const auto check = [&](const std::string& message, std::size_t limit, XErrc untrusted, XErrc trusted) {
-        EXPECT((receive<XLink::untrusted, Message>(message, limit, model) == untrusted));
-        EXPECT((receive<XLink::trusted, Message>(message, limit, model) == trusted));
+        EXPECT((arrive<XLink::untrusted, Message>(message, limit, model) == untrusted));
+        EXPECT((arrive<XLink::trusted, Message>(message, limit, model) == trusted));
     };
     // 2: the header is there.
     for (const std::size_t size : std::initializer_list<std::size_t>{0, 1, 8, 31}) {
@@ -216,20 +223,22 @@ void order_of_checks() {
     only_header.replace(USED, 4, std::string("\x28\0\0\0", 4));
     check(only_header, enough, XErrc::damaged, XErrc::damaged);
     std::string odd = good + "\x01\x02\x03\x04";  // `used` is right and no multiple of 8
-    const std::uint32_t used = static_cast<std::uint32_t>(odd.size());
-    std::memcpy(odd.data() + USED, &used, 4);
+    checker::write(odd, USED, odd.size(), 4);
     check(odd, enough, XErrc::damaged, XErrc::damaged);
     // 5: the limit.
     check(with({{FLAGS, 0}, {DEAD, 8}, {FREE, 1}}), good.size() - 1, XErrc::over_limit, XErrc::over_limit);
     // 6: it is no image. A trusted link takes one without the bit CLEAN.
     check(with({{FLAGS, 0}}), enough, XErrc::not_compact, XErrc::ok);
     for (const std::size_t field : std::initializer_list<std::size_t>{DEAD, FREE}) {
-        EXPECT(lib::XReceiver<XLink::untrusted>(enough).load(buffer, with({{field, 8}})).code() == XErrc::not_compact);
+        std::string message = with({{field, 8}});
+        const lib::XReceiver<XLink::untrusted> receiver(enough);
+        EXPECT(test::from_wire<Message>(receiver, message));
+        EXPECT(receiver.load(buffer, message).code() == XErrc::not_compact);
     }
     // Bits that mean nothing are not sent on, also when the target has the room already.
     lib::XBuffer<Message> target;
     for (const int flags : {1, 1, 0, 2, 3, 0x81, 0xfe, 1}) {
-        EXPECT(lib::XReceiver<XLink::trusted>(enough).load(target, with({{FLAGS, flags}})));
+        EXPECT(lib::XReceiver<XLink::trusted>(enough).load(target, test::from_wire<Message>(with({{FLAGS, flags}}))));
         EXPECT(image_of(target)[FLAGS] == (test::IS_MARKED<Message> ? 1 : 0));
         test::verify(target, model);
     }
@@ -447,16 +456,17 @@ void padding() {
     const std::string gaps = "{small u8, large u64, last u16}";
     const auto type = checker::parse("test.Loose {list [" + gaps + "], map <u16 " + gaps + ">, one " + gaps + "}");
     const checker::u64 fingerprint = lib::fingerprint<Loose>();
-    const checker::Result seen = checker::check_compact(type, fingerprint, message);
+    const std::string sent = test::to_wire<Loose>(message);
+    const checker::Result seen = checker::check_compact(type, fingerprint, sent);
     EXPECT_THAT(seen.verdict == checker::Verdict::ok, seen.reason);
     EXPECT(seen.content == content);
-    EXPECT(checker::without_padding(seen, message) == checker::pack(type, fingerprint, content));
-    std::string filled = message;
+    EXPECT(checker::without_padding(seen, sent) == checker::pack(type, fingerprint, content));
+    std::string filled = sent;
     for (const checker::Spot& gap : seen.padding) {
         std::fill_n(filled.begin() + gap.at, gap.bytes, 'x');
     }
-    EXPECT(filled != checker::without_padding(seen, message));
-    EXPECT(lib::XReceiver<XLink::untrusted>(4000).load(strict, filled));
+    EXPECT(filled != checker::without_padding(seen, sent));
+    EXPECT(lib::XReceiver<XLink::untrusted>(4000).load(strict, test::from_wire<Loose>(filled)));
     EXPECT(test::content_in(strict) == content);
 #endif
 }
