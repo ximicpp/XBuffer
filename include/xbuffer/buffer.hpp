@@ -45,6 +45,8 @@ public:
         }
     }
 
+    XBUFFER_INLINE bool is_part_of_another() const noexcept { return mScope == nullptr; }
+
     XBUFFER_INLINE XErrc close() noexcept {
         Scope* const scope = std::exchange(mScope, nullptr);
         return scope != nullptr ? close_scope(*scope) : XErrc::ok;
@@ -81,6 +83,9 @@ public:
         }
         image::Scope memory;
         image::Edit scope(mBuffer, memory);
+        if (scope.is_part_of_another() && mBuffer.held) [[unlikely]] {   // a transaction cannot have edit() in it
+            return XErrc::busy;
+        }
         std::forward<F>(f)(*image::object_at<T>(mBuffer.data + sizeof(image::Header)));
         return XStatus(scope.close(), true);
     }
@@ -102,7 +107,7 @@ public:
     // The image, without a copy: for the same machine, and for a peer that goes on changing the message. Only trusted peers
     // read this form. Valid until the next change. It may have to join the content first, so it is not for a const buffer:
     // one thread borrows and hands the XWire to the others.
-    XWire borrow() noexcept { return image::borrow(mBuffer, TABLE); }
+    XWire borrow() noexcept { return image::borrow(mBuffer); }
     XWire borrow() const = delete;
 
     // The compact form: the smallest, and the same bytes for the same content if its records have no padding. For players,

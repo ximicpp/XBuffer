@@ -3,8 +3,9 @@
 #
 # Each test is a program test_NAME on the new library and test_NAME_on_2x. As long as the library is being written, a test
 # only runs once it is in `linking`; the others are compiled, so that they follow the interface.
-set(linking test_buffer test_damaged_messages test_ends_program test_evolution test_fixed test_handshake test_libraries
-    test_model test_no_memory test_operations test_receive test_scopes test_threads test_traces)
+set(linking test_buffer test_damaged_messages test_ends_program test_evolution test_fixed test_handshake test_held_scopes
+    test_libraries test_model test_no_memory test_operations test_receive test_scopes test_threads test_traces
+    test_wide_records)
 set(XBUFFER_2X_DIR ${PROJECT_SOURCE_DIR} CACHE PATH "The checkout of 2.x that the tests of the public interface also run on")
 
 function(xbuffer_public_options target)
@@ -92,6 +93,7 @@ xbuffer_public_test(test_ends_program_transact SOURCE test_ends_program.cpp NEW_
 xbuffer_public_test(test_evolution NEW_ONLY EXTENSIONS evolution)
 xbuffer_public_test(test_fixed NEW_ONLY EXTENSIONS fixed evolution)
 xbuffer_public_test(test_handshake NEW_ONLY EXTENSIONS handshake evolution)
+xbuffer_public_test(test_held_scopes NEW_ONLY HEAP)
 xbuffer_public_test(test_model)
 xbuffer_public_test(test_no_memory NEW_ONLY HEAP)
 xbuffer_public_test(test_operations)
@@ -102,6 +104,7 @@ xbuffer_public_test(test_threads)
 xbuffer_public_test(test_traces HEAP)
 xbuffer_public_test(test_traces_transact SOURCE test_traces.cpp TRANSACT HEAP)
 xbuffer_public_test(test_transactions TRANSACT HEAP)
+xbuffer_public_test(test_wide_records NEW_ONLY)
 
 # test_libraries: a program and two shared libraries, with hidden symbols and each with its own heap.
 if(test_libraries IN_LIST linking)
@@ -135,3 +138,13 @@ if(test_libraries IN_LIST linking)
 else()
     xbuffer_public_test(test_libraries NEW_ONLY)
 endif()
+
+add_library(test_second_file OBJECT two_files.cpp)
+add_executable(test_two_files two_files.cpp $<TARGET_OBJECTS:test_second_file>)
+target_compile_definitions(test_second_file PRIVATE FUNCTION=second)
+target_compile_definitions(test_two_files PRIVATE FUNCTION=main)
+foreach(target IN ITEMS test_second_file test_two_files)
+    xbuffer_public_options(${target})
+    target_link_libraries(${target} PRIVATE XBuffer::core XBuffer::evolution XBuffer::fixed XBuffer::handshake)
+endforeach()
+add_test(NAME test_two_files COMMAND test_two_files)

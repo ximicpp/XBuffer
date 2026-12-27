@@ -124,11 +124,19 @@ void script() {
     first.edit(changes(20));
     first.take(first.buffer.clear(), {});
     first.edit(changes(10));
+    Pair<Message> third;
+    third.edit(changes(20));
+    third.borrow();
+    third.edit(changes(60));
+    third.borrow();
+    third.take(third.buffer.copy_from(second.buffer), second.model);
+    third.edit(changes(40));
     // With memory again.
     test::gFailAt = -1;
     first.edit(changes(1));
     test::verify(first.buffer, first.model);
     test::verify(second.buffer, second.model);
+    test::verify(third.buffer, third.model);
 }
 
 template <class Message>

@@ -5,8 +5,10 @@
 
 #include <xbuffer/xbuffer.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <span>
 #include <string_view>
 
@@ -28,17 +30,52 @@ Buffer& buffer_of(XBuffer<T>& buffer) noexcept;
 template <class T>
 const Buffer& buffer_of(const XBuffer<T>& buffer) noexcept;
 
-const Message& message_of(const Buffer& buffer) noexcept;     // its name, its record, its mark
-std::uint64_t fingerprint_of(const Buffer& buffer) noexcept;  // computed once for each type
-// The same number: the same bytes of the image. 0 only for an empty buffer.
-std::uint64_t change_of(const Buffer& buffer) noexcept;
+XBUFFER_INLINE const Message& message_of(const Buffer& buffer) noexcept { return *buffer.table->message; }
+XBUFFER_INLINE std::uint64_t fingerprint_of(const Buffer& buffer) noexcept { return buffer.table->fingerprint; }
+// The same number: the same bytes of the image. 0 only for the content T{} of a buffer that nobody has changed.
+XBUFFER_INLINE std::uint64_t change_of(const Buffer& buffer) noexcept { return buffer.change; }
 // The image; of an empty buffer that of T{}, in memory that is not the buffer's. If the content is in pieces there is
 // none, and the bytes are empty: lay_out() joins them, as borrow() does.
-XBytes bytes_of(const Buffer& buffer) noexcept;
+XBUFFER_INLINE XBytes bytes_of(const Buffer& buffer) noexcept {
+    if (buffer.data == nullptr) {
+        return {bytes_at(buffer.table->empty), root_end(*buffer.table)};
+    }
+    return buffer.pieces == nullptr ? XBytes(buffer.data, buffer.used) : XBytes();
+}
 XErrc lay_out(Buffer& buffer) noexcept;
 // The whole message for writing, with a new size and a new number: in other memory if it does not fit, and with zeros in
-// what is new.
-XErrc open_image(Buffer& buffer, std::size_t used, std::size_t limit, std::byte*& data) noexcept;
+// what is new. The caller writes the header too, and calls image_written() after that.
+XBUFFER_NOINLINE XErrc open_image(Buffer& buffer, std::size_t used, std::size_t limit, std::byte*& data) noexcept {
+    if (is_busy(buffer)) {
+        return XErrc::busy;
+    }
+    if (used > std::min<std::size_t>(limit, MAX_USED)) {
+        return XErrc::over_limit;
+    }
+    const XBytes before = bytes_of(buffer);
+    const std::uint32_t kept = static_cast<std::uint32_t>(std::min(before.size(), used));
+    if (used > buffer.room) {
+        const std::uint32_t room = room_after_growth(static_cast<std::uint32_t>(used), buffer.grown);
+        std::byte* const larger = take_message(room);
+        if (larger == nullptr) {
+            return XErrc::no_memory;
+        }
+        if (kept != 0) {
+            std::memcpy(larger, before.data(), kept);
+        }
+        replace_memory(buffer, larger, room, kept);
+        buffer.grown = true;
+    } else if (buffer.pieces != nullptr) {
+        forget_pieces(buffer);
+    }
+    std::memset(buffer.data + kept, 0, std::max<std::size_t>(used, buffer.clean ? buffer.used : 0) - kept);
+    buffer.used = static_cast<std::uint32_t>(used);
+    buffer.zeroed = std::max(buffer.zeroed, buffer.used);
+    buffer.change = next_change();
+    data = buffer.data;
+    return XErrc::ok;
+}
+XBUFFER_INLINE void image_written(Buffer& buffer) noexcept { buffer.free = free_blocks_of(buffer.header()); }
 
 XErrc clear(Buffer& buffer) noexcept;
 XErrc reserve(Buffer& buffer, std::size_t bytes) noexcept;
@@ -46,16 +83,72 @@ XErrc copy(Buffer& target, const Buffer& source) noexcept;
 XErrc load(Buffer& target, XBytes message, XLink link, std::size_t limit) noexcept;
 XErrc prepare(Incoming& incoming, Buffer& reuse, std::size_t bytes, XLink link, std::size_t limit) noexcept;
 XErrc commit(Incoming& incoming, Buffer& target, std::size_t actual) noexcept;
-XWire pack(const Buffer& buffer, std::span<std::byte> out) noexcept;
-std::size_t pack_room(const Buffer& buffer) noexcept;
+XWire pack_into(const Buffer& buffer, std::byte* out, std::size_t bytes) noexcept;
 // What pack() would write now. Exact, and it works inside a scope: a transaction compares it with the limit.
 std::size_t compact_size(const Buffer& buffer) noexcept;
 
 // ---------------------------------------------------------------- a scope without a C++ function around it
 
-// busy inside another scope of the same buffer. With `hold` the core writes no byte that was there before: nothing old is
-// used again or extended, and what a marked type gives up is zeroed by end().
-XErrc begin(Scope& scope, Buffer& buffer, bool hold) noexcept;
+XBUFFER_INLINE Buffer& buffer_of(const Scope& scope) noexcept { return *scope.buffer; }   // also after it was moved
+XBUFFER_INLINE void* root_of(const Scope& scope) noexcept { return scope.buffer->data + sizeof(Header); }
+
+enum class Place : std::uint8_t {
+    old,        // in the message since before the scope
+    added,      // in memory that the scope handed out
+    elsewhere,  // not in this buffer
+};
+XBUFFER_NOINLINE Place place_of(const Scope& scope, const void* data, std::size_t size) noexcept {
+    const Buffer& buffer = *scope.buffer;
+    const auto lies_in = [&](const std::byte* start, std::size_t bytes) {
+        return address_of(data) - address_of(start) <= bytes && size <= bytes - (address_of(data) - address_of(start));
+    };
+    if (lies_in(buffer.data, scope.used)) {
+        return Place::old;
+    }
+    if (is_within(data, buffer.data, scope.used)) {
+        return Place::elsewhere;   // it begins there, but it does not end there
+    }
+    if (lies_in(buffer.data, buffer.room)) {
+        return Place::added;
+    }
+    for (Piece* piece = buffer.pieces; piece != nullptr; piece = piece->before) {
+        if (lies_in(piece->memory(), piece->bytes)) {
+            return Place::added;
+        }
+    }
+    return Place::elsewhere;
+}
+
+// busy inside another scope of the same buffer. With `held` the scope can be put back: the core writes no byte that was there
+// before, except in containers that the caller changes, with the Room in front of their elements.
+XBUFFER_NOINLINE XErrc begin(Scope& scope, Buffer& buffer, Held* held = nullptr) noexcept {
+    if (is_busy(buffer)) {
+        return XErrc::busy;
+    }
+    if (buffer.data == nullptr) {
+        if (!take_first_block(buffer, *buffer.table, first_room(*buffer.table))) {
+            return XErrc::no_memory;
+        }
+    } else if (held != nullptr && buffer.pieces != nullptr) {
+        if (const XErrc error = lay_out(buffer); error != XErrc::ok) {
+            return error;
+        }
+    }
+    open_scope(scope, buffer);
+    if (held != nullptr) {
+        held->free = buffer.free;
+        held->change = buffer.change;
+        buffer.free.first = 0;
+        buffer.free.sizes = 0;
+        scope.known = ~std::uint64_t{0};
+        scope.held = held;
+        buffer.held = true;
+        buffer.careful = true;
+    }
+    buffer.change = next_change();
+    return XErrc::ok;
+}
+
 // What end() did to the image on its own. For XDeltaSender, which otherwise compares only what the program named.
 struct EndReport {
     bool laid_out = false;  // the whole content was laid out again: any byte may differ, and what wrote() got means nothing
@@ -64,21 +157,101 @@ struct EndReport {
     void (*wrote)(void* context, std::uint32_t offset, std::uint32_t size) noexcept = nullptr;
     void* context = nullptr;
 };
-// Joins the content, tidies up, compares with the limit. With `hold`, no_memory leaves the scope open and all old bytes in
-// place: put back what was written and call give_up().
-XStatus end(Scope& scope, EndReport* report = nullptr) noexcept;
-// With `hold` only: drops everything new. The caller has put back the old bytes it changed.
-void give_up(Scope& scope) noexcept;
 
-// The buffer the scope belongs to, also after it was moved.
-Buffer& buffer_of(const Scope& scope) noexcept;
-void* root_of(const Scope& scope) noexcept;
-enum class Place : std::uint8_t {
-    old,        // in the message since before the scope
-    added,      // in memory that the scope handed out
-    elsewhere,  // not in this buffer
-};
-Place place_of(const Scope& scope, const void* data, std::size_t size) noexcept;
+XBUFFER_INLINE void no_longer_held(Buffer& buffer) noexcept {
+    buffer.held = false;
+    buffer.careful = buffer.clean;
+}
+// What the scope has given up can be used again from now on, and so can what was free before it.
+XBUFFER_NOINLINE void release_held(Scope& scope, EndReport& report) noexcept {
+    Buffer& buffer = *scope.buffer;
+    Held& held = *scope.held;
+    const auto wrote = [&](std::uint64_t offset, std::uint32_t size) {
+        if (report.wrote != nullptr) {
+            report.wrote(report.context, static_cast<std::uint32_t>(offset), size);
+        }
+    };
+    // One that is not noted for want of memory is lost until the content is laid out again. It is 0 already.
+    take_all_free(scope, true, [&](std::byte* block, std::uint32_t bytes) { static_cast<void>(note(held, block, bytes)); });
+    buffer.free.first = held.free.first;
+    buffer.free.sizes = held.free.sizes;
+    scope.known = 0;
+    no_longer_held(buffer);
+    std::uint32_t largest = 0;
+    for (const Extent* block = held.blocks; block != held.blocks + held.count; ++block) {
+        largest = std::max(largest, block->bytes <= MAX_CHAINED ? block->bytes / BLOCK_ALIGN : 0);
+    }
+    // The first blocks of the chains up to this size get another link.
+    for (std::uint64_t next = buffer.free.first; next != 0 && next * BLOCK_ALIGN + BLOCK_ALIGN <= scope.used;) {
+        const std::uint64_t link = load<std::uint64_t>(buffer.data + next * BLOCK_ALIGN);
+        if (chain_of(link) >= largest) {
+            break;
+        }
+        wrote(next * BLOCK_ALIGN, BLOCK_ALIGN);
+        next = next_chain(link);
+    }
+    for (const Extent* block = held.blocks; block != held.blocks + held.count; ++block) {
+        const std::uint64_t offset = address_of(block->start) - address_of(buffer.data);
+        const bool old = offset < scope.used;
+        const bool chained = block->bytes <= MAX_CHAINED;
+        if (old && buffer.clean) {
+            std::memset(block->start, 0, block->bytes);
+        }
+        if (old && (buffer.clean || chained)) {
+            wrote(offset, buffer.clean ? block->bytes : BLOCK_ALIGN);
+        }
+        if (chained) {
+            add_free(scope, block->start, block->bytes);
+        }
+    }
+    write_state(scope);
+}
+
+// Joins the content, tidies up, compares with the limit; over_limit changes nothing about that. Only a scope that can be put
+// back returns no_memory, and then it is still open and all old bytes are in place: the caller puts back what it has written
+// and calls give_up().
+XBUFFER_NOINLINE XErrc end(Scope& scope, EndReport* reported = nullptr) noexcept {
+    Buffer& buffer = *scope.buffer;
+    if (!buffer.held) {
+        return close_scope(scope);
+    }
+    EndReport nobody;
+    EndReport& report = reported != nullptr ? *reported : nobody;
+    if (buffer.pieces != nullptr || (scope.held->lost && buffer.clean)) {
+        // To another block, so that the old one stays as it is until nothing can fail.
+        if (!move_content(buffer, Form::growing)) {
+            return XErrc::no_memory;
+        }
+        no_longer_held(buffer);
+        report.laid_out = true;
+    } else {
+        release_held(scope, report);
+        if (is_mostly_free(buffer.used, buffer.free.bytes)) {
+            report.laid_out = tidy(buffer, Form::growing, false);
+        }
+    }
+    current_scope = scope.outer;
+    const std::uint32_t used = buffer.used;
+    const XErrc result = compare_with_limit(buffer);
+    report.laid_out |= buffer.used != used;
+    return result;
+}
+
+// Drops everything that is new. The caller has put back the old bytes that it changed.
+XBUFFER_NOINLINE void give_up(Scope& scope) noexcept {
+    Buffer& buffer = *scope.buffer;
+    if (buffer.pieces != nullptr) {
+        forget_pieces(buffer);
+    }
+    if (buffer.clean) {
+        std::memset(buffer.data + scope.used, 0, buffer.used - scope.used);
+    }
+    buffer.used = scope.used;
+    buffer.free = scope.held->free;
+    buffer.change = scope.held->change;
+    no_longer_held(buffer);
+    current_scope = scope.outer;
+}
 
 // ---------------------------------------------------------------- content, inside an open scope
 

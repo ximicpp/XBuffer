@@ -164,6 +164,7 @@ struct Head {
     XBUFFER_INLINE bool in_block() const noexcept { return (little(low) & 1) != 0; }
     // For all containers but strings, which are the only ones with inline content.
     XBUFFER_INLINE bool has_room() const noexcept { return (little(low) & 2) != 0; }
+    XBUFFER_INLINE static bool has_room(std::uint64_t word) noexcept { return (word & 2) != 0; }
 
     // Written as two fields for the reason given at Own. The compilers make one access of it.
     XBUFFER_INLINE std::uint64_t word() const noexcept { return std::uint64_t{little(high)} << 32 | little(low); }
@@ -198,8 +199,8 @@ struct Head {
     XBUFFER_INLINE std::byte* data() noexcept { return at_distance(word() & ~std::uint64_t{3}); }
     // A head is aligned to 4. The mask at the end keeps Clang from adding up the two halves of the word one by one.
     XBUFFER_INLINE const std::byte* data() const noexcept { return place_at((address_of(this) + word()) & ~std::uintptr_t{3}); }
-    // The same if the state is known, which saves the mask.
-    XBUFFER_INLINE std::byte* data(State known) noexcept { return at_distance(word() - static_cast<std::uint32_t>(known)); }
+    // The same for a word that was read before and says State::roomy, which saves the mask.
+    XBUFFER_INLINE std::byte* roomy_data(std::uint64_t word) noexcept { return at_distance(word - 3); }
     XBUFFER_INLINE void point(const std::byte* data, State state) noexcept {
         const std::int64_t distance = static_cast<std::intptr_t>(address_of(data) - address_of(this));
         set_word(word_of(static_cast<std::uint64_t>(distance), state));
@@ -223,7 +224,9 @@ static_assert(std::is_trivially_copyable_v<Head>);
 
 XBUFFER_INLINE std::uint32_t room_at(const std::byte* data) noexcept { return object_at<Room>(data - sizeof(Room))->capacity; }
 XBUFFER_INLINE void set_room(std::byte* data, std::uint32_t capacity) noexcept {
-    *object_at<Room>(data - sizeof(Room)) = Room{capacity, 0};
+    Room& room = *object_at<Room>(data - sizeof(Room));   // not as a whole: Clang would think that heads can change
+    room.capacity = capacity;
+    room.zero = 0;
 }
 // Elements that the block has room for; for a string with room bytes, with the final zero.
 XBUFFER_INLINE std::uint32_t capacity_of(const Head& head, const std::byte* data) noexcept {

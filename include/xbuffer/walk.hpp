@@ -2,6 +2,7 @@
 // writes. Neither takes memory.
 #pragma once
 
+#include <array>
 #include <xbuffer/format.hpp>
 #include <xbuffer/keys.hpp>
 #include <xbuffer/layout.hpp>
@@ -24,6 +25,31 @@ enum class Form { compact, growing };
 // source can be touched. tight: nothing is touched but the content.
 enum class Copies { wide, tight };
 
+// 1 to SHORT_COPY bytes. The places can overlap: all is read before any of it is written.
+constexpr std::uint32_t SHORT_COPY = 64;
+template <class Part>
+XBUFFER_INLINE void copy_both_ends(std::byte* to, const std::byte* from, std::size_t size) noexcept {
+    const Part a = load<Part>(from);
+    const Part b = load<Part>(from + size - sizeof(Part));
+    store(to, a);
+    store(to + size - sizeof(Part), b);
+}
+XBUFFER_INLINE void copy_short(std::byte* to, const std::byte* from, std::size_t size) noexcept {
+    if (size > 32) {
+        copy_both_ends<std::array<std::uint64_t, 4>>(to, from, size);
+    } else if (size > 16) {
+        copy_both_ends<std::array<std::uint64_t, 2>>(to, from, size);
+    } else if (size >= 8) {
+        copy_both_ends<std::uint64_t>(to, from, size);
+    } else if (size >= 4) {
+        copy_both_ends<std::uint32_t>(to, from, size);
+    } else {
+        const std::byte middle = from[size / 2];
+        copy_both_ends<std::byte>(to, from, size);
+        to[size / 2] = middle;
+    }
+}
+
 // Bytes of a block, a multiple of 8 and not 0.
 template <Copies COPIES>
 XBUFFER_INLINE void copy_block(std::byte* to, const std::byte* from, std::uint64_t bytes, std::uint64_t content) noexcept {
@@ -31,13 +57,17 @@ XBUFFER_INLINE void copy_block(std::byte* to, const std::byte* from, std::uint64
         if (bytes <= COPY_SLACK) [[likely]] {
             std::memcpy(to, from, COPY_SLACK);
         } else {
-            std::memcpy(to, from, bytes);
+            std::memcpy(to, from, static_cast<std::size_t>(bytes));
         }
         // From the source: what was just copied to `to` may still be on its way there.
         store(to + bytes - 8, load<std::uint64_t>(from + bytes - 8) & ~last_bytes(bytes - content));
     } else {
         store(to + bytes - 8, std::uint64_t{0});
-        std::memcpy(to, from, content);
+        if (content <= SHORT_COPY) [[likely]] {
+            copy_short(to, from, static_cast<std::size_t>(content));
+        } else {
+            std::memcpy(to, from, static_cast<std::size_t>(content));
+        }
     }
 }
 
@@ -103,9 +133,11 @@ inline std::uint32_t growing_capacity(const Slot& slot, std::uint32_t size, std:
 }
 
 // The elements were copied from `from` to `to`, byte for byte. Gives each container in them a block of its own at `out`, in
-// the order of the fields, each followed by the blocks of its own elements. Returns the end of the last one.
+// the order of the fields, each followed by the blocks of its own elements. Returns the end of the last one. A tight copy stops
+// at `end` and returns null if there is more.
 template <Form FORM, Copies COPIES>
-std::byte* pack_below(const std::byte* from, std::byte* to, std::uint32_t count, const Table& table, std::byte* out) noexcept {
+std::byte* pack_below(const std::byte* from, std::byte* to, std::uint32_t count, const Table& table, std::byte* out,
+                      const std::byte* end = nullptr) noexcept {
     const Slot* const slots = table.slots;
     const Slot* const slots_end = slots + table.slot_count;
     for (; count != 0; --count, from += table.size, to += table.size) {
@@ -128,19 +160,25 @@ std::byte* pack_below(const std::byte* from, std::byte* to, std::uint32_t count,
             if constexpr (FORM == Form::growing) {
                 capacity = growing_capacity(*slot, size, state == State::roomy ? room_at(data) : 0);
             }
+            if (COPIES == Copies::tight && bytes > static_cast<std::size_t>(end - out)) [[unlikely]] {
+                return nullptr;
+            }
             std::byte* const block = out + (capacity != 0 ? sizeof(Room) : 0);
             copy_block<COPIES>(block, data, bytes, content);
             out = block + bytes;
             if (capacity != 0) {
                 const std::uint64_t room = round_up(std::uint64_t{capacity} * slot->stride);
-                std::memset(out, 0, room - bytes);
+                std::memset(out, 0, static_cast<std::size_t>(room - bytes));
                 out = block + room;
                 set_room(block, capacity);
             }
             Head::store_word(target, Head::word_of(static_cast<std::uint64_t>(block - target),
                                                    capacity != 0 ? State::roomy : State::exact));
             if (!slot->plain) {
-                out = pack_below<FORM, COPIES>(data, block, size, *slot->element, out);
+                out = pack_below<FORM, COPIES>(data, block, size, *slot->element, out, end);
+                if (COPIES == Copies::tight && out == nullptr) [[unlikely]] {
+                    return nullptr;
+                }
             }
         }
     }
@@ -164,14 +202,15 @@ inline std::uint64_t compact_below(const std::byte* elements, std::uint32_t coun
     return result;
 }
 
-// Writes a whole message: header, root and blocks. `root` is where the content lies now. Returns the size.
+// Writes a whole message: header, root and blocks. `root` is where the content lies now, with COPY_SLACK bytes behind it. Returns
+// the size. A tight copy ends at `limit`, and the message has to fit.
 template <Form FORM, Copies COPIES = Copies::wide>
-std::uint32_t pack_message(const std::byte* root, std::byte* out, const Table& table, bool clean) noexcept {
+std::uint32_t pack_message(const std::byte* root, std::byte* out, const Table& table, bool clean,
+                           const std::byte* limit = nullptr) noexcept {
     std::byte* const to = out + sizeof(Header);
     const std::uint64_t bytes = round_up(table.size);
-    std::memcpy(to, root, table.size);
-    std::memset(to + table.size, 0, bytes - table.size);
-    const std::byte* const end = pack_below<FORM, COPIES>(root, to, 1, table, to + bytes);
+    copy_block<COPIES>(to, root, bytes, table.size);
+    const std::byte* const end = pack_below<FORM, COPIES>(root, to, 1, table, to + bytes, limit);
     const std::uint32_t used = static_cast<std::uint32_t>(end - out);
     write_header(out, table.fingerprint, used, clean);
     return used;
@@ -294,11 +333,11 @@ template <const Table& TABLE, const Type& KEY = NO_KEY>
 bool inspect_elements(Inspection& outer, const std::byte* element, std::uint32_t count) noexcept;
 
 template <const Table& TABLE, std::size_t SLOT>
-XBUFFER_INLINE bool inspect_slot(Inspection& inspection, const std::byte* element) noexcept {
+XBUFFER_INLINE bool inspect_slot(Inspection& inspection, const std::byte* place) noexcept {
     constexpr Slot slot = TABLE.slots[SLOT];
     const std::byte* data;
     std::uint32_t size;
-    const Found found = inspect_head(inspection, slot, element + slot.offset, data, size);
+    const Found found = inspect_head(inspection, slot, place, data, size);
     if (found != Found::elements) {
         return found == Found::done;
     }
@@ -314,13 +353,34 @@ XBUFFER_INLINE bool inspect_slot(Inspection& inspection, const std::byte* elemen
 template <const Table& TABLE, std::size_t... GAP, std::size_t... FLAG>
 XBUFFER_INLINE std::uint64_t inspect_bytes([[maybe_unused]] const std::byte* element, std::index_sequence<GAP...>,
                                            std::index_sequence<FLAG...>) noexcept {
-    return (std::uint64_t{0} | ... | inspect_gap(element, TABLE.gaps[GAP])) |
-           (std::uint64_t{0} | ... | inspect_flag(element, TABLE.flags[FLAG]));
+    if constexpr (TABLE.flag_count > MANY) {
+        std::uint64_t bad = 0;
+        for (std::uint32_t i = 0; i != TABLE.gap_count; ++i) {
+            bad |= inspect_gap(element, TABLE.gaps[i]);
+        }
+        for (std::uint32_t i = 0; i != TABLE.flag_count; ++i) {
+            bad |= inspect_flag(element, TABLE.flags[i]);
+        }
+        return bad;
+    } else {
+        return (std::uint64_t{0} | ... | inspect_gap(element, TABLE.gaps[GAP])) |
+               (std::uint64_t{0} | ... | inspect_flag(element, TABLE.flags[FLAG]));
+    }
 }
 template <const Table& TABLE, std::size_t... SLOT>
 XBUFFER_INLINE bool inspect_slots([[maybe_unused]] Inspection& inspection, [[maybe_unused]] const std::byte* element,
                                   std::index_sequence<SLOT...>) noexcept {
-    return (inspect_slot<TABLE, SLOT>(inspection, element) && ...);
+    if constexpr (TABLE.slot_count > MANY) {
+        static constexpr decltype(&inspect_slot<TABLE, 0>) STEPS[]{&inspect_slot<TABLE, first_like(TABLE, SLOT)>...};
+        for (std::uint32_t i = 0; i != TABLE.slot_count; ++i) {
+            if (!STEPS[i](inspection, element + TABLE.slots[i].offset)) {
+                return false;
+            }
+        }
+        return true;
+    } else {
+        return (inspect_slot<TABLE, SLOT>(inspection, element + TABLE.slots[SLOT].offset) && ...);
+    }
 }
 
 template <const Table& TABLE, const Type& KEY>
@@ -376,9 +436,8 @@ template <const Table& TABLE>
 bool reaches_elements(Reach& reach, const std::byte* element, std::uint32_t count) noexcept;
 
 template <const Table& TABLE, std::size_t SLOT>
-XBUFFER_INLINE bool reaches_slot(Reach& reach, const std::byte* element) noexcept {
+XBUFFER_INLINE bool reaches_slot(Reach& reach, const std::byte* place) noexcept {
     constexpr Slot slot = TABLE.slots[SLOT];
-    const std::byte* const place = element + slot.offset;
     const std::uint64_t word = Head::word_at(place);
     const std::uint32_t size = Head::size_at(place);
     if constexpr (slot.text != 0) {
@@ -416,28 +475,47 @@ XBUFFER_INLINE bool reaches_slot(Reach& reach, const std::byte* element) noexcep
     return true;
 }
 
-template <const Table& TABLE, std::size_t FLAG>
-XBUFFER_INLINE bool flags_are_valid(const std::byte* element) noexcept {
-    constexpr Flag flag = TABLE.flags[FLAG];
+XBUFFER_INLINE std::uint32_t values_of(const std::byte* element, const Flag& flag) noexcept {
     std::uint32_t all = 0;
     for (std::uint32_t i = 0; i != flag.count; ++i) {
         all |= load<std::uint8_t>(element + flag.offset + i);
     }
+    return all;
+}
+template <const Table& TABLE, std::size_t... FLAG>
+XBUFFER_INLINE bool flags_are_valid([[maybe_unused]] const std::byte* element, std::index_sequence<FLAG...>) noexcept {
+    std::uint32_t all = 0;
+    if constexpr (TABLE.flag_count > MANY) {
+        for (std::uint32_t i = 0; i != TABLE.flag_count; ++i) {
+            all |= values_of(element, TABLE.flags[i]);
+        }
+    } else {
+        all = (std::uint32_t{0} | ... | values_of(element, TABLE.flags[FLAG]));
+    }
     return all <= 1;
 }
-
-template <const Table& TABLE, std::size_t... SLOT, std::size_t... FLAG>
-XBUFFER_INLINE bool reaches_slots(Reach& reach, const std::byte* element, std::index_sequence<SLOT...>,
-                                  std::index_sequence<FLAG...>) noexcept {
-    return (flags_are_valid<TABLE, FLAG>(element) && ...) && (reaches_slot<TABLE, SLOT>(reach, element) && ...);
+template <const Table& TABLE, std::size_t... SLOT>
+XBUFFER_INLINE bool reaches_slots([[maybe_unused]] Reach& reach, [[maybe_unused]] const std::byte* element,
+                                  std::index_sequence<SLOT...>) noexcept {
+    if constexpr (TABLE.slot_count > MANY) {
+        static constexpr decltype(&reaches_slot<TABLE, 0>) STEPS[]{&reaches_slot<TABLE, first_like(TABLE, SLOT)>...};
+        for (std::uint32_t i = 0; i != TABLE.slot_count; ++i) {
+            if (!STEPS[i](reach, element + TABLE.slots[i].offset)) {
+                return false;
+            }
+        }
+        return true;
+    } else {
+        return (reaches_slot<TABLE, SLOT>(reach, element + TABLE.slots[SLOT].offset) && ...);
+    }
 }
 
 template <const Table& TABLE>
 XBUFFER_INLINE bool reaches_elements(Reach& outer, const std::byte* element, std::uint32_t count) noexcept {
     Reach reach = outer;  // a copy that no one else can change stays in registers
     for (const std::byte* const end = element + std::size_t{count} * TABLE.size; element != end; element += TABLE.size) {
-        if (!reaches_slots<TABLE>(reach, element, std::make_index_sequence<TABLE.slot_count>{},
-                                  std::make_index_sequence<TABLE.flag_count>{})) [[unlikely]] {
+        if (!flags_are_valid<TABLE>(element, std::make_index_sequence<TABLE.flag_count>{}) ||
+            !reaches_slots<TABLE>(reach, element, std::make_index_sequence<TABLE.slot_count>{})) [[unlikely]] {
             outer.room = reach.room;
             return false;
         }
