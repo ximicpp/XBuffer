@@ -312,34 +312,35 @@ XBUFFER_NOINLINE Grown grow_for_one_slowly(Head& head, const Table& element) {
     return {head.word(), room_at(head.data())};
 }
 // The simple cases of a message that is being filled: a first block, and the last block, which becomes twice as large.
-XBUFFER_NOINLINE Grown grow_for_one(Head& head, const Table& element) {
+XBUFFER_NOINLINE Grown grow_for_one(Head& head, const Table& element, std::uint64_t word) {
     Scope* const scope = current_scope;
-    if (!head.in_block()) {
+    if ((word & 1) == 0) {
         const std::uint64_t bytes = round_up(std::uint64_t{element.first_count} * element.size) + sizeof(Room);
         if (take_from_end(head, bytes, element.first_count) != nullptr) [[likely]] {
             return {head.word(), element.first_count};
         }
-    } else if (head.has_room() && scope != nullptr && is_within(&head, scope->near, scope->reach)) {
-        std::byte* const data = head.data();
+    } else if (Head::has_room(word) && scope != nullptr && is_within(&head, scope->near, scope->reach)) {
+        std::byte* const data = head.roomy_data(word);
         const std::uint64_t capacity = 2 * std::uint64_t{room_at(data)};
         const std::uint64_t had = round_up(capacity / 2 * element.size);
         const std::uint64_t more = round_up(capacity * element.size) - had;
         if (capacity != 0 && data + had == scope->top && more <= static_cast<std::size_t>(scope->end - scope->top)) {
             scope->top += more;
             set_room(data, static_cast<std::uint32_t>(capacity));
-            return {head.word(), static_cast<std::uint32_t>(capacity)};
+            return {word, static_cast<std::uint32_t>(capacity)};
         }
     }
     return grow_for_one_slowly(head, element);
 }
-XBUFFER_INLINE std::byte* make_room_for_one(Head& head, const Table& element) {
+// `word` is that of the head: a loop that has it for this case too keeps it in a register.
+XBUFFER_INLINE std::byte* make_room_for_one(Head& head, const Table& element, std::uint64_t word) {
     const std::uint32_t size = head.size;
-    const Grown grown = grow_for_one(head, element);
+    const Grown grown = grow_for_one(head, element, word);
     // They are there already. Writing them again tells the compiler what they are, so that a loop with a push_back() in it
     // has them in registers on both ways.
     head.set_word(grown.word);
     head.size = size;
-    std::byte* const data = head.data(State::roomy);
+    std::byte* const data = head.roomy_data(grown.word);
     set_room(data, grown.capacity);
     return data;
 }
@@ -773,7 +774,7 @@ XBUFFER_NOINLINE void append_long(Head& head, std::string_view text) {
 XBUFFER_NOINLINE void append_string(Head& head, std::string_view text) {
     // A few characters where there is room for them, as in set_string().
     if (head.state() == State::roomy && text.size() - 1 < SHORT_TEXT) [[likely]] {
-        std::byte* const data = head.data(State::roomy);
+        std::byte* const data = head.roomy_data(head.word());
         const std::uint32_t before = head.size;
         const std::uint32_t size = before + static_cast<std::uint32_t>(text.size());
         if (size < room_at(data)) [[likely]] {

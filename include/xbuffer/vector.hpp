@@ -187,15 +187,16 @@ XBUFFER_INLINE T& XVector<T>::emplace_back() {
     using namespace image;
     // The size is stored last: then a loop has it in a register.
     const std::uint32_t size = mHead.size;
-    if (mHead.has_room()) [[likely]] {
-        std::byte* const data = mHead.data(State::roomy);
+    const std::uint64_t word = mHead.word();
+    if (Head::has_room(word)) [[likely]] {
+        std::byte* const data = mHead.roomy_data(word);
         if (size < room_at(data)) [[likely]] {
             T& element = make_new<T>(data + std::size_t{size} * sizeof(T));
             mHead.size = size + 1;
             return element;
         }
     }
-    T& element = make_new<T>(make_room_for_one(mHead, table()) + std::size_t{size} * sizeof(T));
+    T& element = make_new<T>(make_room_for_one(mHead, table(), word) + std::size_t{size} * sizeof(T));
     mHead.size = size + 1;
     return element;
 }
@@ -222,8 +223,9 @@ XBUFFER_INLINE void XVector<T>::push_back(const T& value) {
     using namespace image;
     if constexpr (is_plain() && std::is_trivially_copyable_v<T>) {
         const std::uint32_t size = mHead.size;
-        if (mHead.has_room()) [[likely]] {
-            std::byte* const data = mHead.data(State::roomy);
+        const std::uint64_t word = mHead.word();
+        if (Head::has_room(word)) [[likely]] {
+            std::byte* const data = mHead.roomy_data(word);
             if (size < room_at(data)) [[likely]] {
                 object_at<T>(data)[size] = value;
                 mHead.size = size + 1;
@@ -231,7 +233,7 @@ XBUFFER_INLINE void XVector<T>::push_back(const T& value) {
             }
         }
         const T copy = value;
-        object_at<T>(make_room_for_one(mHead, table()))[size] = copy;
+        object_at<T>(make_room_for_one(mHead, table(), word))[size] = copy;
         mHead.size = size + 1;
     } else {
         static_cast<void>(emplace_back(value));

@@ -217,7 +217,7 @@ XBUFFER_INLINE V& XMap<K, V>::operator[](key_argument key) {
         }
         // Keys that come in ascending order go to the end.
         if (!mHead.has_room() || size == room_at(data)) [[unlikely]] {
-            data = make_room_for_one(mHead, table());
+            data = make_room_for_one(mHead, table(), mHead.word());
         }
         V& value = make_entry(data + bytes, &wanted);
         mHead.size = size + 1;
