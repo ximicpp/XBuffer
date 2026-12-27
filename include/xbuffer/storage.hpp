@@ -256,6 +256,11 @@ XBUFFER_NOINLINE bool tidy(Buffer& buffer, Form form) noexcept {
 
 // ---------------------------------------------------------------- the end of a scope
 
+// GCC warns if the program's function never returns, for then the scope is never closed.
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdangling-pointer"
+#endif
 XBUFFER_INLINE void open_scope(Scope& scope, Buffer& buffer) noexcept {
     scope.message = buffer.data;
     scope.outer = current_scope;
@@ -265,6 +270,9 @@ XBUFFER_INLINE void open_scope(Scope& scope, Buffer& buffer) noexcept {
     scope.near = buffer.data;
     current_scope = &scope;
 }
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
+#pragma GCC diagnostic pop
+#endif
 
 // So much is not in use that it pays to lay the content out again.
 constexpr bool is_untidy(std::uint32_t used, std::uint32_t dead) noexcept {
@@ -305,10 +313,10 @@ XBUFFER_NOINLINE XErrc finish_scope(Scope& scope) noexcept {
 XBUFFER_INLINE XErrc close_scope(Scope& scope) noexcept {
     current_scope = scope.outer;
     const Buffer& buffer = *scope.buffer;
-    if (scope.reach != 0 || buffer.pieces != nullptr) {
+    if (scope.reach != 0 || buffer.pieces != nullptr || buffer.header().used > buffer.limit) {
         return finish_scope(scope);
     }
-    return buffer.header().used <= buffer.limit ? XErrc::ok : XErrc::over_limit;
+    return XErrc::ok;
 }
 
 // ---------------------------------------------------------------- changing a buffer as a whole
