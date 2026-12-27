@@ -309,29 +309,33 @@ XBUFFER_INLINE bool inspect_slot(Inspection& inspection, const std::byte* elemen
     return true;
 }
 
+template <const Table& TABLE, std::size_t... GAP, std::size_t... FLAG>
+XBUFFER_INLINE std::uint64_t inspect_bytes(const std::byte* element, std::index_sequence<GAP...>,
+                                           std::index_sequence<FLAG...>) noexcept {
+    return (std::uint64_t{0} | ... | inspect_gap(element, TABLE.gaps[GAP])) |
+           (std::uint64_t{0} | ... | inspect_flag(element, TABLE.flags[FLAG]));
+}
+template <const Table& TABLE, std::size_t... SLOT>
+XBUFFER_INLINE bool inspect_slots(Inspection& inspection, const std::byte* element, std::index_sequence<SLOT...>) noexcept {
+    return (inspect_slot<TABLE, SLOT>(inspection, element) && ...);
+}
+
 template <const Table& TABLE, const Type& KEY>
-XBUFFER_NOINLINE bool inspect_elements(Inspection& outer, const std::byte* element, std::uint32_t count) noexcept {
-    Inspection inspection = outer;   // the compiler keeps a copy in registers
-    bool whole = true;
-    for (std::uint32_t i = 0; i != count && whole; ++i, element += TABLE.size) {
-        [&]<std::size_t... I>(std::index_sequence<I...>) {
-            inspection.bad |= (std::uint64_t{0} | ... | inspect_gap(element, TABLE.gaps[I]));
-        }(std::make_index_sequence<TABLE.gap_count>{});
-        [&]<std::size_t... I>(std::index_sequence<I...>) {
-            inspection.bad |= (std::uint64_t{0} | ... | inspect_flag(element, TABLE.flags[I]));
-        }(std::make_index_sequence<TABLE.flag_count>{});
-        whole = [&]<std::size_t... I>(std::index_sequence<I...>) {
-            return (inspect_slot<TABLE, I>(inspection, element) && ...);
-        }(std::make_index_sequence<TABLE.slot_count>{});
+XBUFFER_INLINE bool inspect_elements(Inspection& inspection, const std::byte* element, std::uint32_t count) noexcept {
+    for (std::uint32_t i = 0; i != count; ++i, element += TABLE.size) {
+        inspection.bad |= inspect_bytes<TABLE>(element, std::make_index_sequence<TABLE.gap_count>{},
+                                               std::make_index_sequence<TABLE.flag_count>{});
+        if (!inspect_slots<TABLE>(inspection, element, std::make_index_sequence<TABLE.slot_count>{})) [[unlikely]] {
+            return false;
+        }
         if constexpr (KEY.kind == Kind::string) {
             // Only now is it certain that both texts are inside the message.
-            if (i != 0 && whole && inspection.bad == 0) {
+            if (i != 0 && inspection.bad == 0) {
                 inspection.bad = compare_keys<KEY>(element - TABLE.size, element) >= 0;
             }
         }
     }
-    outer = inspection;
-    return whole;
+    return true;
 }
 
 // Steps 6 and 7, after inspect_header(): what an untrusted link checks in addition.
