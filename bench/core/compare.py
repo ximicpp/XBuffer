@@ -24,7 +24,7 @@ import tomllib
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
-PROGRAMS = ("characters", "small")
+PROGRAMS = ("characters", "small", "operations")
 LIMITS = tomllib.loads((HERE / "limits.toml").read_text())
 
 # glibc copies long blocks with `rep movsb`, which callgrind counts as one instruction per byte.
@@ -32,6 +32,8 @@ COUNT_TUNABLES = "glibc.cpu.x86_rep_movsb_threshold=100000000:glibc.cpu.x86_rep_
 # In a program that has nothing else on its heap, glibc returns the end of the heap to the system and takes it back again.
 # Those page faults are not the library's: a server's heap has other things behind a buffer.
 KEEP_HEAP = "glibc.malloc.trim_threshold=1000000000:glibc.malloc.mmap_threshold=1000000000"
+# Without this the time of a short loop depends on the place that the linker finds for it, by up to 1.5 times.
+ALIGNED = ("-falign-functions=64", "-falign-loops=64")
 
 
 def tunables(cell):
@@ -42,12 +44,8 @@ def family(compiler):
     return "clang" if "clang" in pathlib.Path(compiler).name else "gcc"
 
 
-def limit(cell, compiler, marked):
-    for table in (("time_marked", "time") if marked else ("time",)):
-        for pattern, value in LIMITS[table].items():
-            if pattern != "default" and fnmatch.fnmatchcase(cell, pattern):
-                return value[family(compiler)] if isinstance(value, dict) else value
-    return LIMITS["time"]["default"]
+def limit(cell):
+    return next(value for pattern, value in LIMITS["time"].items() if fnmatch.fnmatchcase(cell, pattern))
 
 
 class Build:
@@ -59,7 +57,7 @@ class Build:
         self.files = {}
         self.jobs = []
         for subject, program in itertools.product(("2x", "new"), PROGRAMS):
-            flags = ["-std=c++20", "-O3", "-DNDEBUG", f'-DBENCH_SUBJECT="subject_{subject}.hpp"']
+            flags = ["-std=c++20", "-O3", "-DNDEBUG", *ALIGNED, f'-DBENCH_SUBJECT="subject_{subject}.hpp"']
             if marked:
                 flags += ["-DBENCH_MARKED=1"] + (["-DXBUFFER_SCRUB=1"] if subject == "2x" else [])
             tree = options.base if subject == "2x" else options.new
@@ -144,7 +142,7 @@ def show_times(options, build, cells):
             times = job.result()
             old, new = map(statistics.median, times)
             spreads = [spread(t) for t in times]
-            allowed = limit(cell, build.compiler, build.marked)
+            allowed = limit(cell)
             unsteady = max(spreads) > 0.10
             verdict = "" if new <= old * allowed else "  OVER" if not unsteady else "  over, but too unsteady to tell"
             over += verdict == "  OVER"

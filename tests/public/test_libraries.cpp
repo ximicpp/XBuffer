@@ -1,16 +1,23 @@
 // Buffers that a program shares with its shared libraries: whichever of them made a buffer, gave it memory, moved it or fell
 // short of memory, any other can go on with it and destroy it. Memory returns to the library it came from.
 //
-//   test_libraries [grow]   grow: containers grow in another library than the one that opened the edit(). This ends the
-//                           program, or works with XBUFFER_SHARED_SCOPES.
+//   test_libraries               all of that
+//   test_libraries grow          containers grow in another library than the one that opened the edit(). This ends the program,
+//                                or works with XBUFFER_SHARED_SCOPES
+//   test_libraries unload FILE   a library is unloaded after it lent memory to a buffer that goes on (Linux)
 #include "library_side.hpp"
 #include "verify.hpp"
 
 #include <csignal>
 #include <cstdlib>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
+
+#ifdef __linux__
+#include <dlfcn.h>
+#endif
 
 extern "C" {
 side::Functions side_a();
@@ -97,10 +104,44 @@ int grow_in_another_library() {
     return test::finish("test_libraries grow");
 }
 
+#if TEST_HEAP
+int unload(const char* file) {
+    Buffer buffer;
+    Model model{};
+    void* const library = dlopen(file, RTLD_NOW | RTLD_LOCAL);
+    REQUIRE(library != nullptr);
+    // In a thread of its own: as long as a thread lives, the library stays because of its thread-local objects.
+    std::thread([&] {
+        const side::Functions side = reinterpret_cast<side::Functions (*)()>(dlsym(library, "side_a"))();
+        EXPECT(side.change(buffer, 3));
+        side.set_heap(true);
+        EXPECT(side.change(buffer, 200));  // in the reserve, which is a part of the library
+        side.set_heap(false);
+    }).join();
+    side::fill(model, 3);
+    side::fill(model, 200);
+    test::verify(buffer, model);
+    EXPECT(dlclose(library) == 0);
+    EXPECT_THAT(dlopen(file, RTLD_NOW | RTLD_NOLOAD) == nullptr, "the library is still there, so this tests nothing");
+    for (std::uint32_t items = 1; items != 300; items += 13) {
+        EXPECT(side::functions().change(buffer, items));
+        side::fill(model, items);
+    }
+    test::verify(buffer, model);
+    return test::finish("test_libraries unload");
+}
+#endif
+
 }  // namespace
 
-int main(int argc, char**) {
+int main(int argc, char** argv) {
     if (argc > 1) {
+#if TEST_HEAP
+        if (argc > 2) {
+            return unload(argv[2]);
+        }
+#endif
+        (void)argv;
         return grow_in_another_library();
     }
     const std::vector<side::Functions> sides{side::functions(), side_a(), side_b()};
