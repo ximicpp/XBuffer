@@ -130,7 +130,8 @@ Every buffer with content has a number that stands for its bytes: the same numbe
   same time. `borrow()` and `next()` may have to join pieces first and are not for a const buffer: one thread borrows and hands
   the `XWire` to the others.
 - References into the content are valid until `edit()` returns, except those into a container that was moved to a larger block.
-  A new key in an `XMap` moves the entries behind it.
+  A key that comes to an `XMap`, or goes, ends all references to entries of that map and its iterators; references to what the
+  containers in the other entries hold stay valid.
 - The function of `edit()` returns nothing. The function of `read()` returns a value, not something that points into the buffer.
 - Inside `read()` there is no `edit()` of the same buffer: it ends the references. Debug builds end the program.
 - `edit()` calls on different buffers can nest. When the function throws, the scope is closed as usual, and what was changed
@@ -156,6 +157,12 @@ New elements and values are `T{}`, with the default values of the C++ type, whic
 Keys of an `XMap` are integers (not `bool`, `char` or the character types), enums, `XString`, and records of integers, enums and
 such records without padding. Integers and enums are ordered by their number, negative ones first; strings by their unsigned
 bytes and then their length; records field by field.
+
+A walk through an `XMap` goes in the order of the keys. The iterators have random access, but they are not pointers, and the
+next entry need not be the next one in memory: when the values contain containers, the entries stay where they are while keys
+come and go between them, and a list in front of them holds the order. So a change moves a few bytes for each entry behind the
+key, not the entry with all its containers. A walk through such a map takes up to half as long again as through one whose
+entries lie in order, if all of it is in the cache. `pack()` writes the entries in order.
 
 `erase()`, `insert()` and `emplace()` take positions. `v.erase(0)` does not compile; `m.erase(0)` erases the key 0.
 
@@ -395,9 +402,9 @@ times the limit of its buffer, for which `try_resize()` is the better call if th
 padding, and a call of `XWriter::write()` that saves more than 16 KB.
 
 With AddressSanitizer in addition, references that a change has ended are reported in the line that uses them: into what a
-container gave up, to entries of a map after an insert, and all references after the `edit()` and the bytes of `borrow()` after the
-next one. For that the memory of a scope is not used again before its end (up to 64 MB), and after each `edit()` the message moves
-to another block. This takes time and memory.
+container gave up, to entries of a map after a key has come or gone, and all references after the `edit()` and the bytes of
+`borrow()` after the next one. For that the memory of a scope is not used again before its end (up to 64 MB), and after each
+`edit()` the message moves to another block. This takes time and memory.
 
 ## What does not compile
 

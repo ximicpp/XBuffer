@@ -451,8 +451,8 @@ XBUFFER_COLD void join_free(Scope& scope) noexcept {
 
 // ---------------------------------------------------------------- taking and giving back
 
-// must: the program ends if there is no memory. wish: null then, and nothing has happened. exact: must, and no more than that.
-enum class Need { must, wish, exact };
+// must: the program ends if there is no memory. wish: null then, and nothing has happened. The exact ones: no more than that.
+enum class Need { must, wish, exact, exact_wish };
 
 // A new block from the end of the message or its last piece. Null: that is full, or the rest of it is not zeroed yet.
 XBUFFER_INLINE std::byte* take_from_end(Scope& scope, std::uint64_t bytes) noexcept {

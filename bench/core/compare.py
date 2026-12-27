@@ -25,7 +25,7 @@ import tomllib
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 SUBJECTS = ("2x", "new")
-PROGRAMS = ("characters", "small", "operations", "changes")
+PROGRAMS = ("characters", "small", "operations", "crowd", "changes")
 LIMITS = tomllib.loads((HERE / "limits.toml").read_text())
 
 # glibc copies long blocks with `rep movsb`, which callgrind counts as one instruction per byte.

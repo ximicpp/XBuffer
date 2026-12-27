@@ -17,13 +17,15 @@
 
 namespace xbuffer::image {
 
-// The value or 0, without a branch: a search takes either way half of the time, and a wrong guess of the processor costs more
-// than the step. Each compiler makes a branch of what the other one needs.
-XBUFFER_INLINE std::size_t value_if(bool yes, std::size_t value) noexcept {
+// One of two places, without a branch: a search takes either way half of the time, and a wrong guess of the processor costs
+// more than the step.
+XBUFFER_INLINE std::byte* choose(bool first, std::byte* a, std::byte* b) noexcept {
 #if defined(__clang__)
-    return __builtin_unpredictable(yes) ? value : 0;
+    return __builtin_unpredictable(first) ? a : b;
+#elif defined(__GNUC__)
+    return __builtin_expect_with_probability(first, 1, 0.5) ? a : b;
 #else
-    return value & (0 - std::size_t{yes});
+    return first ? a : b;
 #endif
 }
 
@@ -122,6 +124,24 @@ XBUFFER_INLINE int compare_keys(const std::byte* a, const std::byte* b) noexcept
         const I y = load<I>(b);
         return (x > y) - (x < y);
     }
+}
+
+// A search in keys that ascend, `stride` bytes from one to the next: the last place that is not above the wanted key, or the
+// first place. `not_above` says whether the key at a place is not. It goes in steps of a power of two places, counted in bytes:
+// halving one is a single shift. The first step makes the number of places that are left a power of two.
+template <class NotAbove>
+XBUFFER_INLINE std::byte* last_not_above(std::byte* first, std::uint32_t count, std::ptrdiff_t stride, NotAbove not_above) noexcept {
+    const auto step_if = [&](std::byte* from, std::ptrdiff_t step) {
+        std::byte* const next = from + step;
+        return choose(not_above(next), next, from);
+    };
+    std::ptrdiff_t step = stride * (std::ptrdiff_t{1} << (31 ^ std::countl_zero((count - 1) | 1u)));
+    std::byte* place = step_if(first, std::ptrdiff_t{count} * stride - step);
+    while (step != stride) {
+        step >>= 1;
+        place = step_if(place, step);
+    }
+    return place;
 }
 
 // Is every key larger than the one before it? Not for strings, whose blocks have to be looked at first.

@@ -63,6 +63,21 @@
 #define XBUFFER_COLD inline
 #endif
 
+// For the first branch of an `if` whose condition stays the same for a whole loop: the compiler makes two loops of it, with
+// constant steps. Clang would choose one of two steps without a branch, and so have one slower loop with the step in a register.
+#if defined(__clang__)
+#define XBUFFER_SAME_IN_LOOP [[unlikely]]
+#else
+#define XBUFFER_SAME_IN_LOOP
+#endif
+
+// Starts to load the cache line at an address, which can be any.
+#if defined(__GNUC__) || defined(__clang__)
+#define XBUFFER_PREFETCH(ADDRESS) __builtin_prefetch(ADDRESS)
+#else
+#define XBUFFER_PREFETCH(ADDRESS) static_cast<void>(ADDRESS)
+#endif
+
 // Variables that every thread has for itself. In a shared library on glibc this model saves a call at each use; the other
 // C libraries do not allow it for a library that is loaded later.
 #if defined(__GLIBC__)

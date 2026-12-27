@@ -65,6 +65,7 @@ inline constexpr u32 HEAD = 12;           // bytes of a container head
 inline constexpr u32 HEAD_ALIGN = 4;
 inline constexpr u32 INLINE_LENGTH = 10;  // of a string that lies in its head
 inline constexpr u32 ROOM = 8;            // bytes in front of the elements of a roomy block
+inline constexpr u32 PLACE = 4;           // behind each copy of a key in front of the Room of a map
 
 enum class State { empty, exact, inline_string, roomy };
 
@@ -578,22 +579,35 @@ private:
         }
         const u32 size = string ? 1 : (t.entry ? t.entry : t.element)->size;
         const u64 used = u64{head.size} * size + string;  // a string ends with a zero
-        const u32 front = head.state == State::roomy ? ROOM : 0;
+        const u32 room_bytes = head.state == State::roomy ? ROOM : 0;
         if (head.distance > MAX_USED || head.distance < -std::int64_t{MAX_USED}) {
             return stop(at, "a head that points outside the message");
         }
-        const std::int64_t first = std::int64_t{at} + head.distance, start = first - front;
-        if (start < mFirst || start % 8 != 0 || start > mSize || mSize - start < std::int64_t{front}) {
+        const std::int64_t first = std::int64_t{at} + head.distance;
+        std::int64_t start = first - room_bytes;
+        if (start < mFirst || start % 8 != 0 || start > mSize || mSize - start < std::int64_t{room_bytes}) {
             return stop(at, "a head that points outside the blocks");
         }
         u64 room = used;
-        if (front != 0) {
+        u64 front = room_bytes;
+        bool ordered = true;
+        const u32 sign = t.key ? sign_size(t) : 0;
+        if (room_bytes != 0) {
             roomy = true;
-            room = read(mData + start, 4) * size;
+            const u64 capacity = read(mData + start, 4);
+            u64 signs = read(mData + start + 4, 4);
+            ordered = (signs & 1) == 0;
+            signs &= ~u64{1};
+            room = capacity * size;
             mark(static_cast<u32>(start), ROOM);
-            if (read(mData + start + 4, 4) != 0 || (string && room % 8 != 0) || room < used) {
+            if ((string && room % 8 != 0) || room < used) {
                 return stop(static_cast<u32>(start), "the capacity of a block");
             }
+            if ((signs != 0 || !ordered) && (sign == 0 || signs != round_up(capacity * sign, 8) || signs > static_cast<u64>(start - mFirst))) {
+                return stop(static_cast<u32>(start), "the front of a block");
+            }
+            front += signs;
+            start -= static_cast<std::int64_t>(signs);
         } else if (head.size == 0 && !string) {
             return stop(at, "a block without elements");
         }
@@ -633,11 +647,48 @@ private:
         for (u32 i = 0; i != head.size && !mStop; ++i) {
             children(element_type, data + i * size, v.parts[i]);
         }
+        if (!ordered && !mStop) {
+            put_in_order(t, v, data, size, sign);
+        }
         for (u32 i = 1; t.key && i < head.size && !mStop; ++i) {
             if (compare_keys(*t.key, v.parts[i - 1].parts[0], v.parts[i].parts[0]) >= 0) {
                 fault(data + i * size, "a key that is not greater than the one before");
             }
         }
+    }
+
+    // What a map with a front has for each entry: the first 8 characters of a string or the bytes of another key, and the
+    // place of the entry. Only for values with containers.
+    static u32 sign_size(const Type& map) {
+        const auto has_container = [](const auto& self, const Type& t) -> bool {
+            return t.kind == Kind::string || t.kind == Kind::vector || t.kind == Kind::map || (t.element && self(self, *t.element)) ||
+                   std::any_of(t.fields.begin(), t.fields.end(), [&](const Field& f) { return self(self, *f.type); });
+        };
+        const u32 copy = map.key->kind == Kind::string ? 8 : static_cast<u32>(round_up(map.key->size, 4));
+        return has_container(has_container, *map.element) ? copy + PLACE : 0;
+    }
+    void put_in_order(const Type& map, Value& v, u32 data, u32 size, u32 sign) {
+        std::vector<Value> ordered;
+        std::vector<bool> seen(v.parts.size());
+        for (u32 i = 0; i != v.parts.size(); ++i) {
+            const u32 at = data - ROOM - (i + 1) * sign;
+            const u64 place = read(mData + at + sign - PLACE, PLACE);
+            mark(at, sign);
+            if (place % size != 0 || place / size >= seen.size() || seen[place / size]) {
+                return stop(at, "a place of an entry");
+            }
+            Value& entry = v.parts[place / size];
+            std::string copy = map.key->kind == Kind::string
+                                   ? entry.parts[0].bytes.substr(0, 8)
+                                   : std::string(reinterpret_cast<const char*>(mData + data + place), map.key->size);
+            copy.resize(sign - PLACE);
+            if (std::string_view(reinterpret_cast<const char*>(mData + at), sign - PLACE) != copy) {
+                fault(at, "the copy of a key");
+            }
+            seen[place / size] = true;
+            ordered.push_back(std::move(entry));
+        }
+        v.parts = std::move(ordered);
     }
 
     const unsigned char* mData;

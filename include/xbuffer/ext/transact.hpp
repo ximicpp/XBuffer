@@ -353,23 +353,23 @@ public:
 
     template <class K, class V>
     V& entry(const XMap<K, V>& map, typename XMap<K, V>::key_argument key) {  // a new entry with V{} if there is none
-        const typename XMap<K, V>::Entry* at;
-        if (map.search(key, at)) {
-            return write(at->second);
+        const auto place = map.search(key);
+        if (place.found) {
+            return write(place.at->second);
         }
-        const std::uint32_t index = static_cast<std::uint32_t>(at - map.begin());
-        mTransaction->save_for_insert(head_of(map), sizeof(*at), index);
+        const std::uint32_t index = map.index_of(place.at) + place.below;
+        map.before_insert(index, [this](const void* at, std::uint32_t bytes) { mTransaction->save(at, bytes); });
         return const_cast<XMap<K, V>&>(map).insert(index, key);
     }
     template <class K, class V>
     bool erase(const XMap<K, V>& map, typename XMap<K, V>::key_argument key) {  // was there an entry?
-        const typename XMap<K, V>::Entry* at;
-        if (!map.search(key, at)) {
-            return false;
+        const auto place = map.search(key);
+        if (place.found) {
+            const std::uint32_t index = map.index_of(place.at);
+            map.before_erase(index, [this](const void* at, std::uint32_t bytes) { mTransaction->save(at, bytes); });
+            const_cast<XMap<K, V>&>(map).erase_at(index);
         }
-        mTransaction->save_for_erase(head_of(map), sizeof(*at), static_cast<std::uint32_t>(at - map.begin()));
-        static_cast<void>(const_cast<XMap<K, V>&>(map).erase(at));
-        return true;
+        return place.found;
     }
 
 private:

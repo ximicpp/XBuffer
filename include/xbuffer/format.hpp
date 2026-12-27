@@ -147,11 +147,17 @@ using Own = char32_t;
 enum class Word : std::uint64_t {};
 
 // In front of the first element of a roomy block.
+//
+// A map whose values have containers does not move its entries for each one that comes or goes, for that would change every
+// head in them. Once a key has come between others, a new entry is put behind the last one, and the last one takes the place of
+// one that goes. Then the block has the order of the keys in front of its Room: for each entry a copy of its key and its place,
+// its signpost. A block without them has its entries in order, as every block of the compact form.
 struct Room {
     Own capacity;   // elements; for a string bytes, a multiple of 8, with the final zero
-    Own zero;
+    Own front;      // of a map with place for signposts, else 0: front_size(), and IN_USE once they tell the order
 };
-static_assert(sizeof(Room) == 8);
+inline constexpr std::uint32_t IN_USE = 1;
+static_assert(sizeof(Room) == 8 && offsetof(Room, front) == 4);
 
 // The word is stored with its lowest byte first on every host: byte 0 is also the first byte of an inline string.
 constexpr std::uint32_t little(std::uint32_t value) noexcept {
@@ -236,11 +242,15 @@ static_assert(sizeof(Head) == 12 && alignof(Head) == 4 && std::is_standard_layou
 static_assert(std::is_trivially_copyable_v<Head>);
 
 XBUFFER_INLINE std::uint32_t room_at(const std::byte* data) noexcept { return object_at<Room>(data - sizeof(Room))->capacity; }
-XBUFFER_INLINE void set_room(std::byte* data, std::uint32_t capacity) noexcept {
+XBUFFER_INLINE void set_room(std::byte* data, std::uint32_t capacity, std::uint32_t front = 0) noexcept {
     Room& room = *object_at<Room>(data - sizeof(Room));   // not as a whole: Clang would think that heads can change
     room.capacity = capacity;
-    room.zero = 0;
+    room.front = front;
 }
+// The bytes in front of the Room that belong to the block, and whether signposts are in them that tell the order. A message
+// that arrives can start at any address.
+XBUFFER_INLINE std::uint32_t front_at(const std::byte* data) noexcept { return load<std::uint32_t>(data - 4) & ~IN_USE; }
+XBUFFER_INLINE bool has_signs_at(const std::byte* data) noexcept { return (load<std::uint32_t>(data - 4) & IN_USE) != 0; }
 // Elements that the block has room for; for a string with room bytes, with the final zero.
 XBUFFER_INLINE std::uint32_t capacity_of(const Head& head, const std::byte* data) noexcept {
     return head.state() == State::roomy ? room_at(data) : head.size;
@@ -255,10 +265,37 @@ struct Extent {
 XBUFFER_INLINE Extent extent_of(Head& head, std::uint32_t stride, std::uint32_t text) noexcept {
     std::byte* const data = head.data();
     if (head.state() == State::roomy) {
-        const std::uint64_t bytes = round_up(std::uint64_t{room_at(data)} * stride) + sizeof(Room);
-        return {data - sizeof(Room), static_cast<std::uint32_t>(bytes)};
+        const std::uint32_t front = static_cast<std::uint32_t>(sizeof(Room)) + front_at(data);
+        return {data - front, static_cast<std::uint32_t>(round_up(std::uint64_t{room_at(data)} * stride)) + front};
     }
     return {data, static_cast<std::uint32_t>(round_up(std::uint64_t{head.size} * stride + text))};
+}
+
+// ---------------------------------------------------------------- the order of a map
+
+// A signpost for each entry of a map, in the order of the keys: a copy of the key, and the distance of the entry from the first
+// one in bytes. The copy of a string is its first 8 characters, with zeros behind a shorter one; other keys are copied as they
+// are, with zeros up to a multiple of 4 bytes. The first signpost lies next to the Room and the others in front of it, so that a
+// search finds them without the capacity. The block has place for as many as entries, and starts with 4 more bytes, always 0,
+// if that is not a multiple of 8.
+//
+// The size of one, `signpost`, is in the table of the entries; 0 says that this map moves its entries.
+constexpr std::uint32_t signpost_size(std::uint32_t key_bytes) noexcept { return (key_bytes + 3) / 4 * 4 + 4; }
+constexpr std::uint64_t front_size(std::uint64_t capacity, std::uint32_t signpost) noexcept {
+    return round_up(capacity * signpost);
+}
+XBUFFER_INLINE std::byte* signpost_at(std::byte* data, std::size_t index, std::uint32_t signpost) noexcept {
+    return data - sizeof(Room) - (index + 1) * signpost;
+}
+XBUFFER_INLINE const std::byte* signpost_at(const std::byte* data, std::size_t index, std::uint32_t signpost) noexcept {
+    return data - sizeof(Room) - (index + 1) * signpost;
+}
+// The place of its entry.
+XBUFFER_INLINE std::uint32_t entry_of(const std::byte* sign, std::uint32_t signpost) noexcept {
+    return load<std::uint32_t>(sign + signpost - 4);
+}
+XBUFFER_INLINE void set_entry(std::byte* sign, std::uint32_t signpost, std::uint32_t place) noexcept {
+    store(sign + signpost - 4, place);
 }
 
 // ---------------------------------------------------------------- free blocks

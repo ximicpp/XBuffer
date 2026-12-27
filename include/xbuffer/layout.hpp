@@ -47,6 +47,7 @@ constexpr std::uint32_t first_count_of(std::uint32_t stride) noexcept {
 
 struct Table {
     std::uint32_t size;
+    std::uint32_t signpost;      // of the entries of a map whose values have containers: signpost_size(). 0 for all others
     std::uint32_t first_count;   // elements in the first block of a container that grows
     std::uint32_t slot_count;
     std::uint32_t gap_count;
@@ -74,7 +75,7 @@ constexpr std::size_t first_like(const Table& table, std::size_t slot) {
 }
 
 inline constexpr Type NO_KEY{Kind::record, 0, 1};
-inline constexpr Table NO_ELEMENTS{1, 1, 0, 0, 0, nullptr, nullptr, nullptr};
+inline constexpr Table NO_ELEMENTS{1, 0, 1, 0, 0, 0, nullptr, nullptr, nullptr};
 
 // ---------------------------------------------------------------- from the description to the table
 
@@ -227,8 +228,15 @@ struct Layout {
     }(std::make_index_sequence<SIZE.slots>{});
 
     static constexpr std::uint32_t STRIDE = ENTRIES ? entry_size(TYPE) : TYPE.size;
-    static constexpr Table TABLE{STRIDE,     first_count_of(STRIDE), SIZE.slots,        SIZE.gaps,
-                                 SIZE.flags, SLOTS.data(),           PARTS.gaps.data(), PARTS.flags.data()};
+    static constexpr std::uint32_t SIGNPOST = []() -> std::uint32_t {
+        if constexpr (ENTRIES) {
+            const bool text = TYPE.element->kind == Kind::string;
+            return SIZE.slots > (text ? 1 : 0) ? signpost_size(text ? 8 : TYPE.element->size) : 0;
+        }
+        return 0;
+    }();
+    static constexpr Table TABLE{STRIDE,    SIGNPOST,   first_count_of(STRIDE), SIZE.slots,        SIZE.gaps,
+                                 SIZE.flags, SLOTS.data(), PARTS.gaps.data(),     PARTS.flags.data()};
 };
 
 // The table of the elements of a container of this C++ type, for a map that of its entries.

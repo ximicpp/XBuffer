@@ -15,6 +15,11 @@ struct World {
     xbuffer::XVector<Unit> units;
     std::uint32_t reserved;  // no padding, as marked types need it
 };
+struct Numbers {
+    std::uint64_t tick;
+    xbuffer::XVector<std::uint32_t> list;
+    std::uint32_t reserved;
+};
 struct Table {
     std::uint64_t id;
     xbuffer::XVector<Unit> units;
@@ -33,14 +38,17 @@ struct PaddedList {
 
 XBUFFER_RECORD(model::Unit, id, hp, name)
 XBUFFER_RECORD(model::World, tick, units, reserved)
+XBUFFER_RECORD(model::Numbers, tick, list, reserved)
 XBUFFER_RECORD(model::Table, id, units, log, numbers, texts)
 XBUFFER_RECORD(model::Padded, id, number)
 XBUFFER_RECORD(model::PaddedList, list)
 #if BENCH_MARKED
 BENCH_CLIENT_MESSAGE(model::World, "bench.World")
+BENCH_CLIENT_MESSAGE(model::Numbers, "bench.Numbers")
 BENCH_CLIENT_MESSAGE(model::Table, "bench.Table")
 #else
 BENCH_MESSAGE(model::World, "bench.World")
+BENCH_MESSAGE(model::Numbers, "bench.Numbers")
 BENCH_MESSAGE(model::Table, "bench.Table")
 #endif
 BENCH_MESSAGE(model::PaddedList, "bench.PaddedList")
@@ -64,18 +72,45 @@ void add_unit(xbuffer::XVector<model::Unit>& units, std::size_t id) {
     unit.name = NAME;
 }
 
-Object<World> at_another_place() {
+template <class T>
+Object<T> at_another_place() {
     bench::move_heap();
-    return Object<World>(4096);
+    return Object<T>(4096);
 }
 
 // Half of the time that a short message needs depends on where it, its copy and the received one lie in their cache lines.
 // So a process has eight of each, and works on one for a while before it takes the next: buffers of 2.x begin with a page
 // and would drive each other out of the first cache.
+template <class T>
 struct Link {
-    Object<World> sender = at_another_place(), receiver = at_another_place();
+    Object<T> sender = at_another_place<T>(), receiver = at_another_place<T>();
     std::string message;
 };
+template <class T>
+class Links {
+public:
+    // For messages of up to `bytes`.
+    explicit Links(std::size_t bytes) {
+        for (std::size_t i = 0; i != mLinks.size(); ++i) {
+            mLinks[i].message = bench::message_at(bytes, i % 4 * 16);
+        }
+    }
+    Link<T>& of_run(std::size_t i) { return mLinks[i / 1024 % mLinks.size()]; }
+    auto begin() { return mLinks.begin(); }
+    auto end() { return mLinks.end(); }
+
+private:
+    std::array<Link<T>, 8> mLinks;
+};
+
+template <class T>
+void pack_cell(const char* name, Links<T>& links) {
+    cell(name, [&](std::size_t i) {
+        Link<T>& link = links.of_run(i);
+        link.sender.pack(link.message);
+        keep(link.message.data());
+    });
+}
 
 void small() {
     Object<World> object(4096);
@@ -90,8 +125,8 @@ void small() {
     std::string message;
     object.send(message);
     bench::size("small.image", message.size());
-    std::array<Link, 8> links;
-    for (Link& link : links) {
+    Links<World> links(1024);
+    for (Link<World>& link : links) {
         link.sender.copy_from(object);
     }
     cell("small.edit_scalar", [&](std::size_t i) {
@@ -110,11 +145,22 @@ void small() {
         keep(&object);
     });
     cell("small.send_recv", [&](std::size_t i) {
-        Link& link = links[i / 1024 % links.size()];
+        Link<World>& link = links.of_run(i);
         link.sender.send(link.message);
         need(link.receiver.load(link.message), "load");
         keep(&link);
     });
+    pack_cell("small.pack", links);
+    // No strings: most of the time is what pack() needs for any message, however short.
+    Links<model::Numbers> numbers(1024);
+    for (Link<model::Numbers>& link : numbers) {
+        link.sender.edit([](model::Numbers& n) {
+            for (std::uint32_t i = 0; i != 20; ++i) {
+                n.list.push_back(i);
+            }
+        });
+    }
+    pack_cell("numbers.pack", numbers);
     cell("small.create", [&](std::size_t i) {
         Object<World> fresh;
         fresh.edit([&](World& w) {
