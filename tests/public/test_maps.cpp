@@ -163,16 +163,16 @@ void step(Map& map, Std& model, Random& random) {
                 insert(any_key());
             }
             break;
-        case 5:  // in order, behind what is there or among it
-            for (Std more; const auto& entry : [&]() -> Std& {
-                     for (std::uint32_t n = below(20); n != 0; --n) {
-                         more[any_key()];
-                     }
-                     return more;
-                 }()) {
+        case 5: {  // in order, behind what is there or among it
+            Std more;
+            for (std::uint32_t n = below(20); n != 0; --n) {
+                more[any_key()];
+            }
+            for (const auto& entry : more) {
                 insert(entry.first);
             }
             break;
+        }
         case 6:
         case 7: {
             const auto key = any_key();
