@@ -47,9 +47,9 @@ def family(compiler):
     return "clang" if "clang" in pathlib.Path(compiler).name else "gcc"
 
 
-def limit(cell):
+def limit(cell, limits=LIMITS["time"]):
     """0 for a cell that has none."""
-    return next(value for pattern, value in LIMITS["time"].items() if fnmatch.fnmatchcase(cell, pattern))
+    return next(value for pattern, value in limits.items() if fnmatch.fnmatchcase(cell, pattern))
 
 
 class Build:
