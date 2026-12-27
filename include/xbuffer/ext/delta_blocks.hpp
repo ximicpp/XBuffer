@@ -106,7 +106,8 @@ inline constexpr std::array<SignChange, 5> SIGN_CHANGES{{
     {0b1000'0010, 0b0011'0000, 0b0000'1111},   // its first half is the second half of a distance, a size can be behind it
 }};
 static_assert(std::ranges::all_of(SIGN_CHANGES, [](const SignChange& change) {
-    return change.mask >> 5 == 0b100 && std::popcount(change.mask) == std::popcount(change.sent) && (change.sent & change.inverted) == 0;
+    return change.mask >> 5 == 0b100 && std::popcount(change.mask) == std::popcount(change.sent) &&
+           (change.sent & change.inverted) == 0 && (change.inverted & 0x88) != 0;
 }));
 // What each mask stands for.
 struct Masks {
@@ -125,17 +126,17 @@ inline constexpr Masks MASKS = [] {
     return masks;
 }();
 
-// Can one of these eight masks be one of the five? They begin with the bits 100.
-constexpr bool may_be_sign_change(std::uint64_t masks) noexcept {
-    const std::uint64_t others = (masks & 0xe0e0'e0e0'e0e0'e0e0) ^ 0x8080'8080'8080'8080;
-    return ((others - EACH_BYTE) & ~others & 0x8080'8080'8080'8080) != 0;
-}
+// Can one of the eight words be such a distance, or need a mask that is one of the five? In both cases the last byte of the word
+// or of its first half differs, which most changes leave as it is.
+constexpr bool may_be_sign_change(std::uint64_t differ) noexcept { return (differ & 0x88 * EACH_BYTE) != 0; }
 // The masks of eight words of which these bytes differ, some of them in all bits. All eight at once and without a branch for
 // each: nothing says ahead of time which of them change the sign.
 constexpr std::uint64_t masks_of(std::uint64_t differ, std::uint64_t inverted) noexcept {
     constexpr std::uint64_t LOW = 0x7f * EACH_BYTE;
+    // The five begin with the bits 100.
+    const std::uint64_t others = (differ & 0xe0 * EACH_BYTE) ^ 0x80 * EACH_BYTE;
     std::uint64_t masks = differ;
-    if (may_be_sign_change(differ)) {
+    if (((others - EACH_BYTE) & ~others & 0x80 * EACH_BYTE) != 0) {
         for (std::uint32_t shift = 0; shift != 64; shift += 8) {
             const std::uint32_t mask = differ >> shift & 0xff;
             masks |= std::uint64_t{MASKS.sent[mask] != mask ? 0x40u : 0u} << shift;
@@ -170,54 +171,51 @@ XBUFFER_INLINE std::uint64_t compare_words(const std::byte* now, const std::byte
     }
     return masks_of(differ, inverted);
 }
-XBUFFER_INLINE std::uint64_t compare_blocks(const std::byte* now, const std::byte* before) noexcept {
 #if defined(XBUFFER_DELTA_SSE)
-    const auto different = [now, before](std::ptrdiff_t at) {
-        return _mm_xor_si128(_mm_loadu_si128(reinterpret_cast<const __m128i*>(now + at)),
-                             _mm_loadu_si128(reinterpret_cast<const __m128i*>(before + at)));
-    };
-    const __m128i first = different(0), second = different(16), third = different(32), fourth = different(48);
-    const __m128i any = _mm_or_si128(_mm_or_si128(first, second), _mm_or_si128(third, fourth));
-    if (_mm_movemask_epi8(_mm_cmpeq_epi8(any, _mm_setzero_si128())) == 0xffff) [[likely]] {
-        return 0;
-    }
-    const auto bytes_with = [&](__m128i value) {
-        const auto bits = [value](__m128i bytes) {
-            return std::uint64_t{static_cast<std::uint32_t>(_mm_movemask_epi8(_mm_cmpeq_epi8(bytes, value)))};
-        };
-        return bits(first) | bits(second) << 16 | bits(third) << 32 | bits(fourth) << 48;
-    };
-    const std::uint64_t differ = ~bytes_with(_mm_setzero_si128());
-    // The largest of 16 bytes tells whether there is an inverted one, but only a comparison finds it.
-    const __m128i most = _mm_max_epu8(_mm_max_epu8(first, second), _mm_max_epu8(third, fourth));
-    const __m128i all_bits = _mm_set1_epi8(-1);
-    if (_mm_movemask_epi8(_mm_cmpeq_epi8(most, all_bits)) != 0 || may_be_sign_change(differ)) [[unlikely]] {
-        return masks_of(differ, bytes_with(all_bits));
-    }
-    return differ;
+using Bytes16 = __m128i;
+XBUFFER_INLINE Bytes16 load_bytes(const std::byte* from) noexcept { return _mm_loadu_si128(reinterpret_cast<const __m128i*>(from)); }
+XBUFFER_INLINE Bytes16 equal_bytes(Bytes16 a, Bytes16 b) noexcept { return _mm_cmpeq_epi8(a, b); }
+XBUFFER_INLINE Bytes16 inverted_bytes(Bytes16 a) noexcept { return _mm_xor_si128(a, _mm_set1_epi8(-1)); }
+XBUFFER_INLINE bool all_set(Bytes16 a, Bytes16 b, Bytes16 c, Bytes16 d) noexcept {
+    return _mm_movemask_epi8(_mm_and_si128(_mm_and_si128(a, b), _mm_and_si128(c, d))) == 0xffff;
+}
+// A bit for each byte, of bytes that are 0 or 0xff.
+XBUFFER_INLINE std::uint64_t bits_of(Bytes16 a, Bytes16 b, Bytes16 c, Bytes16 d) noexcept {
+    const auto bits = [](Bytes16 bytes) { return std::uint64_t{static_cast<std::uint32_t>(_mm_movemask_epi8(bytes))}; };
+    return bits(a) | bits(b) << 16 | bits(c) << 32 | bits(d) << 48;
+}
 #elif defined(XBUFFER_DELTA_NEON)
-    const auto different = [now, before](std::ptrdiff_t at) {
-        return veorq_u8(vld1q_u8(reinterpret_cast<const std::uint8_t*>(now + at)),
-                        vld1q_u8(reinterpret_cast<const std::uint8_t*>(before + at)));
-    };
-    const uint8x16_t first = different(0), second = different(16), third = different(32), fourth = different(48);
-    const std::uint8_t most = vmaxvq_u8(vmaxq_u8(vmaxq_u8(first, second), vmaxq_u8(third, fourth)));
-    if (most == 0) [[likely]] {
+using Bytes16 = uint8x16_t;
+XBUFFER_INLINE Bytes16 load_bytes(const std::byte* from) noexcept { return vld1q_u8(reinterpret_cast<const std::uint8_t*>(from)); }
+XBUFFER_INLINE Bytes16 equal_bytes(Bytes16 a, Bytes16 b) noexcept { return vceqq_u8(a, b); }
+XBUFFER_INLINE Bytes16 inverted_bytes(Bytes16 a) noexcept { return vmvnq_u8(a); }
+XBUFFER_INLINE bool all_set(Bytes16 a, Bytes16 b, Bytes16 c, Bytes16 d) noexcept {
+    return vminvq_u8(vandq_u8(vandq_u8(a, b), vandq_u8(c, d))) == 0xff;
+}
+// A bit for each byte, of bytes that are 0 or 0xff: each keeps one bit, another one for each of eight neighbors, and three sums
+// make one byte of them.
+XBUFFER_INLINE std::uint64_t bits_of(Bytes16 a, Bytes16 b, Bytes16 c, Bytes16 d) noexcept {
+    alignas(16) static constexpr std::uint8_t BITS[16] = {1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128};
+    const Bytes16 bits = vld1q_u8(BITS);
+    const Bytes16 sums = vpaddq_u8(vpaddq_u8(vandq_u8(a, bits), vandq_u8(b, bits)), vpaddq_u8(vandq_u8(c, bits), vandq_u8(d, bits)));
+    return vgetq_lane_u64(vreinterpretq_u64_u8(vpaddq_u8(sums, sums)), 0);
+}
+#endif
+XBUFFER_INLINE std::uint64_t compare_blocks(const std::byte* now, const std::byte* before) noexcept {
+#if defined(XBUFFER_DELTA_SSE) || defined(XBUFFER_DELTA_NEON)
+    const auto equal = [now, before](std::ptrdiff_t at) { return equal_bytes(load_bytes(now + at), load_bytes(before + at)); };
+    const Bytes16 first = equal(0), second = equal(16), third = equal(32), fourth = equal(48);
+    if (all_set(first, second, third, fourth)) [[likely]] {
         return 0;
     }
-    // Each such byte keeps one bit, another one for each of eight neighbors, and three sums make one byte of them.
-    const auto bytes_with = [&](std::uint8_t value) {
-        alignas(16) static constexpr std::uint8_t BITS[16] = {1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128};
-        const uint8x16_t bits = vld1q_u8(BITS), all = vdupq_n_u8(value);
-        const auto keep = [bits, all](uint8x16_t bytes) { return vandq_u8(vceqq_u8(bytes, all), bits); };
-        const uint8x16_t sums = vpaddq_u8(vpaddq_u8(keep(first), keep(second)), vpaddq_u8(keep(third), keep(fourth)));
-        return vgetq_lane_u64(vreinterpretq_u64_u8(vpaddq_u8(sums, sums)), 0);
-    };
-    const std::uint64_t differ = ~bytes_with(0);
-    if (most == 0xff || may_be_sign_change(differ)) [[unlikely]] {
-        return masks_of(differ, bytes_with(0xff));
+    const std::uint64_t differ = ~bits_of(first, second, third, fourth);
+    if (!may_be_sign_change(differ)) [[likely]] {
+        return differ;
     }
-    return differ;
+    const auto inverted = [now, before](std::ptrdiff_t at) {
+        return equal_bytes(load_bytes(now + at), inverted_bytes(load_bytes(before + at)));
+    };
+    return masks_of(differ, bits_of(inverted(0), inverted(16), inverted(32), inverted(48)));
 #else
     return compare_words(now, before, DELTA_WORDS);
 #endif
