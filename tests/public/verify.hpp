@@ -84,6 +84,13 @@ void verify_content(lib::XBuffer<T>& buffer, const checker::Value& content) {
     static const checker::Message TYPE = describe(static_cast<const T*>(nullptr));
     EXPECT(checker::pack(TYPE, lib::fingerprint<T>(), content) == to_wire<T>(message));
 #endif
+    // The library writes the same bytes in two ways: a short one for a type that it knows, and one along the description of the
+    // type, where there may not be room. The string of an earlier message is written over and grows on the way.
+    std::vector<std::byte> exact(message.size());
+    EXPECT(text_of(buffer.pack_into(exact)) == message);
+    std::string earlier(message.size() - message.size() / 8, 'x');
+    earlier.reserve(2 * buffer.pack_room());
+    EXPECT(buffer.pack(earlier) && earlier == message);
     const lib::XWire wire = buffer.borrow();
     REQUIRE(wire);
     EXPECT(ON_2X || wire.size() == buffer.size_bytes());
