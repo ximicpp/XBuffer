@@ -19,7 +19,7 @@ default = 1.05
 "one.numbers_*" = 1.0
 "one.records_*" = 1.10
 "one.up_down_1k" = 1.50
-"padded.pack" = 1.0
+"padded.pack" = 2.6  # 2.x sends the padding as it is, the new pack() writes zeros into it
 
 # The same for messages that players exchange, against 2.x built with XBUFFER_SCRUB=1. What is not listed is as above.
 [time_marked]

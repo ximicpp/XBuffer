@@ -97,7 +97,8 @@ public:
     XWire borrow() const = delete;
 
     // The compact form: the smallest, and the same bytes for the same content. For players, for storage and for most other
-    // machines. Never changes the buffer. The earlier content of `out` is replaced.
+    // machines. Never changes the buffer. The earlier content of `out` is replaced. Padding in records becomes 0, which takes
+    // time in long lists; a field of its own in that place costs nothing.
     XStatus pack(std::string& out) const { return image::pack_to(mBuffer, out); }
     XStatus pack(std::vector<std::byte>& out) const { return image::pack_to(mBuffer, out); }
     // Returns the part of `out` that was written. pack_room() bytes are enough in every state; with less the result can be
