@@ -259,6 +259,7 @@ named. `XDeltaReceiver` applies the frames in order.
   `need_whole` itself.
 - `next()` for a buffer without changes writes a frame that is `empty()`. It is not counted at either end, so it can be sent or
   not. A receiver that is up to date returns `ok` for it and changes nothing; one that missed a frame returns `need_whole`.
+- The two ends may have different [versions](#evolution) of the type.
 - An `XDeltaReceiver` belongs to one buffer. Anything else that gives this buffer a new [change number](#change-numbers) makes
   the next `apply()` return `need_whole`, unless the frame is whole.
 - A frame has 13 to 17 bytes besides the changes, and for each block of 64 bytes with a change 2 or more besides the bytes that

@@ -469,7 +469,7 @@ XBUFFER_NOINLINE void write_frame_plain(const DeltaPlan& plan, std::byte* to, co
     write_frame_with<false>(plan, to, image, copy);
 }
 XBUFFER_INLINE void write_frame(const DeltaPlan& plan, std::byte* to, const std::byte* image, std::byte* copy) noexcept {
-    CAN_SHUFFLE ? write_frame_fast(plan, to, image, copy) : write_frame_plain(plan, to, image, copy);
+    can_shuffle() ? write_frame_fast(plan, to, image, copy) : write_frame_plain(plan, to, image, copy);
 }
 XBUFFER_NOINLINE XDeltaFrame DeltaSender::send(const Buffer& buffer, const DeltaPlan& plan, std::byte* out) noexcept {
     Stream& stream = *mStream;
@@ -549,7 +549,7 @@ XBUFFER_INLINE bool put_blocks(std::byte* image, const std::byte* from, const st
 
 struct DeltaReceiver {
     XStatus apply(Buffer& buffer, XBytes frame, std::size_t limit) noexcept {
-        return CAN_SHUFFLE ? apply_fast(buffer, frame, limit) : apply_plain(buffer, frame, limit);
+        return can_shuffle() ? apply_fast(buffer, frame, limit) : apply_plain(buffer, frame, limit);
     }
 
     std::uint64_t stream = 0;

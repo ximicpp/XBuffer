@@ -43,7 +43,7 @@ std::size_t exchange(const Block& before, const Block& now, int round) {
                "written behind the end", round);
     };
     put(plain, size, std::false_type{});
-    if (CAN_SHUFFLE) {
+    if (can_shuffle()) {
         for (const std::size_t room : {size, ROOM}) {
             put(fast, room, std::bool_constant<HAS_SHUFFLE>{});
             expect(std::memcmp(plain.data(), fast.data(), size) == 0, "other bytes", round);
@@ -59,7 +59,7 @@ std::size_t exchange(const Block& before, const Block& now, int round) {
         expect(block == now, "another block arrives", round);
     };
     get(std::false_type{});
-    if (CAN_SHUFFLE) {
+    if (can_shuffle()) {
         get(std::bool_constant<HAS_SHUFFLE>{});
     }
     return size;
@@ -81,7 +81,7 @@ std::uint64_t some_word(Random& random) {
 void random_blocks() {
     Random random(1);
     for (int round = 0; round != 300'000; ++round) {
-        Block before, now;
+        alignas(16) Block before, now;
         const std::uint64_t unchanged = below(random, 9);
         for (std::size_t at = 0; at != DELTA_BLOCK; at += 8) {
             const std::uint64_t word = some_word(random);
@@ -97,7 +97,7 @@ void every_mask() {
     int round = 0;
     for (std::uint32_t differ = 1; differ != 256; ++differ) {
         for (std::uint32_t inverted = differ;; inverted = (inverted - 1) & differ) {
-            Block before{}, now{};
+            alignas(16) Block before{}, now{};
             for (std::uint32_t byte = 0; byte != 8; ++byte) {
                 const std::size_t at = 8 * (differ % DELTA_WORDS) + byte;
                 before[at] = static_cast<std::byte>(17 * byte);
@@ -115,7 +115,7 @@ void every_mask() {
 // Heads of 12 bytes, as in a list of strings: the distance to the block, whose sign changes for all of them, and the size.
 void changed_signs() {
     for (const std::int64_t distance : {200, 5'000, 32'000, 70'000, 5'000'000}) {
-        Block before{}, now{}, same_sign{};
+        alignas(16) Block before{}, now{}, same_sign{};
         for (std::size_t at = 0; at + 12 <= DELTA_BLOCK; at += 12) {
             const auto put = [at](Block& block, std::int64_t value) {
                 std::array<std::byte, 8> bytes;

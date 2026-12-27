@@ -1,4 +1,4 @@
-// Type evolution: programs with different versions of one message exchange it, in every direction and form. The checker of
+// Type evolution: programs with different versions of one message exchange it, in every direction and form, also as deltas. The checker of
 // tests/format, which has the versions as text, says what each of them has to find in a message of any other. Two versions of
 // the third step that do not follow each other are in test_handshake.
 //
@@ -298,6 +298,99 @@ void fields_an_old_program_does_not_know() {
     current.read([](const City3& city) { EXPECT(!city.squads[0].bonus.has_value() && city.squads[0].attack == 20); });
 }
 
+// Changes of a program with version FROM, as deltas to one with version TO and from there back to one with FROM.
+template <class FROM, class TO>
+void exchange_deltas(test::Random& random, int frames) {
+    constexpr std::uint64_t FINGERPRINT = lib::fingerprint<FROM>();
+    const checker::Message from = describe(static_cast<const FROM*>(nullptr));
+    const checker::Message to = describe(static_cast<const TO*>(nullptr));
+    checker::Value content = checker::random_value(*from.root, random);
+    lib::XBuffer<FROM> buffer, end;
+    lib::XBuffer<TO> between;
+    lib::XDeltaSender<FROM> sender;
+    lib::XDeltaReceiver<TO> receiver;
+    lib::XDeltaSender<TO> next_sender;
+    lib::XDeltaReceiver<FROM> next_receiver;
+    std::string frame;
+    for (int i = 0; i != frames && test::gFailures == 0; ++i) {
+        const std::size_t field = random() % content.parts.size();
+        content.parts[field] = checker::random_value(*from.root->fields[field].type, random);
+        fill_spare(*from.root, content, random, false);
+        const std::string message = checker::pack(from, FINGERPRINT, content);
+        REQUIRE(UNTRUSTED.load(buffer, Aligned(message).bytes()));
+        REQUIRE(sender.next(buffer, frame));
+        REQUIRE(receiver.apply(between, Aligned(frame).bytes(), test::LARGE_LIMIT));
+        const checker::Result expected = checker::check_compact(to, FINGERPRINT, message);
+        EXPECT(expected.verdict == Verdict::ok && content_in(between) == expected.content);
+
+        // The fields that the program between them does not know arrive all the same.
+        REQUIRE(next_sender.next(between, frame));
+        REQUIRE(next_receiver.apply(end, Aligned(frame).bytes(), test::LARGE_LIMIT));
+        EXPECT(content_in(end) == content);
+    }
+    test::verify_content(between, content_in(between));
+    test::verify_content(end, content);
+}
+
+// Named changes of an old and of a new program, each to the other.
+void transactions_and_deltas() {
+    lib::XBuffer<City1> old;
+    lib::XBuffer<City3> current;
+    lib::XDeltaSender<City1> from_old;
+    lib::XDeltaReceiver<City3> to_current;
+    std::string frame;
+    const auto send_old = [&] {
+        REQUIRE(from_old.next(old, frame));
+        REQUIRE(to_current.apply(current, Aligned(frame).bytes(), test::LARGE_LIMIT));
+    };
+    REQUIRE(from_old.transact(old, [](const City1& city, lib::XWriter& writer) {
+        writer.write(city.name) = "a city with a name that has a block of its own";
+        writer.append(city.squads).attack = 20;
+        writer.entry(city.heroes, 1).attack = 30;
+        return true;
+    }));
+    send_old();
+
+    lib::XDeltaSender<City3> from_current;
+    lib::XDeltaReceiver<City1> to_old;
+    const auto send_current = [&] {
+        REQUIRE(from_current.next(current, frame));
+        REQUIRE(to_old.apply(old, Aligned(frame).bytes(), test::LARGE_LIMIT));
+    };
+    REQUIRE(from_current.transact(current, [](const City3& city, lib::XWriter& writer) {
+        EXPECT(city.squads[0].attack == 20 && !city.squads[0].bonus.has_value() && city.founded == 0);
+        writer.write(city.squads[0].bonus) = 5;
+        writer.entry(city.heroes, 1).defense = -3;
+        writer.write(city.founded) = 753;
+        return true;
+    }));
+    send_current();
+    EXPECT(packed(old) == packed(current));
+
+    // The old program does not see what the new one wrote, so a refused transaction and one that moves elements keep it.
+    EXPECT(from_old.transact(old, [](const City1& city, lib::XWriter& writer) {
+        writer.write(city.squads[0]) = {.attack = 21, .rest = {}};
+        writer.entry(city.heroes, 0).attack = 1;
+        writer.erase(city.heroes, 1);
+        return false;
+    }).code() == lib::XErrc::refused);
+    REQUIRE(from_old.transact(old, [](const City1& city, lib::XWriter& writer) {
+        writer.write(city.squads[0].attack) = 21;
+        writer.insert(city.squads, city.squads.begin()).attack = 19;
+        writer.entry(city.heroes, 0).attack = 1;
+        return true;
+    }));
+    from_old.restart();   // `current` was changed by its own program in between
+    send_old();
+    current.read([](const City3& city) {
+        EXPECT(city.squads.size() == 2 && city.squads[0].attack == 19 && !city.squads[0].bonus.has_value());
+        EXPECT(city.squads[1].attack == 21 && *city.squads[1].bonus == 5);
+        EXPECT(city.heroes.size() == 2 && city.heroes.find(1)->second.attack == 30 && city.heroes.find(1)->second.defense == -3);
+        EXPECT(city.founded == 753);
+    });
+    EXPECT(packed(old) == packed(current));
+}
+
 // What a program leaves in an XSpare is a field for a later one, which checks it on an untrusted link.
 void bytes_in_a_spare() {
     lib::XBuffer<City1> old;
@@ -324,7 +417,16 @@ int main(int argc, char** argv) {
     exchange<City3, City2>(random, messages);
     exchange<Score1, Score2>(random, messages);
     exchange<Score2, Score1>(random, messages);
+    exchange_deltas<City1, City2>(random, messages);
+    exchange_deltas<City1, City3>(random, messages);
+    exchange_deltas<City2, City1>(random, messages);
+    exchange_deltas<City2, City3>(random, messages);
+    exchange_deltas<City3, City1>(random, messages);
+    exchange_deltas<City3, City2>(random, messages);
+    exchange_deltas<Score1, Score2>(random, messages);
+    exchange_deltas<Score2, Score1>(random, messages);
     fields_an_old_program_does_not_know();
+    transactions_and_deltas();
     bytes_in_a_spare();
     return test::finish("test_evolution");
 }

@@ -31,7 +31,7 @@
 #define XBUFFER_DELTA_NEON 1
 #endif
 
-// For functions with instructions that not every x86-64 has: CAN_SHUFFLE says whether this one can run them. Everything that is
+// For functions with instructions that not every x86-64 has: can_shuffle() says whether this one can run them. Everything that is
 // called for each block exists twice, with FAST and without, and is part of one large function with this attribute or without.
 #if defined(XBUFFER_DELTA_SSE) && (defined(__GNUC__) || defined(__clang__))
 #define XBUFFER_FAST [[gnu::target("ssse3,popcnt")]]
@@ -174,6 +174,7 @@ XBUFFER_INLINE std::uint64_t compare_words(const std::byte* now, const std::byte
 #if defined(XBUFFER_DELTA_SSE)
 using Bytes16 = __m128i;
 XBUFFER_INLINE Bytes16 load_bytes(const std::byte* from) noexcept { return _mm_loadu_si128(reinterpret_cast<const __m128i*>(from)); }
+XBUFFER_INLINE Bytes16 load_aligned(const std::byte* from) noexcept { return _mm_load_si128(reinterpret_cast<const __m128i*>(from)); }
 XBUFFER_INLINE Bytes16 equal_bytes(Bytes16 a, Bytes16 b) noexcept { return _mm_cmpeq_epi8(a, b); }
 XBUFFER_INLINE Bytes16 inverted_bytes(Bytes16 a) noexcept { return _mm_xor_si128(a, _mm_set1_epi8(-1)); }
 XBUFFER_INLINE bool all_set(Bytes16 a, Bytes16 b, Bytes16 c, Bytes16 d) noexcept {
@@ -187,6 +188,7 @@ XBUFFER_INLINE std::uint64_t bits_of(Bytes16 a, Bytes16 b, Bytes16 c, Bytes16 d)
 #elif defined(XBUFFER_DELTA_NEON)
 using Bytes16 = uint8x16_t;
 XBUFFER_INLINE Bytes16 load_bytes(const std::byte* from) noexcept { return vld1q_u8(reinterpret_cast<const std::uint8_t*>(from)); }
+XBUFFER_INLINE Bytes16 load_aligned(const std::byte* from) noexcept { return load_bytes(from); }
 XBUFFER_INLINE Bytes16 equal_bytes(Bytes16 a, Bytes16 b) noexcept { return vceqq_u8(a, b); }
 XBUFFER_INLINE Bytes16 inverted_bytes(Bytes16 a) noexcept { return vmvnq_u8(a); }
 XBUFFER_INLINE bool all_set(Bytes16 a, Bytes16 b, Bytes16 c, Bytes16 d) noexcept {
@@ -201,21 +203,25 @@ XBUFFER_INLINE std::uint64_t bits_of(Bytes16 a, Bytes16 b, Bytes16 c, Bytes16 d)
     return vgetq_lane_u64(vreinterpretq_u64_u8(vpaddq_u8(sums, sums)), 0);
 }
 #endif
+#if defined(XBUFFER_DELTA_SSE) || defined(XBUFFER_DELTA_NEON)
+// The masks of a block of which these bytes differ. In a function of its own, so that the loop over the blocks stays small.
+XBUFFER_NOINLINE std::uint64_t masks_with_signs(const std::byte* now, const std::byte* before, std::uint64_t differ) noexcept {
+    const auto inverted = [now, before](std::ptrdiff_t at) {
+        return equal_bytes(load_bytes(now + at), inverted_bytes(load_bytes(before + at)));
+    };
+    return masks_of(differ, bits_of(inverted(0), inverted(16), inverted(32), inverted(48)));
+}
+#endif
+// The masks of a block, 0 if nothing differs. `before` is a multiple of 16.
 XBUFFER_INLINE std::uint64_t compare_blocks(const std::byte* now, const std::byte* before) noexcept {
 #if defined(XBUFFER_DELTA_SSE) || defined(XBUFFER_DELTA_NEON)
-    const auto equal = [now, before](std::ptrdiff_t at) { return equal_bytes(load_bytes(now + at), load_bytes(before + at)); };
+    const auto equal = [now, before](std::ptrdiff_t at) { return equal_bytes(load_bytes(now + at), load_aligned(before + at)); };
     const Bytes16 first = equal(0), second = equal(16), third = equal(32), fourth = equal(48);
     if (all_set(first, second, third, fourth)) [[likely]] {
         return 0;
     }
     const std::uint64_t differ = ~bits_of(first, second, third, fourth);
-    if (!may_be_sign_change(differ)) [[likely]] {
-        return differ;
-    }
-    const auto inverted = [now, before](std::ptrdiff_t at) {
-        return equal_bytes(load_bytes(now + at), inverted_bytes(load_bytes(before + at)));
-    };
-    return masks_of(differ, bits_of(inverted(0), inverted(16), inverted(32), inverted(48)));
+    return may_be_sign_change(differ) ? masks_with_signs(now, before, differ) : differ;
 #else
     return compare_words(now, before, DELTA_WORDS);
 #endif
@@ -285,8 +291,12 @@ inline bool find_fast_instructions() noexcept {
     return (c >> 9 & 1) != 0 && (c >> 23 & 1) != 0;
 #endif
 }
-// Since 2008 on Intel's, since 2011 on AMD's processors. False before the program has set it, which costs only time.
-inline const bool CAN_SHUFFLE = find_fast_instructions();
+// Since 2008 on Intel's, since 2011 on AMD's processors. It is asked once, by the first delta: a variable of the program would
+// be set at its start, also in a program that has no deltas.
+inline bool can_shuffle() noexcept {
+    static const bool found = find_fast_instructions();
+    return found;
+}
 
 // These bytes of a word, one behind the other, and a word as it was with the bytes that follow its mask.
 XBUFFER_FAST inline std::uint64_t gather(std::uint64_t word, std::uint32_t bytes) noexcept {
@@ -299,7 +309,7 @@ XBUFFER_FAST inline std::uint64_t scatter(std::uint64_t bytes, std::uint64_t wor
     return static_cast<std::uint64_t>(_mm_cvtsi128_si64(_mm_shuffle_epi8(both, one(SCATTER[mask].order)))) ^ SCATTER[mask].inverted;
 }
 #else
-inline constexpr bool CAN_SHUFFLE = true;
+constexpr bool can_shuffle() noexcept { return true; }
 inline std::uint64_t gather(std::uint64_t word, std::uint32_t bytes) noexcept {
     return vget_lane_u64(vreinterpret_u64_u8(vtbl1_u8(vcreate_u8(word), vcreate_u8(GATHER[bytes]))), 0);
 }
@@ -310,7 +320,7 @@ inline std::uint64_t scatter(std::uint64_t bytes, std::uint64_t word, std::uint3
 #endif
 #else
 inline constexpr bool HAS_SHUFFLE = false;
-inline constexpr bool CAN_SHUFFLE = false;
+constexpr bool can_shuffle() noexcept { return false; }
 std::uint64_t gather(std::uint64_t word, std::uint32_t bytes) noexcept;
 std::uint64_t scatter(std::uint64_t bytes, std::uint64_t word, std::uint32_t mask) noexcept;
 #endif
