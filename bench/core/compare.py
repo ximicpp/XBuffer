@@ -45,6 +45,7 @@ def family(compiler):
 
 
 def limit(cell):
+    """0 for a cell that has none."""
     return next(value for pattern, value in LIMITS["time"].items() if fnmatch.fnmatchcase(cell, pattern))
 
 
@@ -102,6 +103,10 @@ def run(command, environment):
     return result
 
 
+def ratio(times):
+    return statistics.median(times[1]) / statistics.median(times[0])
+
+
 def spread(values):
     """The distance of the quartiles as a part of the median."""
     if len(values) < 4:
@@ -135,18 +140,26 @@ def show_times(options, build, cells):
         cores.put(core)
     print(f"\n{build.name:24}{'2.x ns':>12}{'new ns':>12}{'ratio':>8}{'limit':>7}   spread")
     over = 0
+
+    def measure(cell):
+        """One run, or three if that is over the limit: one alone can be off by 7%, the middle one of three by 1%."""
+        generator = random.Random(cell)
+        runs = [time_cell(cell, build.cell_files(cell), options.runs, cores, generator)]
+        if ratio(runs[0]) > (limit(cell) or 1e9):
+            runs += [time_cell(cell, build.cell_files(cell), options.runs, cores, generator) for _ in range(2)]
+        return sorted(runs, key=ratio)[len(runs) // 2]
+
     with concurrent.futures.ThreadPoolExecutor(options.cores) as pool:
-        jobs = [pool.submit(time_cell, cell, build.cell_files(cell), options.runs, cores, random.Random(cell))
-                for cell in cells]
-        for cell, job in zip(cells, jobs):
-            times = job.result()
+        for cell, times in zip(cells, pool.map(measure, cells)):
             old, new = map(statistics.median, times)
             spreads = [spread(t) for t in times]
             allowed = limit(cell)
             unsteady = max(spreads) > 0.10
-            verdict = "" if new <= old * allowed else "  OVER" if not unsteady else "  over, but too unsteady to tell"
+            verdict = "" if not allowed or new <= old * allowed else "  OVER"
+            if verdict and unsteady:
+                verdict = "  over, but too unsteady to tell"
             over += verdict == "  OVER"
-            print(f"{cell:24}{old:12.1f}{new:12.1f}{new / old:8.2f}{allowed:7.2f}   "
+            print(f"{cell:24}{old:12.1f}{new:12.1f}{new / old:8.2f}{f'{allowed:.2f}' if allowed else '-':>7}   "
                   f"{spreads[0]:.0%} {spreads[1]:.0%}{verdict}", flush=True)
     return over
 
