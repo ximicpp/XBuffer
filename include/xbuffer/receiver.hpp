@@ -1,5 +1,6 @@
 // Receiving: XReceiver reads a message where it lies, copies it into a buffer, or provides the memory it arrives in.
-// An untrusted link takes only what pack() writes, and checks all of it. docs/rewrite/API.md, "Receiving".
+// On an untrusted link load() and commit() take only what pack() writes, and view() what can be read without reaching out of the
+// message. docs/rewrite/API.md, "Receiving".
 #pragma once
 
 #include <xbuffer/buffer.hpp>
@@ -49,11 +50,18 @@ namespace image {
 
 // Steps 2 to 7 of the table in docs/rewrite/API.md, "Receiving". The code that walks through a type exists only in programs
 // that take it from an untrusted link.
-template <XLink L, class T>
+template <XLink L, class T, bool ONLY_READ = false>
 XErrc inspect(XBytes message, std::size_t limit) noexcept {
     const XErrc header = inspect_header(message, MessageLayout<T>::TABLE, limit);
     if constexpr (L == XLink::untrusted) {
-        return header == XErrc::ok ? inspect_content<MessageLayout<T>::TABLE>(message) : header;
+        if (header != XErrc::ok) {
+            return header;
+        }
+        if constexpr (ONLY_READ) {
+            return inspect_reach<MessageLayout<T>::TABLE>(message);
+        } else {
+            return inspect_content<MessageLayout<T>::TABLE>(message);
+        }
     } else {
         return header;
     }
@@ -195,7 +203,7 @@ template <class T>
 XView<T> XReceiver<L>::view(XBytes message) const noexcept {
     XView<T> result;
     result.mStatus = image::address_of(message.data()) % image::BLOCK_ALIGN != 0 ? XErrc::misaligned
-                                                                                 : image::inspect<L, T>(message, mLimit);
+                                                                                 : image::inspect<L, T, true>(message, mLimit);
     if (result) {
         result.mRoot = image::object_at<T>(message.data() + sizeof(image::Header));
     }

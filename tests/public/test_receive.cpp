@@ -85,7 +85,8 @@ std::string image_of(lib::XBuffer<Message>& buffer) {
     return std::string(test::text_of(buffer.borrow()));
 }
 
-// The three ways to receive, all with the same result.
+// The three ways to receive, with the same result for a whole message. The view of an untrusted link takes some that load()
+// refuses: test_damaged_messages.cpp.
 template <XLink L, class Message>
 XErrc receive(std::string_view message, std::size_t limit, const Model& expected) {
     const lib::XReceiver<L> receiver(limit);

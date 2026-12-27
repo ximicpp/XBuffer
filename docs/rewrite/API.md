@@ -189,7 +189,8 @@ without the mark can still contain removed content. A program with the mark ther
 | | `XLink::trusted` | `XLink::untrusted` |
 | --- | --- | --- |
 | Takes | images and compact messages | compact messages, what `pack()` writes |
-| Checks | steps 1 to 5 below | everything: every block is where `pack()` puts it, every byte that is not content is 0 except padding in records, `bool` is 0 or 1, keys ascend |
+| `load()` and `commit()` check | steps 2 to 5 below | everything: every block is where `pack()` puts it, every byte that is not content is 0 except padding in records, `bool` is 0 or 1, keys ascend |
+| `view()` checks | steps 1 to 5 below | that everything a program can read is inside the message |
 | An image | is accepted | `not_compact` |
 | For | servers, storage, a server's messages at the client | what comes from players |
 
@@ -207,10 +208,16 @@ The first check that fails decides the result:
 | 4 | `used` is the number of bytes, a multiple of 8, and has room for the header and the root | `damaged` |
 | 5 | `used` is within the limit of the receiver | `over_limit` |
 | 6 | only untrusted: in the header the bit `CLEAN` is set, and `dead` and `free` are 0 | `not_compact` |
-| 7 | only untrusted: all the rest, by walking through the content | `damaged`, or `not_compact` for a block with room to spare. With several faults either is right |
+| 7 | only untrusted: the content, by walking through it | `damaged`, or `not_compact` for a block with room to spare. With several faults either is right |
 | 8 | there is memory for the content | `no_memory` |
 
 `load()` copies, so its bytes can start anywhere. An untrusted message is checked as a whole before the target changes.
+
+A `view()` on an untrusted link takes messages that `load()` refuses. It checks that every block lies in the message, that all
+blocks together are not larger than the message, that texts end with a zero, and that `bool` and the flag of an `XOptional` are 0
+or 1. So whatever it takes can be read completely, in a time that depends on the size of the message alone. But two lists can
+share their bytes, and in a map whose keys do not ascend `find()` can miss a key that is there. Use `load()` for a message that is
+kept or passed on.
 
 Not checked are the values of enums, the bytes in an `XSpare`, and whether text is UTF-8 or contains zeros.
 

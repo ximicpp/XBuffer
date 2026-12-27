@@ -219,12 +219,14 @@ enum class Found {
     elements,  // `size` elements at `data`, and the next block has to follow them
     stray,     // its block is somewhere else, or not all there. `bad` is not 0 if it is one with room to spare
 };
-// Does the Room of this head lie in the message? Then the sender has sent an image, and nothing is damaged so far.
-XBUFFER_COLD bool points_to_room(const Inspection& inspection, const std::byte* place, std::uint64_t word) noexcept {
-    const std::uint64_t head = static_cast<std::uint64_t>(place - inspection.message);
-    const std::uint64_t room = head + (word & ~std::uint64_t{3}) - sizeof(Room);
-    return (word & 3) == static_cast<std::uint32_t>(State::roomy) && room % BLOCK_ALIGN == 0 &&
-           room - inspection.blocks < inspection.end - inspection.blocks;
+// Where the Room of this head has to be, or 0 if its block has none.
+XBUFFER_COLD std::uint64_t room_at(const std::byte* message, const std::byte* place, std::uint64_t word) noexcept {
+    const std::uint64_t room = static_cast<std::uint64_t>(place - message) + (word & ~std::uint64_t{3}) - sizeof(Room);
+    return (word & 3) == static_cast<std::uint32_t>(State::roomy) && room % BLOCK_ALIGN == 0 ? room : 0;
+}
+// If it lies among the blocks, which start at `blocks`, the sender has sent an image, and nothing is damaged so far.
+XBUFFER_INLINE bool is_among_blocks(std::uint64_t room, std::uint64_t blocks, std::uint64_t end) noexcept {
+    return room - blocks < end - blocks;
 }
 XBUFFER_INLINE Found inspect_head(Inspection& inspection, const Slot& slot, const std::byte* place, const std::byte*& data,
                                   std::uint32_t& size) noexcept {
@@ -254,7 +256,8 @@ XBUFFER_INLINE Found inspect_head(Inspection& inspection, const Slot& slot, cons
         return Found::done;
     }
     if ((word | size) != 0) [[unlikely]] {
-        inspection.bad = inspection.bad == 0 && points_to_room(inspection, place, word);
+        inspection.bad =
+            inspection.bad == 0 && is_among_blocks(room_at(inspection.message, place, word), inspection.blocks, inspection.end);
         return Found::stray;
     }
     return Found::done;
@@ -354,6 +357,106 @@ XErrc inspect_content(XBytes message) noexcept {
         return inspection.bad != 0 ? XErrc::not_compact : XErrc::damaged;
     }
     return inspection.at == header.used && inspection.bad == 0 ? XErrc::ok : XErrc::damaged;
+}
+
+// ---------------------------------------------------------------- inspect for reading only
+
+// Enough to read a message where it lies, whoever wrote it: all that a program can reach is inside. Unlike inspect_content()
+// this lets blocks share bytes and keys stand in any order, in which find() can miss. The blocks together are not larger than
+// the message, so no walk through the content is longer than it either.
+struct Reach {
+    const std::byte* message;
+    std::uint64_t end;      // the size of the message
+    std::uint64_t sum = 0;  // the bytes in blocks so far
+    std::uint64_t room = 0; // of the block for which the message is refused
+};
+
+template <const Table& TABLE>
+bool reaches_elements(Reach& reach, const std::byte* element, std::uint32_t count) noexcept;
+
+template <const Table& TABLE, std::size_t SLOT>
+XBUFFER_INLINE bool reaches_slot(Reach& reach, const std::byte* element) noexcept {
+    constexpr Slot slot = TABLE.slots[SLOT];
+    const std::byte* const place = element + slot.offset;
+    const std::uint64_t word = Head::word_at(place);
+    const std::uint32_t size = Head::size_at(place);
+    if constexpr (slot.text != 0) {
+        if ((word & 1) == 0) {
+            // A text in the head, or none: not longer than it can be, and the last byte of the head is its final zero at the
+            // latest.
+            if (static_cast<std::uint8_t>(word) > (INLINE_LENGTH << 2 | 3) || little(size) >> 24 != 0) [[unlikely]] {
+                return false;
+            }
+            return true;
+        }
+    } else if ((word | size) == 0) {
+        return true;
+    }
+    if ((word & 3) != static_cast<std::uint32_t>(State::exact)) [[unlikely]] {
+        reach.room = room_at(reach.message, place, word);
+        return false;
+    }
+    const std::uint64_t at = static_cast<std::uint64_t>(place - reach.message) + word - static_cast<std::uint32_t>(State::exact);
+    const std::uint64_t bytes = std::uint64_t{size} * slot.stride + slot.text;
+    static_assert(BLOCK_ALIGN == 8);
+    // The rotation makes a large number of a place that is not a multiple of 8.
+    if (std::rotr(at, 3) > reach.end / 8 || at + bytes > reach.end) [[unlikely]] {
+        return false;
+    }
+    reach.sum += bytes;
+    const std::byte* const data = reach.message + at;
+    if constexpr (slot.text != 0) {
+        if (load<std::uint8_t>(data + size) != 0) [[unlikely]] {
+            return false;
+        }
+    } else if constexpr (!slot.plain || slot.element->flag_count != 0) {
+        return reach.sum <= reach.end && reaches_elements<*slot.element>(reach, data, size);
+    }
+    return true;
+}
+
+template <const Table& TABLE, std::size_t FLAG>
+XBUFFER_INLINE bool flags_are_valid(const std::byte* element) noexcept {
+    constexpr Flag flag = TABLE.flags[FLAG];
+    std::uint32_t all = 0;
+    for (std::uint32_t i = 0; i != flag.count; ++i) {
+        all |= load<std::uint8_t>(element + flag.offset + i);
+    }
+    return all <= 1;
+}
+
+template <const Table& TABLE, std::size_t... SLOT, std::size_t... FLAG>
+XBUFFER_INLINE bool reaches_slots(Reach& reach, const std::byte* element, std::index_sequence<SLOT...>,
+                                  std::index_sequence<FLAG...>) noexcept {
+    return (flags_are_valid<TABLE, FLAG>(element) && ...) && (reaches_slot<TABLE, SLOT>(reach, element) && ...);
+}
+
+template <const Table& TABLE>
+XBUFFER_INLINE bool reaches_elements(Reach& outer, const std::byte* element, std::uint32_t count) noexcept {
+    Reach reach = outer;  // a copy that no one else can change stays in registers
+    for (const std::byte* const end = element + std::size_t{count} * TABLE.size; element != end; element += TABLE.size) {
+        if (!reaches_slots<TABLE>(reach, element, std::make_index_sequence<TABLE.slot_count>{},
+                                  std::make_index_sequence<TABLE.flag_count>{})) [[unlikely]] {
+            outer.room = reach.room;
+            return false;
+        }
+    }
+    outer.sum = reach.sum;
+    return true;
+}
+
+// Instead of inspect_content() for a view().
+template <const Table& TABLE>
+XErrc inspect_reach(XBytes message) noexcept {
+    const Header header = load<Header>(message.data());
+    if ((header.flags & CLEAN) == 0 || header.dead != 0 || header.free != 0) {
+        return XErrc::not_compact;
+    }
+    Reach reach{message.data(), header.used};
+    if (reaches_elements<TABLE>(reach, message.data() + sizeof(Header), 1) && reach.sum <= reach.end) {
+        return XErrc::ok;
+    }
+    return is_among_blocks(reach.room, root_end(TABLE), header.used) ? XErrc::not_compact : XErrc::damaged;
 }
 
 }  // namespace xbuffer::image

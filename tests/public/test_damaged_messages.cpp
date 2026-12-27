@@ -89,6 +89,7 @@ public:
         for (const auto& [verdict, count] : mCounts) {
             std::printf("%8d %s\n", count, name_of(verdict));
         }
+        std::printf("%8d taken by a view alone\n", mOnlyRead);
     }
 
 private:
@@ -117,7 +118,7 @@ private:
                                      ", the checker says " + name_of(expected.verdict) + ": " + expected.reason;
             EXPECT_THAT(same(code, expected.verdict), more);
         };
-        check("view", UNTRUSTED.template view<Message>(bytes).status().code());
+        read_where_it_lies(bytes, expected, check);
         check("load", UNTRUSTED.load(mTarget, bytes).code());
         lib::XBuffer<Message> arrived;
         {
@@ -143,6 +144,27 @@ private:
         }
     }
 
+    // A view on the untrusted link takes more than load() does, but only what a program can read completely. It passes over
+    // some faults, so it can stop at a later one for another reason.
+    template <class F>
+    void read_where_it_lies(const Bytes& bytes, const checker::Result& expected, F check) {
+        const auto view = UNTRUSTED.template view<Message>(bytes);
+        const lib::XErrc code = view.status().code();
+        if (view) {
+            EXPECT(expected.verdict != Verdict::wrong_type && expected.verdict != Verdict::over_limit);
+            EXPECT(!(test::content_of(*view) == checker::Value{}));  // a sanitizer looks at every byte that this reads
+            for (const auto& item : view->bag) {
+                (void)view->bag.find(item.first);
+            }
+            for (const auto& note : view->notes) {
+                (void)view->notes.find(note.first);
+            }
+            mOnlyRead += expected.verdict != Verdict::ok;
+        } else if (expected.verdict != Verdict::damaged || code != lib::XErrc::not_compact) {
+            check("view", code);
+        }
+    }
+
     static constexpr std::uint64_t FINGERPRINT = lib::fingerprint<Message>();
     const checker::Message TYPE = game::unit_type();
 
@@ -150,6 +172,7 @@ private:
     lib::XBuffer<Message> mTarget;
     std::string mBefore;
     std::map<Verdict, int> mCounts;
+    int mOnlyRead = 0;  // messages that a view takes and load() refuses
 };
 
 }  // namespace
