@@ -165,6 +165,12 @@ When a growing container gets no memory, the library asks for twice the size, fo
 throw. It must not touch a buffer that is inside its own `edit()`. Without a handler, or when it returns `false`, this ends the
 program. One block over 2 GiB, or blocks of one `edit()` that together exceed 2 GiB - 8, end the program without asking.
 
+What the content gives up is used again by what comes later, so most changes leave the message as large as it was. The content
+is laid out again when more than three quarters of the message are not in use at the end of an `edit()`. `borrow()` and `next()`
+do it when more than a quarter is not in use, or an eighth that is at least 1 KB, because these bytes would be sent. A buffer
+that has grown gets a little more than it needs; `reserve(bytes)` gives a message exactly this room. A list that is emptied keeps
+a small block, and one that is full gets no extra room when the content is laid out again.
+
 Only containers that grow inside the function of an `edit()` or `transact()`, and what `XWriter` saves, ask the handler. All
 other calls report `no_memory`: the first block of an empty buffer, before the function runs; `borrow()`, `next()`, receiving,
 `copy_from()`, `reserve()`. An `edit()` that gets no memory at its end leaves the content in pieces and returns `ok`.

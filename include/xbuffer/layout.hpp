@@ -238,13 +238,14 @@ template <class T>
 struct EmptyMessage {
     Header header;
     alignas(BLOCK_ALIGN) T root{};
+    alignas(BLOCK_ALIGN) std::byte behind[COPY_SLACK]{};   // for copies that read a little more
 };
 
 template <class T>
 struct MessageLayout {
     static constexpr std::uint32_t ROOT_END = static_cast<std::uint32_t>(sizeof(Header) + round_up(sizeof(T)));
     static constexpr EmptyMessage<T> EMPTY{make_header(xbuffer::fingerprint<T>(), ROOT_END, message_of<T>().to_players)};
-    static_assert(sizeof(EMPTY) == ROOT_END);
+    static_assert(offsetof(EmptyMessage<T>, behind) == ROOT_END);
     static constexpr Table TABLE = [] {
         Table table = Layout<Described<T>::type>::TABLE;
         table.message = &message_of<T>();

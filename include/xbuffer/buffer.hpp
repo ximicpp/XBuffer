@@ -102,7 +102,7 @@ public:
     // The image, without a copy: for the same machine, and for a peer that goes on changing the message. Only trusted peers
     // read this form. Valid until the next change. It may have to join the content first, so it is not for a const buffer:
     // one thread borrows and hands the XWire to the others.
-    XWire borrow() noexcept { return image::borrow(mBuffer, TABLE); }
+    XWire borrow() noexcept { return image::borrow(mBuffer); }
     XWire borrow() const = delete;
 
     // The compact form: the smallest, and the same bytes for the same content if its records have no padding. For players,
