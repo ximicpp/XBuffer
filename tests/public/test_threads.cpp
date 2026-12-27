@@ -113,6 +113,9 @@ template <class T>
 class Saver {
 public:
     ~Saver() {
+        if (!mStarted) {
+            return;   // with MSVC every thread has all thread_local objects of the program, also those it does not use
+        }
         std::string message;
         const lib::XStatus status = mBuffer.edit([](T& unit) { fill(unit, 300); });
         const bool ok = status && mBuffer.pack(message) && mBuffer.borrow() && message.size() > 10000 &&
@@ -127,10 +130,12 @@ public:
             fill(unit, 3);
             unit.level = 7;
         }));
+        mStarted = true;
     }
 
 private:
     lib::XBuffer<T> mBuffer{test::LARGE_LIMIT};
+    bool mStarted = false;
 };
 
 Saver<Message> gFirst;
