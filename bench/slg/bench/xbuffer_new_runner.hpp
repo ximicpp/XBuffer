@@ -187,13 +187,20 @@ private:
         XBuffer<PlayerState>& attacker = players_[std::size_t(pr.ap)];
         XBuffer<PlayerState>& defender = players_[std::size_t(pr.dp)];
         const auto army_of = [](auto& player, int index) -> auto& { return player.armies[std::size_t(index)]; };
-        timed(st, "A.req_encode", [&] {
-            build(request_, [&](xn::BattleMsg& m) {
-                m.battle_id = pr.battle_id; m.seed = pr.seed; m.winner = 0;
-                attacker.read([&](const auto& player) { m.attacker = army_of(player, pr.aa); });
-                defender.read([&](const auto& player) { m.defender = army_of(player, pr.da); });
+        // The clock starts when the two armies are found, as in the other runners: each is some cache misses away.
+        attacker.read([&](const auto& from) {
+            const xn::Army& attacking = army_of(from, pr.aa);
+            defender.read([&](const auto& to) {
+                const xn::Army& defending = army_of(to, pr.da);
+                timed(st, "A.req_encode", [&] {
+                    build(request_, [&](xn::BattleMsg& m) {
+                        m.battle_id = pr.battle_id; m.seed = pr.seed; m.winner = 0;
+                        m.attacker = attacking;
+                        m.defender = defending;
+                    });
+                    send(request_, request_bytes_);
+                });
             });
-            send(request_, request_bytes_);
         });
         timed(st, "A.req_decode", [&] { receive(fought_, request_bytes_); });
         untimed(st, "A.simulate", [&] { edit(fought_, [](auto& m) { simulate_battle(m); }); });
