@@ -52,6 +52,7 @@ XBUFFER_INLINE std::uint64_t next_change() noexcept {
 
 // ---------------------------------------------------------------- the memory of a buffer
 
+inline constexpr std::uint32_t SMALL_ROOT = 256;            // so much is copied without a call
 inline constexpr std::uint32_t FIRST_ROOM = 896;            // of a buffer whose size nobody has given
 inline constexpr std::uint32_t MIN_ROOM_TO_REDUCE = 16384;  // a smaller buffer never gets a smaller block
 
@@ -494,6 +495,11 @@ XBUFFER_INLINE XErrc close_scope(Scope& scope) noexcept { return close_plainly(s
 
 // ---------------------------------------------------------------- changing a buffer as a whole
 
+XBUFFER_INLINE void write_empty(Buffer& buffer, const Table& table) noexcept {
+    std::memcpy(buffer.data, table.empty, root_end(table));
+    set_written(buffer, root_end(table));
+    buffer.change = next_change();
+}
 XBUFFER_NOINLINE XErrc clear(Buffer& buffer) noexcept {
     if (is_busy(buffer)) {
         return XErrc::busy;
@@ -504,10 +510,18 @@ XBUFFER_NOINLINE XErrc clear(Buffer& buffer) noexcept {
     if (buffer.pieces != nullptr) {
         forget_pieces(buffer);
     }
-    const std::uint32_t used = root_end(*buffer.table);
-    std::memcpy(buffer.data, buffer.table->empty, used);
-    set_written(buffer, used);
-    buffer.change = next_change();
+    write_empty(buffer, *buffer.table);
+    return XErrc::ok;
+}
+// The same if the compiler knows the type. For the small object of a message that is sent again and again, a call would cost
+// more than what it does.
+template <const Table& TABLE>
+XBUFFER_INLINE XErrc clear_to(Buffer& buffer) noexcept {
+    if (XBUFFER_DEBUG != 0 || root_end(TABLE) > SMALL_ROOT || current_scope() != nullptr || buffer.data == nullptr ||
+        buffer.pieces != nullptr) [[unlikely]] {
+        return clear(buffer);
+    }
+    write_empty(buffer, TABLE);
     return XErrc::ok;
 }
 

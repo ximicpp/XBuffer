@@ -122,7 +122,7 @@ public:
 
     // The limit stays.
     XStatus copy_from(const XBuffer& other) noexcept { return image::copy(mBuffer, other.mBuffer); }
-    XStatus clear() noexcept { return image::clear(mBuffer); }  // the content is T{}; the memory stays
+    XStatus clear() noexcept { return image::clear_to<TABLE>(mBuffer); }  // the content is T{}; the memory stays
     XStatus reserve(std::size_t bytes) noexcept { return image::reserve(mBuffer, bytes); }  // room for a message of this size
 
     std::size_t limit() const noexcept { return mBuffer.limit; }
