@@ -318,7 +318,7 @@ void exchange_deltas(test::Random& random, int frames) {
         content.parts[field] = checker::random_value(*from.root->fields[field].type, random);
         fill_spare(*from.root, content, random, false);
         const std::string message = checker::pack(from, FINGERPRINT, content);
-        REQUIRE(UNTRUSTED.load(buffer, Aligned(message).bytes()));
+        REQUIRE(UNTRUSTED.load(buffer, Aligned(from_wire<FROM>(message)).bytes()));
         REQUIRE(sender.next(buffer, frame));
         REQUIRE(receiver.apply(between, Aligned(frame).bytes(), test::LARGE_LIMIT));
         const checker::Result expected = checker::check_compact(to, FINGERPRINT, message);
@@ -366,7 +366,7 @@ void transactions_and_deltas() {
         return true;
     }));
     send_current();
-    EXPECT(packed(old) == packed(current));
+    EXPECT(to_wire<City1>(packed(old)) == to_wire<City3>(packed(current)));
 
     // The old program does not see what the new one wrote, so a refused transaction and one that moves elements keep it.
     EXPECT(from_old.transact(old, [](const City1& city, lib::XWriter& writer) {
@@ -389,7 +389,7 @@ void transactions_and_deltas() {
         EXPECT(city.heroes.size() == 2 && city.heroes.find(1)->second.attack == 30 && city.heroes.find(1)->second.defense == -3);
         EXPECT(city.founded == 753);
     });
-    EXPECT(packed(old) == packed(current));
+    EXPECT(to_wire<City1>(packed(old)) == to_wire<City3>(packed(current)));
 }
 
 // What a program leaves in an XSpare is a field for a later one, which checks it on an untrusted link.
