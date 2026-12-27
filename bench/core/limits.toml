@@ -39,3 +39,24 @@ base = "afee66e2"
 "buffer.*" = 1.10
 # Everything else.
 "*" = 1.05
+
+# The rest is for cost.py. Memory of a process with many objects divided by that with 2.x, and the part in page tables.
+[memory]
+grow = 1.05
+edits = 1.05
+page_tables = 0.01
+
+# A message that was edited many times, divided by the packed one.
+[bytes]
+edited = 1.35
+
+# What one more message type adds, and the lines of include/xbuffer without its extensions.
+[code]
+kilobytes = 16
+seconds = 0.5
+lines = 4500
+lines_of_a_file = 800
+
+# Time inside a shared library divided by that inside a program.
+[shared]
+ratio = 1.20
