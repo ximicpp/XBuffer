@@ -31,6 +31,7 @@ public:
         return mBuffer.read(std::forward<F>(f));
     }
     void clear() { mBuffer.reset(); }
+    void copy_from(const Object& other) { other.mBuffer.clone_into(mBuffer); }
     std::size_t image_bytes() const { return mBuffer.raw().get_size(); }
 
     void send(std::string& out) { mBuffer.save_verified_into(out); }
@@ -47,6 +48,27 @@ public:
 private:
     xbuffer::XBuffer<T> mBuffer;
 };
+
+template <class T, class R>
+void append(xbuffer::XVector<T>& vector, R&& elements) {
+    vector.append_range(std::forward<R>(elements));
+}
+
+template <xbuffer::XLink L, class T, class F>
+auto view_over(const std::string& message, F&& f) {
+    static const xbuffer::XReceiver<L> receiver(xbuffer::maximum_capacity(LIMIT));
+    const auto view = receiver.template view<T>(message);
+    need(bool(view), "view");
+    return f(**view);
+}
+template <class T, class F>
+auto view_image(const std::string& message, F&& f) {
+    return view_over<xbuffer::XLink::server_peer, T>(message, std::forward<F>(f));
+}
+template <class T, class F>
+auto view_packed(const std::string& message, F&& f) {
+    return view_over<xbuffer::XLink::from_client, T>(message, std::forward<F>(f));
+}
 
 }  // namespace bench
 
