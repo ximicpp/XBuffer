@@ -213,8 +213,10 @@ XBUFFER_NOINLINE XErrc load(Buffer& buffer, XBytes message, Care care, std::size
     if (is_busy(buffer)) {
         return XErrc::busy;
     }
-    const XErrc error = inspect(message, *buffer.table, care, limit);
-    return error == XErrc::ok ? load(buffer, message, limit, &take_as_it_is) : error;
+    if (const XErrc error = inspect(message, *buffer.table, care, limit); error != XErrc::ok) {
+        return error;
+    }
+    return load(buffer, message, limit, &take_as_it_is).code();
 }
 XBUFFER_NOINLINE XErrc commit(Incoming& incoming, Buffer& target, std::size_t actual, Care care) noexcept {
     const Buffer& memory = incoming.memory;
