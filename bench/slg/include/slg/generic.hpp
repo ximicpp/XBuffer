@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -26,6 +27,19 @@ inline std::string_view sv(const std::string& s) { return s; }
 template <class S>
     requires requires(const S& s) { s.view(); }
 std::string_view sv(const S& s) { return s.view(); }
+
+// An object that a runner holds: a plain reference, or a buffer whose content is reached inside its edit() and read().
+template <class Held, class F> decltype(auto) look_at(Held& held, F&& f) {
+    if constexpr (requires { held.read(f); }) return held.read(f);
+    else return f(held);
+}
+template <class Held, class F> void change(Held& held, F&& f) {
+    if constexpr (requires { held.edit(f); }) {
+        if (!held.edit(f)) throw std::runtime_error("edit() failed");
+    } else {
+        f(held);
+    }
+}
 
 // splitmix64: small, fast and identical on every platform.
 struct Rng {

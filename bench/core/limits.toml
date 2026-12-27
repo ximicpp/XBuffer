@@ -67,3 +67,8 @@ lines_of_a_file = 800
 # Time inside a shared library divided by that inside a program.
 [shared]
 ratio = 1.20
+
+# For server.py: the whole server as one process, against the most frugal of the other libraries, and its page tables.
+[server]
+memory = 1.10
+page_tables = 0.01

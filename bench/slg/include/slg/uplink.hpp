@@ -107,7 +107,7 @@ template <class Ops> void run_uplink(Ops& ops, uint64_t seed, int cycle, int rou
             const int64_t seq = (int64_t(cycle) * 64 + r) * 1000003 + p;
             std::size_t n = 0;
             static thread_local OrderInput in;
-            fill_order(in, ops.held(p), rng, seq);
+            look_at(ops.held(p), [&](const auto& player) { fill_order(in, player, rng, seq); });
             timed(st, "UL.send", [&] {
                 if constexpr (requires { ops.up_encode_input(in); }) n = ops.up_encode_input(in);
                 else n = ops.up_encode([&](auto& m) { copy_order(m, in); });

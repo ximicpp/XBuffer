@@ -2,6 +2,11 @@ cmake_minimum_required(VERSION 3.20)
 project(slg_prototype LANGUAGES CXX)
 
 option(SLG_WITH_XBUFFER "Build the XBuffer V2 path" OFF)
+# Both libraries have the namespace xbuffer, so a program has one of them.
+option(SLG_WITH_XBUFFER_NEW "Build the path of the rewritten XBuffer, include/xbuffer in XBUFFER_ROOT" OFF)
+if(SLG_WITH_XBUFFER AND SLG_WITH_XBUFFER_NEW)
+  message(FATAL_ERROR "SLG_WITH_XBUFFER and SLG_WITH_XBUFFER_NEW exclude each other")
+endif()
 # In the repository the library is two levels up (bench/slg -> root).
 get_filename_component(_slg_repo_root "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
 if(EXISTS "${_slg_repo_root}/xbuffer.hpp")
@@ -113,4 +118,9 @@ if(SLG_WITH_XBUFFER)
   target_compile_definitions(slg_bench PRIVATE SLG_WITH_XBUFFER=1)
 endif()
 
-message(STATUS "slg_bench formats:xbuffer=${SLG_WITH_XBUFFER} ir_count=${SLG_IR_COUNT} cereal=${CEREAL_INCLUDE} protobuf=${Protobuf_FOUND} flatbuffers=${FLATC} zpp_bits=${ZPP_BITS_INCLUDE} cista=${CISTA_INCLUDE} compression=${ZSTD_LIB}")
+if(SLG_WITH_XBUFFER_NEW)
+  target_include_directories(slg_bench PRIVATE ${XBUFFER_ROOT}/include)
+  target_compile_definitions(slg_bench PRIVATE SLG_WITH_XBUFFER_NEW=1)
+endif()
+
+message(STATUS "slg_bench formats:xbuffer=${SLG_WITH_XBUFFER} xbuffer_new=${SLG_WITH_XBUFFER_NEW} ir_count=${SLG_IR_COUNT} cereal=${CEREAL_INCLUDE} protobuf=${Protobuf_FOUND} flatbuffers=${FLATC} zpp_bits=${ZPP_BITS_INCLUDE} cista=${CISTA_INCLUDE} compression=${ZSTD_LIB}")
