@@ -1,4 +1,4 @@
-// The layout of a type as the library walks it: where its containers are, and which of its bytes are padding or flags. Made
+// The layout of a type as the library walks it: where its containers are, and which of its bytes have only some values. Made
 // from the description in type.hpp, flat, so that a walk over an element is one loop.
 #pragma once
 
@@ -22,9 +22,10 @@ struct Slot {
     const Type* key;         // of a map; for all others a type that is no key
     std::uint8_t text;       // 1 for a string, whose final zero takes a byte, 0 for all others
     bool sorted;             // a map
-    bool plain;              // the elements have no containers and no padding: there is nothing to do for each of them
+    bool plain;              // the elements have no containers: their bytes are all there is
 };
-// Bytes that belong to no field.
+// Bytes between the key and the value of an entry or behind them, which the library keeps at 0. The padding in the records of
+// a program is not here: it goes along as the program left it, and nobody looks at it.
 struct Gap {
     std::uint32_t offset;
     std::uint32_t size;
@@ -78,15 +79,10 @@ constexpr std::uint32_t stride_of(const Type& container) {
     }
 }
 
-// Shows the sink everything in a type that a table has, in the order of the bytes: container(type, offset), gap(offset, size),
-// boolean(offset), optional(type, offset).
+// Shows the sink everything in a type that a table has, in the order of the bytes: container(type, offset), boolean(offset),
+// optional(type, offset).
 template <class Sink>
 constexpr void show(const Type& type, std::uint32_t at, Sink& sink) {
-    const auto gap = [&](std::uint32_t from, std::uint32_t to) {
-        if (from != to) {
-            sink.gap(at + from, to - from);
-        }
-    };
     switch (type.kind) {
     case Kind::string:
     case Kind::vector:
@@ -105,21 +101,16 @@ constexpr void show(const Type& type, std::uint32_t at, Sink& sink) {
             show(*type.element, at + i * type.element->size, sink);
         }
         break;
-    case Kind::record: {
-        std::uint32_t end = 0;
+    case Kind::record:
         for (std::uint32_t i = 0; i != type.count; ++i) {
-            const Field& field = type.fields[i];
-            gap(end, field.offset);
-            show(*field.type, at + field.offset, sink);
-            end = field.offset + field.type->size;
+            show(*type.fields[i].type, at + type.fields[i].offset, sink);
         }
-        gap(end, type.size);
         break;
-    }
     default:
         break;
     }
 }
+// The same for an entry of a map, with gap(offset, size).
 template <class Sink>
 constexpr void show_entry(const Type& map, Sink& sink) {
     show(*map.element, 0, sink);
@@ -200,7 +191,7 @@ struct Layout {
     }
     static constexpr TableSize SIZE = shown<TableSize>();
     static constexpr TableParts<SIZE> PARTS = shown<TableParts<SIZE>>();
-    static constexpr bool PLAIN = SIZE.slots == 0 && SIZE.gaps == 0;
+    static constexpr bool PLAIN = SIZE.slots == 0;
 
     template <const Type& CONTAINER>
     static constexpr Slot slot(std::uint32_t offset) {

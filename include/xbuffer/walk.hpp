@@ -59,32 +59,6 @@ XBUFFER_INLINE Head inline_head(const char* text, std::uint32_t length) noexcept
     return load<Head>(bytes);
 }
 
-XBUFFER_NOINLINE void clear_gaps(std::byte* elements, std::uint32_t count, const Table& table) noexcept {
-    const std::size_t stride = table.size;
-    for (const Gap *gap = table.gaps, *const end = gap + table.gap_count; gap != end; ++gap) {
-        const std::size_t offset = gap->offset;
-        const std::size_t size = gap->size;
-        if (size == 4) [[likely]] {
-            // Two at a time: a processor can store twice per turn of a loop, but not turn twice as fast.
-            std::byte* at = elements + offset;
-            std::byte* next = at + stride;
-            std::uint32_t left = count;
-            for (; left >= 2; left -= 2, at += 2 * stride, next += 2 * stride) {
-                store(at, std::uint32_t{0});
-                store(next, std::uint32_t{0});
-            }
-            if (left != 0) {
-                store(at, std::uint32_t{0});
-            }
-        } else {
-            std::byte* at = elements + offset;
-            for (std::uint32_t left = count; left != 0; --left, at += stride) {
-                std::memset(at, 0, size);
-            }
-        }
-    }
-}
-
 // Room behind `size` elements in the growing form, in elements; for a string in bytes. 0: a block of exact size.
 constexpr std::uint32_t MIN_BYTES_WITH_ROOM = 64;
 inline std::uint32_t growing_capacity(const Slot& slot, std::uint32_t size, std::uint32_t capacity) noexcept {
@@ -143,12 +117,7 @@ std::byte* pack_below(const std::byte* from, std::byte* to, std::uint32_t count,
             Head::store_word(target, Head::word_of(static_cast<std::uint64_t>(block - target),
                                                    capacity != 0 ? State::roomy : State::exact));
             if (!slot->plain) {
-                if (slot->element->gap_count != 0) {
-                    clear_gaps(block, size, *slot->element);
-                }
-                if (slot->element->slot_count != 0) {
-                    out = pack_below<FORM, COPIES>(data, block, size, *slot->element, out);
-                }
+                out = pack_below<FORM, COPIES>(data, block, size, *slot->element, out);
             }
         }
     }
@@ -179,9 +148,6 @@ std::uint32_t pack_message(const std::byte* root, std::byte* out, const Table& t
     const std::uint64_t bytes = round_up(table.size);
     std::memcpy(to, root, table.size);
     std::memset(to + table.size, 0, bytes - table.size);
-    if (table.gap_count != 0) {
-        clear_gaps(to, 1, table);
-    }
     const std::byte* const end = pack_below<FORM, COPIES>(root, to, 1, table, to + bytes);
     const std::uint32_t used = static_cast<std::uint32_t>(end - out);
     write_header(out, table.fingerprint, used, clean);
@@ -315,7 +281,7 @@ XBUFFER_INLINE bool inspect_slot(Inspection& inspection, const std::byte* elemen
     if constexpr (slot.sorted && slot.key->kind != Kind::string) {
         inspection.bad |= !ascending_keys<*slot.key>(data, size, slot.stride);
     }
-    if constexpr (!slot.plain || slot.element->flag_count != 0) {
+    if constexpr (!slot.plain || slot.element->gap_count != 0 || slot.element->flag_count != 0) {
         return inspect_elements<*slot.element, *slot.key>(inspection, data, size);
     }
     return true;

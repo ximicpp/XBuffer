@@ -322,7 +322,7 @@ XBUFFER_INLINE XErrc close_scope(Scope& scope) noexcept {
 // ---------------------------------------------------------------- changing a buffer as a whole
 
 XBUFFER_NOINLINE XErrc clear(Buffer& buffer) noexcept {
-    if (is_open(buffer)) {
+    if (is_busy(buffer)) {
         return XErrc::busy;
     }
     if (buffer.data == nullptr) {
@@ -340,7 +340,7 @@ XBUFFER_NOINLINE XErrc clear(Buffer& buffer) noexcept {
 }
 
 XBUFFER_NOINLINE XErrc reserve(Buffer& buffer, std::size_t bytes) noexcept {
-    if (is_open(buffer)) {
+    if (is_busy(buffer)) {
         return XErrc::busy;
     }
     if (bytes > buffer.limit) {
@@ -455,7 +455,7 @@ XBUFFER_INLINE XErrc take_message_bytes(Buffer& buffer, XBytes message, const Ta
 }
 
 XBUFFER_NOINLINE XErrc copy(Buffer& target, const Buffer& source) noexcept {
-    if (is_open(target) || is_open(source)) {
+    if (is_busy(target) || is_open(source)) {
         return XErrc::busy;
     }
     if (&target == &source) {

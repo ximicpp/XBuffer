@@ -164,6 +164,30 @@ XBUFFER_INLINE bool is_open(const Buffer& buffer) noexcept {
     return current_scope != nullptr && scope_of_buffer(buffer) != nullptr;
 }
 
+// One read() of this thread. Only debug builds make it: changing a buffer inside its own read() ends the references into it.
+struct Reading;
+XBUFFER_THREAD const Reading* current_reading = nullptr;
+struct Reading {
+    explicit Reading(const Buffer& read) noexcept : buffer(&read), outer(current_reading) { current_reading = this; }
+    Reading(const Reading&) = delete;
+    Reading& operator=(const Reading&) = delete;
+    ~Reading() { current_reading = outer; }
+
+    const Buffer* buffer;
+    const Reading* outer;
+};
+// For everything that changes the content as a whole or opens an edit().
+XBUFFER_INLINE bool is_busy(const Buffer& target) noexcept {
+    if constexpr (XBUFFER_DEBUG != 0) {
+        for (const Reading* reading = current_reading; reading != nullptr; reading = reading->outer) {
+            if (reading->buffer == &target) {
+                fail("a buffer is changed inside its own read()");
+            }
+        }
+    }
+    return is_open(target);
+}
+
 // ---------------------------------------------------------------- free blocks
 
 // 0 for 513 to 1023 bytes, 1 up to 2047, and so on.

@@ -67,7 +67,7 @@ struct Incoming {
 };
 
 XBUFFER_NOINLINE XErrc prepare(Incoming& incoming, Buffer& reuse, std::size_t bytes) noexcept {
-    if (is_open(reuse)) {
+    if (is_busy(reuse)) {
         return XErrc::busy;
     }
     if (bytes > incoming.memory.limit) {
@@ -90,7 +90,7 @@ XBUFFER_NOINLINE XErrc commit(Incoming& incoming, Buffer& target, std::size_t ac
     if (memory.data == nullptr) {
         return XErrc::wrong_type;
     }
-    if (is_open(target)) {
+    if (is_busy(target)) {
         return XErrc::busy;
     }
     if (actual > incoming.size) {
@@ -178,8 +178,13 @@ template <XLink L>
 template <class T>
 XStatus XReceiver<L>::load(XBuffer<T>& target, XBytes message) const noexcept {
     image::Buffer& buffer = image::buffer_of(target);
-    if (image::is_open(buffer)) [[unlikely]] {
+    if (image::is_busy(buffer)) [[unlikely]] {
         return XErrc::busy;
+    }
+    if constexpr (XBUFFER_DEBUG != 0) {
+        if (image::is_within(message.data(), buffer.data, buffer.room)) {
+            image::fail("load() gets bytes that lie in the buffer that it loads them into");
+        }
     }
     const XErrc result = image::inspect<L, T>(message, mLimit);
     return result == XErrc::ok ? image::take_message_bytes(buffer, message, image::MessageLayout<T>::TABLE) : result;

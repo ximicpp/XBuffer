@@ -30,7 +30,7 @@ namespace image {
 // edit() of the same buffer it does nothing.
 class Edit {
 public:
-    XBUFFER_INLINE explicit Edit(Buffer& buffer) noexcept : mOpen(!is_open(buffer)) {
+    XBUFFER_INLINE explicit Edit(Buffer& buffer) noexcept : mOpen(!is_busy(buffer)) {
         if (mOpen) [[likely]] {
             buffer.change = next_change();
             open_scope(mScope, buffer);
@@ -87,7 +87,12 @@ public:
         using R = std::invoke_result_t<F, const T&>;
         static_assert(!std::is_reference_v<R> && !std::is_pointer_v<R> && !std::ranges::borrowed_range<R>,
                       "read(): the result would point into the buffer; return a value");
-        return std::forward<F>(f)(root());
+        if constexpr (XBUFFER_DEBUG != 0) {
+            const image::Reading reading(mBuffer);
+            return std::forward<F>(f)(root());
+        } else {
+            return std::forward<F>(f)(root());
+        }
     }
 
     // The image, without a copy: for the same machine, and for a peer that goes on changing the message. Only trusted peers
@@ -96,9 +101,8 @@ public:
     XWire borrow() noexcept { return image::borrow(mBuffer, TABLE); }
     XWire borrow() const = delete;
 
-    // The compact form: the smallest, and the same bytes for the same content. For players, for storage and for most other
-    // machines. Never changes the buffer. The earlier content of `out` is replaced. Padding in records becomes 0, which takes
-    // time in long lists; a field of its own in that place costs nothing.
+    // The compact form: the smallest, and the same bytes for the same content if its records have no padding. For players,
+    // for storage and for most other machines. Never changes the buffer. The earlier content of `out` is replaced.
     XStatus pack(std::string& out) const { return image::pack_to(mBuffer, out); }
     XStatus pack(std::vector<std::byte>& out) const { return image::pack_to(mBuffer, out); }
     // Returns the part of `out` that was written. pack_room() bytes are enough in every state; with less the result can be

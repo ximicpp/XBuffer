@@ -77,8 +77,8 @@ struct Header {
 };
 static_assert(sizeof(Header) == 32 && offsetof(Header, type) == 8 && std::is_trivially_copyable_v<Header>);
 
-// Every byte that is not part of the content is 0. Set in the compact form and in buffers of marked types, clear in all
-// other buffers, whatever they received.
+// Every byte that is not part of the content is 0; the padding of records counts as content. Set in the compact form and in
+// buffers of marked types, clear in all other buffers, whatever they received.
 inline constexpr std::uint8_t CLEAN = 1;
 
 constexpr Header make_header(std::uint64_t type, std::uint32_t used, bool clean) noexcept {

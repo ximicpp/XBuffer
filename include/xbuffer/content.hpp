@@ -373,9 +373,6 @@ XBUFFER_NOINLINE void copy_elements(Head& to, const Head& from, const Table& ele
     }
     std::byte* const block = allocate(scope_of(&to), static_cast<std::uint32_t>(all));
     copy_block<Copies::tight>(block, source, bytes, content);
-    if (element.gap_count != 0) {
-        clear_gaps(block, size, element);
-    }
     if (element.slot_count != 0) {
         pack_below<Form::compact, Copies::tight>(source, block, size, element, block + bytes);
     }

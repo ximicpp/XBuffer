@@ -3,7 +3,8 @@
 #
 # Each test is a program test_NAME on the new library and test_NAME_on_2x. As long as the library is being written, a test
 # only runs once it is in `linking`; the others are compiled, so that they follow the interface.
-set(linking test_buffer test_damaged_messages test_model test_no_memory test_operations test_receive)
+set(linking test_buffer test_damaged_messages test_ends_program test_libraries test_model test_no_memory test_operations
+    test_receive test_scopes test_threads test_traces)
 set(XBUFFER_2X_DIR ${PROJECT_SOURCE_DIR} CACHE PATH "The checkout of 2.x that the tests of the public interface also run on")
 
 function(xbuffer_public_options target)
@@ -98,7 +99,9 @@ if(test_libraries IN_LIST linking)
         xbuffer_public_options(${target})
         target_link_libraries(${target} PRIVATE XBuffer::core)
         set_target_properties(${target} PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
-        xbuffer_public_heap(${target} malloc realloc free)
+        if(NOT CMAKE_CXX_FLAGS MATCHES "fsanitize")  # the runtime of a sanitizer calls these functions itself
+            xbuffer_public_heap(${target} malloc realloc free)
+        endif()
     endforeach()
     add_test(NAME test_libraries COMMAND test_libraries)
     add_test(NAME test_libraries_grow COMMAND test_libraries grow)
