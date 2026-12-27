@@ -61,7 +61,8 @@ std::size_t change_named(const U& u, W& w, Random random) {
     };
     const std::uint32_t key = static_cast<std::uint32_t>(below(30));
     const std::int16_t small_key = static_cast<std::int16_t>(static_cast<int>(below(40)) - 20);
-    const std::string word = "n" + std::to_string(below(20)) + (below(3) == 0 ? " with a longer name" : "");
+    std::string word = "n" + std::to_string(below(20));   // one draw in each statement: the same change with every compiler
+    word += below(3) == 0 ? " with a longer name" : "";
     switch (below(38)) {
         case 0:
             w.write(u.level) += 1;
