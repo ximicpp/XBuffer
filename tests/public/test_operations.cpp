@@ -400,6 +400,14 @@ void strings() {
             u.lines[0].append(u.lines[0]);
         }
     });
+    same("a text without characters or an address", [](auto& u) {
+        const std::string_view nothing;
+        u.name.append(nothing);
+        u.lines[0].append(text(2000));
+        u.lines[0] = nothing;
+        u.lines[1].append(nothing);
+        u.tags[0] = nothing;
+    });
     same("= itself", [](auto& u) {
         const auto& name = u.name;
         u.name = name;

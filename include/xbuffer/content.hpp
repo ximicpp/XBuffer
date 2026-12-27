@@ -286,7 +286,7 @@ XBUFFER_NOINLINE void append_elsewhere(Head& head, const Table& element, const v
 // Not inline: GCC makes a string instruction of a memcpy() with a large size that it knows, which is slower than the call.
 XBUFFER_NOINLINE void append_block(Head& head, const Table& element, const void* from, std::uint64_t count) {
     const std::uint32_t size = head.size;
-    if (!head.has_room() || count > room_at(head.data()) - size) [[unlikely]] {
+    if (!head.has_room() || count - 1 >= room_at(head.data()) - size) [[unlikely]] {   // also without elements
         return append_elsewhere(head, element, from, count);
     }
     head.size = size + static_cast<std::uint32_t>(count);
@@ -639,7 +639,9 @@ XBUFFER_NOINLINE void replace_string(Head& head, std::string_view text) {
     const std::uint32_t before = head.size;
     const std::uint32_t had = roomy ? room_at(data) : static_cast<std::uint32_t>(round_up(before + 1));
     if (size < had) {
-        std::memmove(data, text.data(), size);
+        if (size != 0) {
+            std::memmove(data, text.data(), size);
+        }
         std::uint32_t kept = static_cast<std::uint32_t>(round_up(size + 1));
         fill_zero(data + size, data + std::max(kept, roomy ? before : 0u));
         head.size = size;
