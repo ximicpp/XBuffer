@@ -119,7 +119,8 @@ def score(options, report):
         ratios = {name: ratio(runs[NEW], runs[name], keys) for name in contenders[1:]}
         rival = max(RIVALS, key=ratios.get)
         judged = kind == "main"
-        limits = {rival: scorecard.WIN, BASE if cell in UNMARKED_CELLS else CLEARING: LIMITS["time"]}
+        limits = {rival: scorecard.WIN,
+                  BASE if cell in UNMARKED_CELLS else CLEARING: compare.limit(cell, LIMITS["time"])}
         report.row(cell, rival.split("_")[0], *(text for name, limit in limits.items()
                                                 for text in (f"{ratios[name]:.2f}", f"{limit:.2f}" if judged else "-")),
                    value=max(ratios[name] / limit for name, limit in limits.items()), limit=1 if judged else None)
