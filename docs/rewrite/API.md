@@ -175,6 +175,9 @@ elements, shortened tails. No form of such a message contains anything but its c
 checked at compile time; between the key and the value of an `XMap` entry there can be some, which the library keeps at 0.
 Types that come from players are marked too, because they may be sent on.
 
+In the records of other messages padding goes along as the program left it, in every form. Two messages with the same content can
+differ there.
+
 Two programs understand each other when only one of them has the mark, so a type can get it later. An image from a program
 without the mark can still contain removed content. A program with the mark therefore lays the content out again in `load()` and
 `commit()`: `size_bytes()` can then be smaller than the message, and `no_memory` is possible. After an `apply()` it is `borrow()` or
@@ -185,7 +188,7 @@ without the mark can still contain removed content. A program with the mark ther
 | | `XLink::trusted` | `XLink::untrusted` |
 | --- | --- | --- |
 | Takes | images and compact messages | compact messages, what `pack()` writes |
-| Checks | steps 1 to 5 below | everything: every block is where `pack()` puts it, every byte that is not content is 0, `bool` is 0 or 1, keys ascend |
+| Checks | steps 1 to 5 below | everything: every block is where `pack()` puts it, every byte that is not content is 0 except padding in records, `bool` is 0 or 1, keys ascend |
 | An image | is accepted | `not_compact` |
 | For | servers, storage, a server's messages at the client | what comes from players |
 

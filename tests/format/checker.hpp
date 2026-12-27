@@ -3,6 +3,7 @@
 //
 //   game.Unit {id u64, pos {x f32, y f32}, names [string], items <u32 i32>, march ?{target u64}, rgb 3*u16, rest spare16}
 //
+// Padding inside the records of a program is not looked at; pack() writes zeros there, the library copies what it finds.
 // fingerprint() is that of docs/rewrite/FINGERPRINT.md, check_compact() decides what the untrusted link of
 // docs/rewrite/API.md takes, check_image() finds what is wrong with the memory of a buffer, decode() reads the content of
 // either form, and pack() writes the compact form of a content.
@@ -425,6 +426,7 @@ public:
     bool roomy = false;               // a block with room was found
     std::vector<Spot> spots;          // heads, bools, `has`, keys
     std::vector<Block> blocks;
+    std::vector<Spot> padding;        // inside the records of the program, and empty ones
 
     Value root(const Type& t) {
         mNext = mFirst = static_cast<u32>(HEADER + round_up(t.size, 8));
@@ -459,13 +461,14 @@ private:
         Value v;
         switch (t.kind) {
             case Kind::record: {
+                // Padding is copied as the program left it, and nothing is said about it.
                 u32 end = 0;
                 for (const Field& f : t.fields) {
-                    zero(at + end, at + f.offset, "padding");
+                    padding.push_back({at + end, f.offset - end});
                     v.parts.push_back(element(*f.type, at + f.offset));
                     end = f.offset + f.type->size;
                 }
-                zero(at + end, at + t.size, "padding");
+                padding.push_back({at + end, t.size - end});
                 break;
             }
             case Kind::array:
@@ -501,6 +504,17 @@ private:
                 mark(at, t.size);
                 v.bytes.assign(reinterpret_cast<const char*>(mData + at), t.size);
         }
+        return v;
+    }
+    // The library makes the entries of a map, and keeps what is between and behind their two parts at 0.
+    Value entry(const Type& map, u32 at) {
+        const u32 value = map.entry->fields[1].offset;
+        Value v;
+        v.parts.push_back(element(*map.key, at));
+        v.parts.push_back(element(*map.element, at + value));
+        spots.push_back({at, map.key->size});
+        zero(at + map.key->size, at + value, "the bytes behind a key");
+        zero(at + value + map.element->size, at + map.entry->size, "the bytes behind a value");
         return v;
     }
     void boolean(u32 at) {
@@ -607,10 +621,7 @@ private:
         std::fill_n(mContent.begin() + data, used, false);  // elements can have padding
         const Type& element_type = t.entry ? *t.entry : *t.element;
         for (u32 i = 0; i != head.size; ++i) {
-            v.parts.push_back(element(element_type, data + i * size));
-            if (t.key) {
-                spots.push_back({data + i * size, t.key->size});
-            }
+            v.parts.push_back(t.entry ? entry(t, data + i * size) : element(element_type, data + i * size));
         }
         for (u32 i = 0; i != head.size && !mStop; ++i) {
             children(element_type, data + i * size, v.parts[i]);
@@ -666,6 +677,7 @@ struct Result {
     std::string reason;
     Value content;            // only if the verdict is ok
     std::vector<Spot> spots;  // as far as the message could be read
+    std::vector<Spot> padding = {};
 };
 
 // What the untrusted link has to say about these bytes.
@@ -685,6 +697,7 @@ inline Result check_compact(const Message& message, u64 type, std::string_view b
     Walk walk(bytes, true);
     result.content = walk.root(*message.root);
     result.spots = std::move(walk.spots);
+    result.padding = std::move(walk.padding);
     if (p[3] != 1) {
         walk.faults.push_back("an unknown flag");
     }
@@ -702,6 +715,14 @@ inline Result check_compact(const Message& message, u64 type, std::string_view b
         result.reason = "a block with room";
     }
     return result;
+}
+
+// The bytes that depend on the content alone: of a message that was read, with zeros in the padding of its records.
+inline std::string without_padding(const Result& result, std::string bytes) {
+    for (const Spot& gap : result.padding) {
+        std::fill_n(bytes.begin() + gap.at, gap.bytes, '\0');
+    }
+    return bytes;
 }
 
 struct Image {

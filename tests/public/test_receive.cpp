@@ -3,6 +3,7 @@
 #include "heap.hpp"
 #include "verify.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <initializer_list>
 #include <memory>
@@ -26,12 +27,31 @@ struct Newer {
 GAME_FIELDS(Older, a, b)
 GAME_FIELDS(Newer, a, b)
 
+// Records with padding, inside and at the end.
+template <class In>
+struct Gaps {
+    std::uint8_t small;
+    std::uint64_t large;
+    std::uint16_t last;
+};
+template <class In>
+struct Loose {
+    typename In::template Vector<Gaps<In>> list;
+    typename In::template Map<std::uint16_t, Gaps<In>> map;
+    Gaps<In> one;
+};
+GAME_FIELDS(Gaps, a, b, c)
+GAME_FIELDS(Loose, a, b, c)
+
 }  // namespace game
 
 GAME_RECORD(game::Older, id, rank)
 GAME_RECORD(game::Newer, id, level)
+XBUFFER_RECORD(game::Gaps<game::Lib>, small, large, last)
+XBUFFER_RECORD(game::Loose<game::Lib>, list, map, one)
 TEST_MESSAGE(game::Older<game::Lib>, "test.Versions")
 TEST_MESSAGE(game::Newer<game::Lib>, "test.Versions")
+TEST_MESSAGE(game::Loose<game::Lib>, "test.Loose")
 
 namespace {
 
@@ -387,6 +407,51 @@ void not_checked() {
     EXPECT((receive<XLink::untrusted, Unmarked>(message, message.size(), model) == XErrc::ok));
 }
 
+// Padding goes along as the program left it, over both links, and changes nothing.
+void padding() {
+    using Loose = game::Loose<game::Lib>;
+    lib::XBuffer<Loose> buffer;
+    EXPECT(buffer.edit([](Loose& root) {
+        const auto set = [](auto& gaps, std::uint8_t number) {
+            std::memset(static_cast<void*>(&gaps), 0x5a, sizeof gaps);
+            gaps.small = number;
+            gaps.large = number + 1u;
+            gaps.last = static_cast<std::uint16_t>(number + 2);
+        };
+        for (std::uint8_t n = 0; n != 20; ++n) {
+            set(root.list.emplace_back(), n);
+            set(root.map[n], n);
+        }
+        set(root.one, 7);
+    }));
+    const auto content = test::content_in(buffer);
+    const std::string message = test::packed(buffer);
+    lib::XBuffer<Loose> trusting, strict, image;
+    EXPECT(lib::XReceiver<XLink::trusted>(4000).load(trusting, message));
+    EXPECT(lib::XReceiver<XLink::untrusted>(4000).load(strict, message));
+    EXPECT(lib::XReceiver<XLink::trusted>(4000).load(image, buffer.borrow()));
+    for (auto* received : {&trusting, &strict, &image}) {
+        EXPECT(test::content_in(*received) == content);
+        EXPECT(test::packed(*received).size() == message.size());
+    }
+#if !TEST_ON_2X
+    const std::string gaps = "{small u8, large u64, last u16}";
+    const auto type = checker::parse("test.Loose {list [" + gaps + "], map <u16 " + gaps + ">, one " + gaps + "}");
+    const checker::u64 fingerprint = lib::fingerprint<Loose>();
+    const checker::Result seen = checker::check_compact(type, fingerprint, message);
+    EXPECT_THAT(seen.verdict == checker::Verdict::ok, seen.reason);
+    EXPECT(seen.content == content);
+    EXPECT(checker::without_padding(seen, message) == checker::pack(type, fingerprint, content));
+    std::string filled = message;
+    for (const checker::Spot& gap : seen.padding) {
+        std::fill_n(filled.begin() + gap.at, gap.bytes, 'x');
+    }
+    EXPECT(filled != checker::without_padding(seen, message));
+    EXPECT(lib::XReceiver<XLink::untrusted>(4000).load(strict, filled));
+    EXPECT(test::content_in(strict) == content);
+#endif
+}
+
 void other_types() {
     using Older = game::Older<game::Lib>;
     using Newer = game::Newer<game::Lib>;
@@ -419,6 +484,7 @@ int main() {
     rolling_upgrade();
 #endif
     not_checked();
+    padding();
     other_types();
     return test::finish("test_receive");
 }
