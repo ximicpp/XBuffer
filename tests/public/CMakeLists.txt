@@ -3,9 +3,10 @@
 #
 # Each test is a program test_NAME on the new library and test_NAME_on_2x. As long as the library is being written, a test
 # only runs once it is in `linking`; the others are compiled, so that they follow the interface.
-set(linking test_buffer test_buffer_bare test_damaged_messages test_debug test_ends_program test_held_scopes test_libraries
-    test_model test_no_memory test_operations test_operations_bare test_operations_reflected test_receive test_receive_bare
-    test_same_bytes test_same_bytes_reflected test_scopes test_threads test_traces test_wide_records)
+set(linking test_buffer test_buffer_bare test_damaged_messages test_debug test_ends_program test_evolution test_fixed
+    test_handshake test_held_scopes test_libraries test_model test_no_memory test_operations test_operations_bare
+    test_operations_reflected test_receive test_receive_bare test_same_bytes test_same_bytes_reflected test_scopes
+    test_threads test_traces test_wide_records)
 set(XBUFFER_2X_DIR ${PROJECT_SOURCE_DIR} CACHE PATH "The checkout of 2.x that the tests of the public interface also run on")
 option(XBUFFER_TEST_2X "Run the tests of the public interface on 2.x too" ON)
 
@@ -33,15 +34,17 @@ function(xbuffer_public_heap target)
     endif()
 endfunction()
 
-# xbuffer_public_test(NAME [SOURCE file] [NEW_ONLY] [TRANSACT | DELTA] [HEAP] [BARE | REFLECTED] [ARGUMENTS argument...])
+# xbuffer_public_test(NAME [SOURCE file] [NEW_ONLY] [TRANSACT | DELTA] [HEAP] [BARE | REFLECTED] [EXTENSIONS target...]
+#                     [ARGUMENTS argument...])
 #   SOURCE    NAME.cpp if it is left out
 #   NEW_ONLY  about something that 2.x does not have
 #   TRANSACT  uses the extension, DELTA this one and deltas; the others are built with the core alone
 #   HEAP      uses heap.hpp
 #   BARE      without exceptions and without RTTI, as many clients build
 #   REFLECTED without XBUFFER_RECORD lines, where the compiler has C++26 reflection
+#   EXTENSIONS  of the new library that 2.x has nothing to compare with
 function(xbuffer_public_test name)
-    cmake_parse_arguments(test "NEW_ONLY;TRANSACT;DELTA;HEAP;BARE;REFLECTED" "SOURCE" "ARGUMENTS" ${ARGN})
+    cmake_parse_arguments(test "NEW_ONLY;TRANSACT;DELTA;HEAP;BARE;REFLECTED" "SOURCE" "ARGUMENTS;EXTENSIONS" ${ARGN})
     if(NOT test_SOURCE)
         set(test_SOURCE ${name}.cpp)
     endif()
@@ -60,6 +63,9 @@ function(xbuffer_public_test name)
     endif()
     target_link_libraries(${name} PRIVATE XBuffer::core $<$<BOOL:${test_TRANSACT}>:XBuffer::transact>
                                           $<$<BOOL:${test_DELTA}>:XBuffer::delta>)
+    foreach(extension IN LISTS test_EXTENSIONS)
+        target_link_libraries(${name} PRIVATE XBuffer::${extension})
+    endforeach()
     if(NOT MSVC)
         target_compile_options(${name} PRIVATE -Wpedantic -Wshadow ${conversion})
     endif()
@@ -109,6 +115,9 @@ target_compile_definitions(test_debug PRIVATE XBUFFER_DEBUG=1)
 xbuffer_public_test(test_deltas DELTA HEAP)
 xbuffer_public_test(test_ends_program NEW_ONLY HEAP)
 xbuffer_public_test(test_ends_program_transact SOURCE test_ends_program.cpp NEW_ONLY TRANSACT HEAP)
+xbuffer_public_test(test_evolution NEW_ONLY EXTENSIONS evolution)
+xbuffer_public_test(test_fixed NEW_ONLY EXTENSIONS fixed evolution)
+xbuffer_public_test(test_handshake NEW_ONLY EXTENSIONS handshake evolution)
 xbuffer_public_test(test_held_scopes NEW_ONLY HEAP)
 xbuffer_public_test(test_model)
 xbuffer_public_test(test_no_memory NEW_ONLY HEAP)
@@ -186,7 +195,7 @@ target_compile_definitions(test_two_files PRIVATE FUNCTION=main)
 target_compile_definitions(test_settings_differ PRIVATE FUNCTION=main XBUFFER_DEBUG=2)
 foreach(target IN ITEMS test_second_file test_two_files test_settings_differ)
     xbuffer_public_options(${target})
-    target_link_libraries(${target} PRIVATE XBuffer::core)
+    target_link_libraries(${target} PRIVATE XBuffer::core XBuffer::evolution XBuffer::fixed XBuffer::handshake)
 endforeach()
 add_test(NAME test_two_files COMMAND test_two_files)
 if(MSVC OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
