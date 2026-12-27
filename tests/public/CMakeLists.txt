@@ -10,21 +10,16 @@ set(linking test_buffer test_buffer_bare test_damaged_messages test_debug test_e
 set(XBUFFER_2X_DIR ${PROJECT_SOURCE_DIR} CACHE PATH "The checkout of 2.x that the tests of the public interface also run on")
 option(XBUFFER_TEST_2X "Run the tests of the public interface on 2.x too" ON)
 
+# The tests count in 64 bits, which is only right on 64-bit hosts: no warnings about conversions on others. tests/api compiles
+# the headers with them everywhere.
 function(xbuffer_public_options target)
     target_compile_features(${target} PRIVATE cxx_std_20)
     if(MSVC)
-        target_compile_options(${target} PRIVATE /W3 /bigobj)
+        target_compile_options(${target} PRIVATE /W3 /bigobj $<$<EQUAL:${CMAKE_SIZEOF_VOID_P},4>:/wd4244>)
     else()
         target_compile_options(${target} PRIVATE -Wall -Wextra)
     endif()
 endfunction()
-
-# The tests count in 64 bits, which is only right on 64-bit hosts. tests/api compiles the headers with this warning everywhere.
-if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 4)
-    set(conversion /wd4244)
-elseif(NOT MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8)
-    set(conversion -Wconversion)
-endif()
 
 # The heap of the library in the hands of the test, where the linker can do that: heap.hpp.
 function(xbuffer_public_heap target)
@@ -69,9 +64,8 @@ function(xbuffer_public_test name)
         target_link_libraries(${name} PRIVATE XBuffer::${extension})
     endforeach()
     if(NOT MSVC)
-        target_compile_options(${name} PRIVATE -Wpedantic -Wshadow)
+        target_compile_options(${name} PRIVATE -Wpedantic -Wshadow $<$<EQUAL:${CMAKE_SIZEOF_VOID_P},8>:-Wconversion>)
     endif()
-    target_compile_options(${name} PRIVATE ${conversion})
     if(test_BARE)
         xbuffer_disable_exceptions(${name})
         target_compile_options(${name} PRIVATE $<IF:$<BOOL:${MSVC}>,/GR-,-fno-rtti>)
