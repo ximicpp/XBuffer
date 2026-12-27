@@ -1,0 +1,91 @@
+// verify(): a buffer has the content of the model, whichever way it is read or sent, and what the library made of its
+// memory is right, as tests/format/checker.hpp sees it.
+//
+// The content of a message comes from content_of(), its type in the words of the checker from describe(const T*); game.hpp has
+// both for the message that most tests use.
+#pragma once
+
+#include "../format/checker.hpp"
+#include "game.hpp"
+#include "support.hpp"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace test {
+
+inline constexpr std::size_t LARGE_LIMIT = std::size_t{1} << 26;
+
+// The records for game::Marked are exchanged with players.
+template <class T>
+inline constexpr bool IS_MARKED = false;
+template <template <class> class R>
+inline constexpr bool IS_MARKED<R<game::Marked>> = true;
+
+// A message at an address that view() takes.
+class Aligned {
+public:
+    explicit Aligned(std::string_view message) : mBytes((message.size() + 7) / 8), mSize(message.size()) {
+        std::copy(message.begin(), message.end(), reinterpret_cast<char*>(mBytes.data()));
+    }
+    std::span<const std::byte> bytes() const { return std::as_bytes(std::span(mBytes)).first(mSize); }
+
+private:
+    std::vector<std::uint64_t> mBytes;
+    std::size_t mSize;
+};
+
+inline std::string_view text_of(lib::XBytes bytes) {
+    return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
+}
+
+template <class T>
+checker::Value content_in(const lib::XBuffer<T>& buffer) {
+    return buffer.read([](const T& root) { return content_of(root); });
+}
+
+template <class T>
+std::string packed(const lib::XBuffer<T>& buffer) {
+    std::string message;
+    EXPECT(buffer.pack(message));
+    return message;
+}
+
+// What borrow() gives is an image of the content.
+template <class T>
+void verify_image(const std::string_view image, const checker::Value& content) {
+#if TEST_ON_2X
+    (void)image, (void)content;
+#else
+    static const checker::Message TYPE = describe(static_cast<const T*>(nullptr));
+    const checker::Image seen = checker::check_image(TYPE, lib::fingerprint<T>(), image, IS_MARKED<T>);
+    EXPECT_THAT(seen.faults.empty(), seen.faults.empty() ? "" : seen.faults[0]);
+    EXPECT(seen.content == content);
+#endif
+}
+
+template <class T, class Model>
+void verify(lib::XBuffer<T>& buffer, const Model& model) {
+    const checker::Value content = content_of(model);
+    EXPECT(content_in(buffer) == content);
+    const std::string message = packed(buffer);
+    EXPECT(message.size() <= buffer.pack_room());
+    const Aligned aligned(message);
+    const auto view = lib::XReceiver<lib::XLink::untrusted>(LARGE_LIMIT).template view<T>(aligned.bytes());
+    EXPECT(view && content_of(*view) == content);
+#if !TEST_ON_2X
+    static const checker::Message TYPE = describe(static_cast<const T*>(nullptr));
+    EXPECT(checker::pack(TYPE, lib::fingerprint<T>(), content) == message);
+#endif
+    const lib::XWire wire = buffer.borrow();
+    REQUIRE(wire);
+    EXPECT(ON_2X || wire.size() == buffer.size_bytes());
+    verify_image<T>(text_of(wire), content);
+}
+
+}  // namespace test

@@ -195,7 +195,7 @@ private:
     friend class XReceiver;
 
     const T* mRoot = nullptr;
-    XStatus mStatus;
+    XStatus mStatus = XErrc::wrong_type;
 };
 
 template <class T>
@@ -244,9 +244,14 @@ public:
     template <class T>
     XView<T> view(XBytes message) const {
         XView<T> result;
+        if (const XErrc error = refused(message, mLimit); error != XErrc::ok) {
+            result.mStatus = error;
+            return result;
+        }
         auto view = inner(mLimit).template view<T>(message);
         if (view) {
             result.mRoot = &**view;
+            result.mStatus = XErrc::ok;
         } else {
             result.mStatus = detail::code_of(view.error().code);
         }
@@ -273,14 +278,18 @@ private:
     static auto inner(std::size_t limit) {
         return ::xbuffer::XReceiver<LINK>(::xbuffer::maximum_capacity(std::max<std::size_t>(limit, 4096)));
     }
+    // 2.x has other codes for these.
+    static XErrc refused(XBytes message, std::size_t limit) {
+        return message.size() < 32 ? XErrc::damaged : message.size() > limit ? XErrc::over_limit : XErrc::ok;
+    }
     // 2.x empties the target when a message is refused, the new library leaves it alone.
     template <class T>
     static XStatus load_into(XBuffer<T>& target, XBytes message, std::size_t limit) {
         if (target.open()) {
             return XErrc::busy;
         }
-        if (message.size() > limit) {
-            return XErrc::over_limit;
+        if (const XErrc error = refused(message, limit); error != XErrc::ok) {
+            return error;
         }
         const std::size_t own = target.limit();
         typename XBuffer<T>::Inner received;
@@ -307,12 +316,18 @@ public:
     T& append(const XVector<T>& vector) {
         return write(vector).emplace_back();
     }
-    template <class T>
-    T& insert(const XVector<T>& vector, const T* at) {
-        return *write(vector).emplace(at);
+    template <class T, class At>
+    T& insert(const XVector<T>& vector, At at) {
+        auto& list = write(vector);
+        const auto index = static_cast<std::uint32_t>(at - vector.begin());
+        list.emplace_back();
+        for (std::uint32_t i = list.size() - 1; i != index; --i) {
+            list.swap(i, i - 1);
+        }
+        return list[index];
     }
-    template <class T>
-    void erase(const XVector<T>& vector, const T* at) {
+    template <class T, class At>
+    void erase(const XVector<T>& vector, At at) {
         write(vector).erase(at);
     }
     template <class T, class P>
