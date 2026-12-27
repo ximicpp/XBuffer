@@ -57,6 +57,10 @@ This will be 3.0.0: the entries marked **Incompatible** change the stable interf
 - Moved: the headers of experimental add-ons are in `experimental/`. Write `#include "experimental/xbuffer_hash_map.hpp"` or
   `"experimental/xbuffer_delta_changes.hpp"`, in a checkout and in an installed package. `xbuffer_csharp.hpp` is in `csharp/`; an installed package has it beside `xbuffer.hpp`, as before.
 - Changed: the storage part alone, `XBuffer::storage`, needs C++20. It was C++17.
+- Fixed: a buffer that is moved inside its own `edit()`, `read()`, `build()` or `transact()` may now be destroyed there, as a
+  `std::vector` of buffers does with its elements when it grows. The end of the scope used the freed object: `edit()` could
+  return false for a change that worked, or change a byte of memory that was in use again. A failure after such a move is
+  now recorded in the buffer that has the content.
 - Fixed on a big-endian sender: a delta of a baseline with `XDeltaRecord::touches` missed leftover bytes in the padding of a
   container that then grew in place. The replica differed from the sender there, in unused capacity only, and with
   `digest = true` it refused a good delta.

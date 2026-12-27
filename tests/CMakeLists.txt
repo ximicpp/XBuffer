@@ -54,10 +54,11 @@ endforeach()
 
 # Without exceptions, as many clients build.
 foreach(test
-        test_array_fields test_automatic_emission test_big_endian_refusals test_borrowed_send test_compact_limit
-        test_container_ranges test_control_blocks test_dangling_reports test_delta_changes test_delta_format
-        test_delta_small test_delta_sync test_delta_touch_levels test_element_order test_engine_macros
-        test_enum_support test_error_message test_fixed_message test_free_directory_room test_free_directory_size
+        test_array_fields test_automatic_emission test_big_endian_refusals test_borrowed_send
+        test_buffer_leaves_scope test_compact_limit test_container_ranges test_control_blocks
+        test_dangling_reports test_delta_changes test_delta_format test_delta_small test_delta_sync
+        test_delta_touch_levels test_element_order test_engine_macros test_enum_support test_error_message
+        test_fixed_message test_free_directory_room test_free_directory_size
         test_free_run_emission test_fresh_fast_paths test_hash_map test_implicit_padding
         test_inplace_receive test_layout_before_growth test_lower_bound_index test_no_exceptions
         test_ordinary_records test_pin_quarantine test_pin_scope_emit test_portable test_proxy_copy
