@@ -3,7 +3,6 @@
 add_executable(test_native_core test_native_core.cpp)
 target_link_libraries(test_native_core PRIVATE xbuffer_core xbuffer_headers)
 add_test(NAME test_native_core COMMAND test_native_core)
-set_target_properties(test_native_core PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin/$<CONFIG>)  # with the DLL
 set_tests_properties(test_native_core PROPERTIES LABELS "csharp")
 
 # Both libraries of the C# tests (../Tests.csproj) side by side in
