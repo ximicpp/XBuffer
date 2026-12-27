@@ -188,15 +188,11 @@ XBUFFER_INLINE T& XVector<T>::emplace_back() {
     // The size is stored last: then a loop has it in a register.
     const std::uint32_t size = mHead.size;
     const std::uint64_t word = mHead.word();
-    if (Head::has_room(word)) [[likely]] {
-        std::byte* const data = mHead.roomy_data(word);
-        if (size < room_at(data)) [[likely]] {
-            T& element = make_new<T>(data + std::size_t{size} * sizeof(T));
-            mHead.size = size + 1;
-            return element;
-        }
+    std::byte* data = mHead.roomy_data(word);
+    if (!Head::has_room(word) || size >= room_at(data)) [[unlikely]] {
+        data = make_room_for_one(mHead, table(), word);
     }
-    T& element = make_new<T>(make_room_for_one(mHead, table(), word) + std::size_t{size} * sizeof(T));
+    T& element = make_new<T>(data + std::size_t{size} * sizeof(T));   // once: then the compiler knows that its lists are empty
     mHead.size = size + 1;
     return element;
 }
