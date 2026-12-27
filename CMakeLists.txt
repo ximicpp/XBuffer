@@ -48,6 +48,7 @@ add_library(xbuffer_common INTERFACE)
 add_library(XBuffer::xbuffer ALIAS xbuffer_common)
 set_target_properties(xbuffer_common PROPERTIES EXPORT_NAME xbuffer)
 xbuffer_configure_interface(xbuffer_common)
+add_subdirectory(include)
 
 # ---------------------------------------------------------------- the project's own programs
 
@@ -87,6 +88,7 @@ endif()
 if(XBUFFER_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
+    add_subdirectory(tests/api)
     add_subdirectory(csharp/tests)
 endif()
 if(XBUFFER_BUILD_EXAMPLES)

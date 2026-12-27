@@ -1,0 +1,148 @@
+// What must not compile. Each case is one build with -DCASE_<name>; CMakeLists.txt has the error it must print.
+// -DCASE_none builds, which shows that the other cases fail for their reason only.
+#include <xbuffer/ext/delta.hpp>
+#include <xbuffer/ext/evolution.hpp>
+#include <xbuffer/ext/transact.hpp>
+#include <xbuffer/xbuffer.hpp>
+
+#include <cstdint>
+#include <string>
+#include <string_view>
+
+using namespace xbuffer;
+
+struct Hero {
+    std::uint32_t id;
+    XString name;
+};
+struct Unit {
+    std::uint64_t id;
+    std::int64_t gold;
+    XVector<Hero> heroes;
+    XMap<std::uint32_t, std::int32_t> items;
+};
+XBUFFER_RECORD(Hero, id, name)
+XBUFFER_RECORD(Unit, id, gold, heroes, items)
+XBUFFER_MESSAGE(Unit, "test.Unit")
+
+#ifdef CASE_float_key
+struct FloatKey {
+    XMap<float, int> map;
+};
+FloatKey float_key;
+#endif
+#ifdef CASE_bool_key
+struct BoolKey {
+    XMap<bool, int> map;
+};
+BoolKey bool_key;
+#endif
+#ifdef CASE_no_record
+struct Unlisted {
+    int value;
+};
+XBUFFER_MESSAGE(Unlisted, "test.Unlisted")
+static_assert(fingerprint<Unlisted>() != 0);
+#endif
+#ifdef CASE_no_message
+static_assert(fingerprint<Hero>() != 0);
+#endif
+#ifdef CASE_bad_name
+XBUFFER_MESSAGE(Hero, "not a name")
+#endif
+#ifdef CASE_open_enum
+enum Open { one, two };
+struct OpenEnum {
+    Open value;
+};
+XBUFFER_RECORD(OpenEnum, value)
+XBUFFER_MESSAGE(OpenEnum, "test.OpenEnum")
+static_assert(fingerprint<OpenEnum>() != 0);
+#endif
+#ifdef CASE_pointer
+struct Pointer {
+    const char* value;
+};
+XBUFFER_RECORD(Pointer, value)
+XBUFFER_MESSAGE(Pointer, "test.Pointer")
+static_assert(fingerprint<Pointer>() != 0);
+#endif
+#ifdef CASE_evolved_size
+struct Larger {
+    std::uint32_t id;
+    XString name;
+    std::uint32_t level;
+};
+XBUFFER_RECORD(Larger, id, name, level)
+XBUFFER_EVOLVES(Larger, Hero)
+#endif
+
+void use(XBuffer<Unit>& unit, const XBuffer<Unit>& constant, const XReceiver<XLink::trusted>& receiver,
+         XDeltaSender<Unit>& sender, std::string& text) {
+#ifdef CASE_none
+    (void)unit.edit([](Unit& u) { u.heroes[0] = u.heroes[1]; });
+    (void)transact(unit, [](const Unit& u, XWriter& w) { return (w.write(u.gold) -= 1) >= 0; });
+    text = unit.read([](const Unit& u) { return std::string(u.heroes[0].name); });
+    (void)constant.pack(text);
+    (void)receiver.view<Unit>(text);
+    (void)sender.next(unit, text);
+#endif
+#ifdef CASE_copy_out
+    (void)unit.edit([](Unit& u) { Hero hero = u.heroes[0]; (void)hero; });
+#endif
+#ifdef CASE_copy_string
+    (void)unit.edit([](Unit& u) { auto name = u.heroes[0].name; (void)name; });
+#endif
+#ifdef CASE_copy_buffer
+    XBuffer<Unit> other = constant;
+#endif
+#ifdef CASE_copy_sender
+    XDeltaSender<Unit> other = sender;
+#endif
+#ifdef CASE_edit_result
+    (void)unit.edit([](Unit& u) { return u.id != 0; });
+#endif
+#ifdef CASE_read_view
+    (void)unit.read([](const Unit& u) { return u.heroes[0].name.view(); });
+#endif
+#ifdef CASE_read_pointer
+    (void)unit.read([](const Unit& u) { return u.heroes.begin(); });
+#endif
+#ifdef CASE_read_reference
+    (void)unit.read([](const Unit& u) -> const Hero& { return u.heroes[0]; });
+#endif
+#ifdef CASE_read_writes
+    unit.read([](const Unit& u) { u.items[3] = 1; });
+#endif
+#ifdef CASE_const_borrow
+    (void)constant.borrow();
+#endif
+#ifdef CASE_const_edit
+    (void)constant.edit([](Unit&) {});
+#endif
+#ifdef CASE_temporary_view
+    (void)receiver.view<Unit>(std::string("bytes"));
+#endif
+#ifdef CASE_erase_index
+    (void)unit.edit([](Unit& u) { u.heroes.erase(0); });
+#endif
+#ifdef CASE_const_key
+    (void)unit.edit([](Unit& u) { u.items.begin()->first = 3; });
+#endif
+#ifdef CASE_transact_undeclared
+    (void)transact(unit, [](const Unit& u, XWriter&) { u.gold -= 1; return true; });
+#endif
+#ifdef CASE_transact_result
+    (void)transact(unit, [](const Unit& u, XWriter& w) { w.write(u.gold) -= 1; });
+#endif
+#ifdef CASE_transact_temporary
+    (void)transact(unit, [](const Unit& u, XWriter& w) { w.write(u.gold - 1); return true; });
+#endif
+#ifdef CASE_transact_erase_index
+    (void)transact(unit, [](const Unit& u, XWriter& w) { w.erase(u.heroes, 0); return true; });
+#endif
+#ifdef CASE_ignored_status
+    unit.edit([](Unit& u) { u.id = 1; });
+#endif
+    (void)unit, (void)constant, (void)receiver, (void)sender, (void)text;
+}
