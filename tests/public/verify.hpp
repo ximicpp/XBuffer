@@ -6,6 +6,7 @@
 #pragma once
 
 #include "../format/checker.hpp"
+#include "byte_order.hpp"
 #include "game.hpp"
 #include "support.hpp"
 
@@ -56,15 +57,17 @@ std::string packed(const lib::XBuffer<T>& buffer) {
     return message;
 }
 
-// What borrow() gives is an image of the content.
+// What borrow() gives is an image of the content, and can be sent and received as it is.
 template <class T>
 void verify_image(const std::string_view image, const checker::Value& content) {
 #if TEST_ON_2X
     (void)image, (void)content;
 #else
     static const checker::Message TYPE = describe(static_cast<const T*>(nullptr));
-    const checker::Image seen = checker::check_image(TYPE, lib::fingerprint<T>(), image, IS_MARKED<T>);
+    const std::string sent = to_wire<T>(std::string(image));
+    const checker::Image seen = checker::check_image(TYPE, lib::fingerprint<T>(), sent, IS_MARKED<T>);
     EXPECT_THAT(seen.faults.empty(), seen.faults.empty() ? "" : seen.faults[0]);
+    EXPECT(from_wire<T>(sent) == image);
     EXPECT(seen.content == content);
 #endif
 }
@@ -79,7 +82,7 @@ void verify_content(lib::XBuffer<T>& buffer, const checker::Value& content) {
     EXPECT(view && content_of(*view) == content);
 #if !TEST_ON_2X
     static const checker::Message TYPE = describe(static_cast<const T*>(nullptr));
-    EXPECT(checker::pack(TYPE, lib::fingerprint<T>(), content) == message);
+    EXPECT(checker::pack(TYPE, lib::fingerprint<T>(), content) == to_wire<T>(message));
 #endif
     const lib::XWire wire = buffer.borrow();
     REQUIRE(wire);
