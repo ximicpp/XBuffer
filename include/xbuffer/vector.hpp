@@ -244,16 +244,20 @@ XBUFFER_INLINE void XVector<T>::pop_back() noexcept {
     using namespace image;
     const std::uint32_t size = mHead.size - 1;
     std::byte* const data = mHead.data();
+    if (holds_too_much(mHead, data, table(), size)) [[unlikely]] {
+        return remove_tail_slowly(mHead, table(), size);
+    }
     std::byte* const last = data + std::size_t{size} * sizeof(T);
-    release_below_one<elements_of<XVector>()>(last);
+    if constexpr (!is_plain()) {
+        mHead.size = size;   // before the calls, so that nothing has to be kept for it
+        release_below_one<elements_of<XVector>()>(last);
+    }
     if (sizeof(T) <= 64 || gives_up_zeros(&mHead)) {   // up to 64 bytes it is cheaper than to find out
         std::memset(last, 0, sizeof(T));
     }
-    if (holds_too_much(mHead, data, table(), size)) [[unlikely]] {
-        mHead.size = size;
-        give_back(mHead, table(), size + 1);
+    if constexpr (is_plain()) {
+        mHead.size = size;   // last, as in emplace_back()
     }
-    mHead.size = size;   // last, as in emplace_back()
 }
 
 template <class T>

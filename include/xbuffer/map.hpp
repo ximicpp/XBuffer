@@ -159,7 +159,10 @@ public:
     XBUFFER_INLINE friend Iterator operator+(difference_type n, Iterator at) noexcept { return at += n; }
     XBUFFER_INLINE friend Iterator operator-(Iterator at, difference_type n) noexcept { return at -= n; }
     XBUFFER_INLINE friend difference_type operator-(const Iterator& a, const Iterator& b) noexcept {
-        return (a.mPlace - b.mPlace) / a.stride();
+        // Two constants to divide by: a division by stride() takes as long as half a search.
+        const difference_type bytes = a.mPlace - b.mPlace;
+        constexpr difference_type ENTRY = sizeof(Entry), SIGN = -std::max<difference_type>(signpost(), 1);
+        return a.at_sign() ? bytes / SIGN : bytes / ENTRY;
     }
     XBUFFER_INLINE friend bool operator==(const Iterator& a, const Iterator& b) noexcept { return a.mPlace == b.mPlace; }
     XBUFFER_INLINE friend std::strong_ordering operator<=>(const Iterator& a, const Iterator& b) noexcept { return a - b <=> 0; }
