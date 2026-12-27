@@ -127,6 +127,10 @@ TEST_CLIENT_MESSAGE(game::Unit<game::Marked>, "test.Unit")
 
 namespace test {
 
+// A model without content. GCC 13 for Windows crashes if `Model{}` is the argument of a function.
+template <class Model>
+inline const Model EMPTY{};
+
 template <class T>
 inline constexpr bool IS_SPARE = false;
 template <auto N>

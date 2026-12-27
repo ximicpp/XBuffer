@@ -12,6 +12,8 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -173,7 +175,12 @@ public:
 private:
     static void need(bool ok, const char* what) {
         if (!ok) {
+#if defined(__cpp_exceptions)
             throw std::invalid_argument(std::string("checker: ") + what);
+#else
+            std::fprintf(stderr, "checker: %s\n", what);
+            std::abort();
+#endif
         }
     }
     static TypePtr record_of(std::vector<Field> fields) {
@@ -810,7 +817,7 @@ inline Image check_image(const Message& message, u64 type, std::string_view byte
 
 // The compact form of a content: the only bytes that pack() may write for it.
 inline std::string pack(const Message& message, u64 type, const Value& content) {
-    std::string out(HEADER + round_up(message.root->size, 8), '\0');
+    std::string out(static_cast<std::size_t>(HEADER + round_up(message.root->size, 8)), '\0');
     const auto put = [&](const auto& self, const Type& t, std::size_t at, const Value& v) -> void {
         switch (t.kind) {
             case Kind::record:
@@ -838,7 +845,7 @@ inline std::string pack(const Message& message, u64 type, const Value& content) 
                 } else {
                     write_exact_head(out, at, out.size(), static_cast<u32>(v.bytes.size()));
                     out += v.bytes;
-                    out.resize(round_up(out.size() + 1, 8));
+                    out.resize(static_cast<std::size_t>(round_up(out.size() + 1, 8)));
                 }
                 break;
             case Kind::vector:
@@ -849,7 +856,7 @@ inline std::string pack(const Message& message, u64 type, const Value& content) 
                 const Type& element = t.entry ? *t.entry : *t.element;
                 const std::size_t data = out.size();
                 write_exact_head(out, at, data, static_cast<u32>(v.parts.size()));
-                out.resize(round_up(data + u64{element.size} * v.parts.size(), 8));
+                out.resize(static_cast<std::size_t>(round_up(data + u64{element.size} * v.parts.size(), 8)));
                 for (std::size_t i = 0; i != v.parts.size(); ++i) {
                     self(self, element, data + i * element.size, v.parts[i]);
                 }

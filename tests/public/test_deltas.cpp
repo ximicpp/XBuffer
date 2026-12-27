@@ -135,7 +135,7 @@ private:
                 break;
             }
             case 8:
-                EXPECT(mBuffer.reserve(below(50000)));
+                EXPECT(mBuffer.reserve(static_cast<std::size_t>(below(50000))));
                 break;
             case 9:
                 EXPECT(mBuffer.borrow());
@@ -192,7 +192,7 @@ private:
     void send() {
         std::string frame;
         if (below(4) == 0) {  // into memory that is too small, and then large enough
-            std::vector<std::byte> bytes(below(200));
+            std::vector<std::byte> bytes(static_cast<std::size_t>(below(200)));
             lib::XDeltaFrame result = mSender.next_into(mBuffer, bytes);
             if (!result) {
                 EXPECT(result.status().code() == XErrc::no_space && result.size() > bytes.size());
@@ -384,7 +384,7 @@ void sizes() {
         copy.takes(next(sender, buffer), model);
         if (items < 100) {
             EXPECT(buffer.clear());
-            copy.takes(next(sender, buffer), Model{});
+            copy.takes(next(sender, buffer), test::EMPTY<Model>);
         }
     }
     test::gWhere.clear();
@@ -567,7 +567,7 @@ void refused_frames() {
             EXPECT(target->apply(first) == XErrc::ok);
         }
         if (target->apply(damaged) != XErrc::ok) {
-            target->model = whole ? Model{} : small;
+            target->model = whole ? test::EMPTY<Model> : small;
             test::verify(target->buffer, target->model);
         }
     }

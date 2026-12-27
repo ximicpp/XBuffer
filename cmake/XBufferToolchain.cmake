@@ -71,20 +71,26 @@ function(xbuffer_check_toolchain)
     message(STATUS "XBuffer builds as C++${XBUFFER_CXX_STANDARD}")
 endfunction()
 
+# What a program needs to use C++26 reflection.
+function(xbuffer_configure_reflection target)
+    target_compile_features(${target} INTERFACE cxx_std_26)
+    target_compile_options(${target} INTERFACE ${XBUFFER_REFLECTION_OPTIONS})
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        target_link_options(${target} INTERFACE -stdlib=libc++)
+        if(IS_DIRECTORY "${XBUFFER_CLANG_DIR}/include/c++/v1")
+            target_include_directories(${target} SYSTEM INTERFACE
+                "$<BUILD_INTERFACE:${XBUFFER_CLANG_DIR}/include/c++/v1>")
+        endif()
+        target_link_directories(${target} INTERFACE "$<BUILD_INTERFACE:${XBUFFER_CLANG_DIR}/lib>")
+    endif()
+endfunction()
+
 # Everything a program needs to include the headers.
 function(xbuffer_configure_interface target)
     target_link_libraries(${target} INTERFACE Threads::Threads)
     target_compile_features(${target} INTERFACE cxx_std_${XBUFFER_CXX_STANDARD})
     if(XBUFFER_CXX_STANDARD STREQUAL "26")
-        target_compile_options(${target} INTERFACE ${XBUFFER_REFLECTION_OPTIONS})
-        if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-            target_link_options(${target} INTERFACE -stdlib=libc++)
-            if(IS_DIRECTORY "${XBUFFER_CLANG_DIR}/include/c++/v1")
-                target_include_directories(${target} SYSTEM INTERFACE
-                    "$<BUILD_INTERFACE:${XBUFFER_CLANG_DIR}/include/c++/v1>")
-            endif()
-            target_link_directories(${target} INTERFACE "$<BUILD_INTERFACE:${XBUFFER_CLANG_DIR}/lib>")
-        endif()
+        xbuffer_configure_reflection(${target})
     elseif(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
         # __VA_OPT__ in XBUFFER_RECORD needs the conforming preprocessor.
         target_compile_options(${target} INTERFACE /Zc:preprocessor /Zc:__cplusplus /permissive-)

@@ -156,6 +156,10 @@ void good_images_are_sound(std::uint64_t seed) {
     }
 }
 
+void add_4_gib(image::Head& head) {
+    head.set_word(head.word() + (std::uint64_t{1} << 32));
+}
+
 // An image from a trusted link is damaged in one place.
 void damage_is_found() {
     Buffer buffer;
@@ -190,10 +194,10 @@ void damage_is_found() {
          [](Message& unit, image::Header&, auto head) { head(&unit.steps)->size = 100; }},
         {"an empty list with a size", [](Message& unit, image::Header&, auto head) { head(&unit.items)->size = 1; }},
         {"a block that is not in the message",
-         [](Message& unit, image::Header&, auto head) { head(&unit.steps)->high = 1; }},
+         [](Message& unit, image::Header&, auto head) { add_4_gib(*head(&unit.steps)); }},
         {"a block at a wrong place",
          [](Message& unit, image::Header&, auto head) { head(&unit.lines)->set_word(head(&unit.lines)->word() + 4); }},
-        {"a list below a list", [](Message& unit, image::Header&, auto head) { head(&unit.lines[0])->high = 7; }},
+        {"a list below a list", [](Message& unit, image::Header&, auto head) { add_4_gib(*head(&unit.lines[0])); }},
         {"numbers as keys in disorder",
          [](Message& unit, image::Header&, auto) { const_cast<std::int16_t&>(unit.counts.begin()->first) = 3; }},
         {"texts as keys in disorder",
@@ -220,10 +224,13 @@ void damage_is_found() {
 }  // namespace
 
 int main(int argc, char** argv) {
+    test::gRun = [](const char* name) {
+        test::run_case(ENDS_PROGRAM, name, false);
+        test::run_case(STALE, name, false);
+        return test::run_case(HINTS, name);
+    };
     if (argc > 1) {
-        test::run_case(ENDS_PROGRAM, argv[1], false);
-        test::run_case(STALE, argv[1], false);
-        return test::run_case(HINTS, argv[1]);
+        return test::gRun(argv[1]);
     }
     test::expect_no_mistake(argv[0]);
     good_images_are_sound(1);

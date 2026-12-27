@@ -27,7 +27,10 @@ class XOptional;
 template <std::uint32_t N>
 struct XSpare {
     static_assert(N > 0, "XSpare: it needs at least one byte");
-    std::array<std::byte, N> bytes{};
+    // Not std::byte or unsigned char: an array of those may hold any object, so GCC would take every write for one that
+    // changes any field of the record. It then copies the fields one by one and reads the heads again in each loop.
+    enum class Byte : std::uint8_t {};
+    std::array<Byte, N> bytes{};
 };
 
 namespace image {

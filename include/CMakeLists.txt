@@ -26,3 +26,7 @@ xbuffer_header_target(delta transact)
 xbuffer_header_target(handshake core)
 xbuffer_header_target(evolution core)
 xbuffer_header_target(fixed core)
+if(XBUFFER_CXX_STANDARD STREQUAL "26")   # only a compiler with C++26 reflection can use it
+    xbuffer_header_target(reflection core)
+    xbuffer_configure_reflection(XBuffer_REFLECTION)
+endif()
