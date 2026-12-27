@@ -190,7 +190,8 @@ void rich_edits(const std::vector<plain::RichCharacter>& data) {
 }
 
 // The read and write loop of the CppCon 2024 talk.
-void flat_edits(const cc24::stdm::Character& data) {
+void flat_edits(cc24::stdm::Character data) {
+    data.name.append(bench::distance(8), 'x');   // moves all that comes behind it, also within a cache line
     using Message = model::Character;
     const auto ops = cc24::make_ops();
     Object<Message> object(ROOM);
