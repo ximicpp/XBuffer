@@ -4,6 +4,7 @@
 #include <xbuffer/xbuffer.hpp>
 
 #include <cstddef>
+#include <cstring>
 #include <string>
 #include <utility>
 
@@ -37,7 +38,8 @@ public:
     void send(std::string& out) {
         const xbuffer::XWire wire = mBuffer.borrow();
         check(bool(wire));
-        out.assign(reinterpret_cast<const char*>(wire.data()), wire.size());
+        out.resize(wire.size());   // like 2.x, which copies without the detour through std::string::assign()
+        std::memcpy(out.data(), wire.data(), wire.size());
     }
     bool load(const std::string& message) {
         return bool(xbuffer::XReceiver<xbuffer::XLink::trusted>(LIMIT).load(mBuffer, message));
