@@ -193,8 +193,8 @@ XBUFFER_NOINLINE bool grow(Head& head, const Table& element, std::uint64_t neede
     }
     std::uint64_t bytes = round_up(wanted * element.size);
     if (bytes >= LARGE_BLOCK && need != Need::exact && is_temporary(scope, bytes)) {
-        // It is left behind at the end of the scope. So room that is not used costs no memory, but every copy on the way to
-        // the final size does.
+        // This memory is not kept after the scope. So room that is not used costs little, but every copy on the way to the
+        // final size does.
         wanted = std::max(4 * std::uint64_t{capacity}, needed);
         bytes = round_up(wanted * element.size);
     }
