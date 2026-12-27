@@ -87,17 +87,26 @@ struct Link {
     std::string message;
 };
 template <class T>
-using Links = std::array<Link<T>, 8>;
+class Links {
+public:
+    // For messages of up to `bytes`.
+    explicit Links(std::size_t bytes) {
+        for (std::size_t i = 0; i != mLinks.size(); ++i) {
+            mLinks[i].message = bench::message_at(bytes, i % 4 * 16);
+        }
+    }
+    Link<T>& of_run(std::size_t i) { return mLinks[i / 1024 % mLinks.size()]; }
+    auto begin() { return mLinks.begin(); }
+    auto end() { return mLinks.end(); }
 
-template <class T>
-Link<T>& link_of_run(Links<T>& links, std::size_t i) {
-    return links[i / 1024 % links.size()];
-}
+private:
+    std::array<Link<T>, 8> mLinks;
+};
 
 template <class T>
 void pack_cell(const char* name, Links<T>& links) {
     cell(name, [&](std::size_t i) {
-        Link<T>& link = link_of_run(links, i);
+        Link<T>& link = links.of_run(i);
         link.sender.pack(link.message);
         keep(link.message.data());
     });
@@ -116,7 +125,7 @@ void small() {
     std::string message;
     object.send(message);
     bench::size("small.image", message.size());
-    Links<World> links;
+    Links<World> links(1024);
     for (Link<World>& link : links) {
         link.sender.copy_from(object);
     }
@@ -136,14 +145,14 @@ void small() {
         keep(&object);
     });
     cell("small.send_recv", [&](std::size_t i) {
-        Link<World>& link = link_of_run(links, i);
+        Link<World>& link = links.of_run(i);
         link.sender.send(link.message);
         need(link.receiver.load(link.message), "load");
         keep(&link);
     });
     pack_cell("small.pack", links);
     // No strings: most of the time is what pack() needs for any message, however short.
-    Links<model::Numbers> numbers;
+    Links<model::Numbers> numbers(1024);
     for (Link<model::Numbers>& link : numbers) {
         link.sender.edit([](model::Numbers& n) {
             for (std::uint32_t i = 0; i != 20; ++i) {

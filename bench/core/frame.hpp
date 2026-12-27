@@ -11,6 +11,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -61,6 +62,38 @@ inline bool gPlaced = false;
 inline std::size_t distance(std::size_t step) { return gPlaced ? gPlaces() % (4096 / step) * step : 0; }
 // Moves what is allocated on the heap afterwards.
 inline void move_heap() { keep(std::malloc(distance(16) + 8)); }
+
+// A string with room for `bytes` that begins `place` bytes behind a cache line and, if it is short, lies in one page. The heap
+// gives each string a place by luck, and with it a copy of a whole message a time that differs by a third.
+inline std::string message_at(std::size_t bytes, std::size_t place) {
+    static std::vector<std::string> others;  // they stay, or the heap would give the same place again
+    for (std::size_t i = 0;; ++i) {
+        std::string string;
+        string.reserve(bytes);
+        const std::size_t in_page = reinterpret_cast<std::uintptr_t>(string.data()) % 4096;
+        if (in_page % 64 == place && (bytes > 2048 || in_page + bytes <= 4096)) {
+            return string;
+        }
+        need(i != 1000, "a place for a message");
+        others.push_back(std::move(string));
+        keep(std::malloc(8 + i % 4 * 16));
+    }
+}
+
+// Four strings at the four places the heap has, which take turns.
+class Messages {
+public:
+    explicit Messages(std::size_t bytes) {
+        for (std::size_t i = 0; i != mStrings.size(); ++i) {
+            mStrings[i] = message_at(bytes, i * 16);
+        }
+    }
+    // Every 64 runs the next one: a run then mostly finds it in the first cache, and 256 runs have used all four.
+    std::string& of_run(std::size_t i) { return mStrings[i / 64 % mStrings.size()]; }
+
+private:
+    std::array<std::string, 4> mStrings;
+};
 
 inline void size(const std::string& name, std::size_t bytes) {
     if (gMode == Mode::sizes) {
