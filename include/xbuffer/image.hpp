@@ -1,6 +1,6 @@
-// What the core offers to extensions: buffers, scopes and content without their C++ type. No application includes this.
+// What the core offers to extensions: buffers and scopes without their C++ type. No application includes this.
 // docs/rewrite/API.md, "Hooks", says which extension uses what. The description of types is in type.hpp, the structs of the
-// message in format.hpp.
+// message in format.hpp, and content without its C++ type in ext/untyped_content.hpp.
 #pragma once
 
 #include <xbuffer/xbuffer.hpp>
@@ -9,19 +9,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <span>
-#include <string_view>
 
 namespace xbuffer::image {
-
-// ---------------------------------------------------------------- types known only at run time
-
-// The table of a description made at run time, or null without memory. The description has to outlive the table.
-const Table* make_table(const Message& message) noexcept;
-const Table* make_table(const Type& record) noexcept;
-void drop_table(const Table* table) noexcept;
-// The elements of the container at this offset of a record: of a map its entries, a record {first, second}.
-const Table& element_table(const Table& record, std::uint32_t offset) noexcept;
 
 // ---------------------------------------------------------------- a buffer
 
@@ -89,8 +78,7 @@ XBUFFER_INLINE std::byte* open_same_image(Buffer& buffer) noexcept {
 XErrc clear(Buffer& buffer) noexcept;
 XErrc reserve(Buffer& buffer, std::size_t bytes) noexcept;
 XErrc copy(Buffer& target, const Buffer& source) noexcept;
-XErrc load(Buffer& target, XBytes message, XLink link, std::size_t limit) noexcept;
-XErrc prepare(Incoming& incoming, Buffer& reuse, std::size_t bytes, XLink link, std::size_t limit) noexcept;
+XErrc prepare(Incoming& incoming, Buffer& reuse, std::size_t bytes) noexcept;
 XErrc commit(Incoming& incoming, Buffer& target, std::size_t actual) noexcept;
 XWire pack_into(const Buffer& buffer, std::byte* out, std::size_t bytes) noexcept;
 // What pack() would write now. Exact, and it works inside a scope: a transaction compares it with the limit.
@@ -260,27 +248,5 @@ XBUFFER_NOINLINE void give_up(Scope& scope) noexcept {
     current_scope() = scope.outer;
     leave_memory(buffer);
 }
-
-// ---------------------------------------------------------------- content, inside an open scope
-
-// `head` is the head of a container and `element` the table of its elements; for a map these are the entries, and the caller
-// keeps them in order.
-// The first of the new elements, which are all zeros: a caller with a C++ type writes its default values.
-std::byte* insert(Head& head, const Table& element, std::uint32_t at, std::uint32_t count);
-void erase(Head& head, const Table& element, std::uint32_t at, std::uint32_t count) noexcept;
-void reserve(Head& head, const Table& element, std::size_t count);
-// `at` is where the key is, or where it belongs.
-bool find_key(const Head& head, const Table& entry, const void* key, std::uint32_t& at) noexcept;
-void set_string(Head& head, std::string_view text);
-std::string_view string_at(const Head& head) noexcept;
-const std::byte* elements_at(const Head& head) noexcept;
-void assign(void* to, const void* from, const Table& record);
-void clear(void* value, const Table& record) noexcept;  // all zeros
-
-// ---------------------------------------------------------------- checks
-
-XErrc inspect(XBytes message, const Table& table, XLink link, std::size_t limit) noexcept;
-// One record without containers: bool and optional are 0 or 1, a missing value and the padding are 0.
-bool inspect_value(const void* value, const Table& record) noexcept;
 
 }  // namespace xbuffer::image

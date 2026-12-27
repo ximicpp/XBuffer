@@ -6,6 +6,7 @@
 #include <xbuffer/ext/fixed.hpp>
 #include <xbuffer/ext/handshake.hpp>
 #include <xbuffer/ext/transact.hpp>
+#include <xbuffer/ext/untyped_content.hpp>
 #include <xbuffer/image.hpp>
 
 int FUNCTION() {
