@@ -192,13 +192,14 @@ XBUFFER_INLINE auto XMap<K, V>::at(std::uint32_t index) const noexcept -> iterat
 // there on the processor sees how it goes on.
 template <class K, class V>
 XBUFFER_INLINE auto XMap<K, V>::begin() noexcept -> iterator {
-    const iterator first = at(0);
-    if (first.at_sign()) {
+    std::byte* const data = const_cast<std::byte*>(std::as_const(mHead).data());  // as in end(): computed once for both
+    if (has_signs()) [[unlikely]] {
         for (int line = 0; line != 8; ++line) {
-            XBUFFER_PREFETCH(mHead.data() + 64 * line);
+            XBUFFER_PREFETCH(data + 64 * line);
         }
+        return at(0);
     }
-    return first;
+    return {image::address_of(data), data};
 }
 template <class K, class V>
 XBUFFER_INLINE auto XMap<K, V>::begin() const noexcept -> const_iterator {
