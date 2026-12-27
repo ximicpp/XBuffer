@@ -18,6 +18,8 @@
 
 namespace xbuffer {
 
+class XWriter;   // of transact(): it finds a key before the map changes
+
 // Integers and enums are ordered by their number, strings by their bytes, records field by field.
 template <class K, class V>
 class XMap {
@@ -68,6 +70,7 @@ public:
     void clear() noexcept;
 
 private:
+    friend class XWriter;
     XMap(const XMap&) noexcept = default;  // private: a container cannot leave its buffer
 
     static constexpr const image::Table& table() { return image::elements_of<XMap>(); }
