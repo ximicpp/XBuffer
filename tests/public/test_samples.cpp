@@ -7,8 +7,8 @@
 #include "samples.hpp"
 #include "verify.hpp"
 
-#ifndef XBUFFER_BIG_ENDIAN   // fixed messages are not converted, deltas not yet
 #include <xbuffer/ext/delta.hpp>
+#ifndef XBUFFER_BIG_ENDIAN   // fixed messages are not converted
 #include <xbuffer/ext/fixed.hpp>
 #endif
 #include <xbuffer/ext/handshake.hpp>
@@ -317,6 +317,7 @@ void fixed_messages() {
         read_fixed<Move2<Lib>>(name);
     }
 }
+#endif
 
 // ---------------------------------------------------------------- deltas
 
@@ -371,7 +372,7 @@ void write_stream() {
         std::string bytes;
         EXPECT(sender.next(buffer, bytes));
         write(frame_name(i) + ".delta", bytes);
-        write(frame_name(i) + ".packed", test::packed(buffer));
+        write(frame_name(i) + ".packed", test::to_wire<Town<Lib>>(test::packed(buffer)));
     }
 }
 
@@ -412,7 +413,8 @@ void read_stream() {
     for (std::size_t i = 0; i != std::size(STREAM); ++i) {
         test::gWhere = frame_name(i);
         change(model, STREAM[i]);
-        const std::string frame = contents(frame_name(i) + ".delta"), packed = contents(frame_name(i) + ".packed");
+        const std::string frame = contents(frame_name(i) + ".delta");
+        const std::string packed = test::from_wire<T>(contents(frame_name(i) + ".packed"));
         EXPECT(receiver.apply(buffer, frame, test::LARGE_LIMIT));
         EXPECT(test::content_in(buffer) == test::content_of(model));
         EXPECT(test::packed(buffer) == packed);
@@ -436,7 +438,6 @@ void deltas() {
     read_stream<Lib>();
     read_stream<Marked>();
 }
-#endif
 
 }  // namespace
 
@@ -453,7 +454,7 @@ int main(int argc, char** argv) {
     handshake();
 #ifndef XBUFFER_BIG_ENDIAN
     fixed_messages();
-    deltas();
 #endif
+    deltas();
     return test::finish("test_samples");
 }

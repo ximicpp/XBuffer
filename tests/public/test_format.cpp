@@ -5,14 +5,15 @@
 #include "samples.hpp"
 #include "verify.hpp"
 
-#ifndef XBUFFER_BIG_ENDIAN   // fixed messages are not converted, deltas not yet
 #include <xbuffer/ext/delta.hpp>
+#ifndef XBUFFER_BIG_ENDIAN   // fixed messages are not converted
 #include <xbuffer/ext/fixed.hpp>
 #endif
 #include <xbuffer/ext/handshake.hpp>
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -184,6 +185,8 @@ const std::string UNIT_MESSAGE = bytes_of(
     "09 00 00 00 01 00 00 00 01 00 02 00 00 03 00 00 01 00 00 00 16 73 68 6f 72 74 00 00 00 00 00 00 "
     "02 00 00 00 0d 00 00 00 00 00 00 00 13 00 00 00 61 20 6e 6f 74 65 20 74 68 61 74 20 69 73 20 6c 6f 6e 67 00 00 00 00 00");
 
+std::string wire(const lib::XBuffer<example::Unit>& buffer) { return test::to_wire<example::Unit>(test::packed(buffer)); }
+
 void messages() {
     const checker::Message type = checker::parse(UNIT);
     EXPECT(checker::fingerprint(type) == 0xaefb138b3023c1ca && lib::fingerprint<example::Unit>() == 0xaefb138b3023c1ca);
@@ -192,7 +195,7 @@ void messages() {
     EXPECT(checker::pack(type, checker::fingerprint(type), seen.content) == UNIT_MESSAGE);
     lib::XBuffer<example::Unit> unit;
     EXPECT(unit.edit([](example::Unit& root) { fill(root); }));
-    EXPECT(test::to_wire<example::Unit>(test::packed(unit)) == UNIT_MESSAGE);
+    EXPECT(wire(unit) == UNIT_MESSAGE);
 }
 
 #ifndef XBUFFER_BIG_ENDIAN
@@ -240,6 +243,7 @@ void fixed_messages() {
     fixed<Move1<Lib>>();
     fixed<Move2<Lib>>();
 }
+#endif
 
 // ---------------------------------------------------------------- deltas
 
@@ -305,7 +309,7 @@ void the_example() {
     EXPECT(reader.apply(whole) == Answer::ok && reader.image() == UNIT_MESSAGE);
     lib::XBuffer<example::Unit> buffer;
     lib::XDeltaReceiver<example::Unit> receiver;
-    EXPECT(receiver.apply(buffer, whole, checker::MAX_USED) && test::packed(buffer) == UNIT_MESSAGE);
+    EXPECT(receiver.apply(buffer, whole, checker::MAX_USED) && wire(buffer) == UNIT_MESSAGE);
     for (const ByHand& frame : FRAMES) {
         test::gWhere = frame.what;
         std::string bytes = start + bytes_of(frame.bytes);
@@ -318,14 +322,15 @@ void the_example() {
     message[32] = 8;   // what these frames have changed: the id and the second number of the path
     message[82] = 7;
     message[83] = 4;
-    EXPECT(test::packed(buffer) == message);
+    EXPECT(wire(buffer) == message);
     EXPECT(checker::pack(type, fingerprint, checker::check_image(type, fingerprint, reader.image(), false).content) == message);
 
     // What the library writes for the example.
     lib::XBuffer<example::Unit> unit;
     lib::XDeltaSender<example::Unit> sender;
     std::string frame;
-    EXPECT(lib::XReceiver<XLink::trusted>(UNIT_MESSAGE.size()).load(unit, UNIT_MESSAGE) && sender.next(unit, frame));
+    const std::string message_here = test::from_wire<example::Unit>(UNIT_MESSAGE);
+    EXPECT(lib::XReceiver<XLink::trusted>(message_here.size()).load(unit, message_here) && sender.next(unit, frame));
     EXPECT(unit.edit([](example::Unit& root) { root.path[1] = 0x0405; }) && sender.next(unit, frame));
     EXPECT(frame.size() == 18 && frame.substr(0, 4) == start.substr(0, 4) && frame.substr(12) == bytes_of(FRAMES[0].bytes));
 }
@@ -370,7 +375,11 @@ void deltas(std::uint32_t seed) {
                 lib::XBuffer<T> copy;
                 EXPECT(copy.copy_from(received));
                 lib::XDeltaReceiver<T> receiver_copy = receiver;
-                same_answer(receiver_copy.apply(copy, damaged, checker::MAX_USED).code(), code(reader_copy.apply(damaged)));
+                const XErrc got = receiver_copy.apply(copy, damaged, checker::MAX_USED).code();
+                const XErrc expected = code(reader_copy.apply(damaged));
+                if (std::endian::native == std::endian::little || expected != XErrc::ok || got != XErrc::damaged) {
+                    same_answer(got, expected);   // to convert the image, other hosts also look for its blocks
+                }
             });
             test::gWhere = "after damaged frames";
         }
@@ -379,7 +388,7 @@ void deltas(std::uint32_t seed) {
             same_answer(code(late.apply(frame)), i < 10 ? XErrc::need_whole : XErrc::ok);   // it has no frame yet
         };
         send();
-        const std::string image(test::text_of(town.borrow()));   // which can move everything
+        const std::string image = test::to_wire<T>(std::string(test::text_of(town.borrow())));   // which can move everything
         EXPECT(sender.next(town, frame));
         send();
         EXPECT(reader.image() == image);
@@ -393,7 +402,6 @@ void deltas(std::uint32_t seed) {
     const checker::DeltaReader::Uses& uses = reader.inverting();
     EXPECT(std::accumulate(uses.begin(), uses.end(), checker::u64{0}) > 100);
 }
-#endif
 
 }  // namespace
 
@@ -402,10 +410,10 @@ int main() {
     hellos();
 #ifndef XBUFFER_BIG_ENDIAN
     fixed_messages();
+#endif
     the_example();
     for (std::uint32_t seed = 1; seed != 5; ++seed) {
         deltas(seed);
     }
-#endif
     return test::finish("test_format");
 }
