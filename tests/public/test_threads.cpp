@@ -143,8 +143,9 @@ Saver<Marked> gSecond;
 thread_local Saver<Message> tFirst;
 thread_local Saver<Marked> tSecond;
 
+// With MinGW GCC before 16 the memory of a thread_local object is gone before its destructor runs: GCC bug 80816.
 #if defined(__MINGW32__) && defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 16
-constexpr bool THREADS_END_WELL = false;  // the memory of a thread_local object is gone before its destructor runs: GCC bug 80816
+constexpr bool THREADS_END_WELL = false;
 #else
 constexpr bool THREADS_END_WELL = true;
 #endif

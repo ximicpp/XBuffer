@@ -19,7 +19,8 @@ namespace {
 using Model = game::Unit<game::Std>;
 using Random = test::Random;
 
-constexpr std::uint64_t PACKED = 0x2e049c5ff8865c09;   // hash of all packed messages; it changes with the format and with random_change.hpp
+// The hash of all packed messages. It changes with the format and with random_change.hpp.
+constexpr std::uint64_t PACKED = 0x2e049c5ff8865c09;
 constexpr int MESSAGES = 60;   // of each of the two types
 constexpr int CHANGES = 40;    // from one message to the next
 

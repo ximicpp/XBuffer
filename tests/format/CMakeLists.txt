@@ -6,8 +6,10 @@ function(xbuffer_format_program name)
     if(MSVC)
         target_compile_options(${name} PRIVATE /W3)
     else()
-        # The programs count in 64 bits, which is only right on 64-bit hosts.
-        target_compile_options(${name} PRIVATE -Wall -Wextra -Wpedantic -Wshadow $<$<EQUAL:${CMAKE_SIZEOF_VOID_P},8>:-Wconversion>)
+        target_compile_options(${name} PRIVATE -Wall -Wextra -Wpedantic -Wshadow)
+        if(CMAKE_SIZEOF_VOID_P EQUAL 8)   # the programs count in 64 bits, which is only right on 64-bit hosts
+            target_compile_options(${name} PRIVATE -Wconversion)
+        endif()
     endif()
     set_target_properties(${name} PROPERTIES COMPILE_WARNING_AS_ERROR ON)
 endfunction()
