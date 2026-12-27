@@ -103,7 +103,7 @@ inline const MadeType& make_type(const Type& type, const std::byte* start = null
     if (type.kind == Kind::map) {
         made.entries = table_of(entry_size(type), [&](auto& sink) { show_entry(made.type, sink); });
         const bool text = type.element->kind == Kind::string;
-        if (made.entries.slot_count > (text ? 1 : 0)) {
+        if (made.entries.slot_count > (text ? 1u : 0u)) {
             made.entries.signpost = signpost_size(text ? 8 : type.element->size);
         }
     }
