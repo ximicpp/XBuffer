@@ -136,7 +136,7 @@ XBUFFER_INLINE std::byte* last_not_above(std::byte* first, std::uint32_t count, 
         return choose(not_above(next), next, from);
     };
     std::ptrdiff_t step = stride * (std::ptrdiff_t{1} << (31 ^ std::countl_zero((count - 1) | 1u)));
-    std::byte* place = step_if(first, std::ptrdiff_t{count} * stride - step);
+    std::byte* place = step_if(first, static_cast<std::ptrdiff_t>(count) * stride - step);
     while (step != stride) {
         step >>= 1;
         place = step_if(place, step);
