@@ -307,7 +307,7 @@ What the core offers to extensions, in `image.hpp`, `type.hpp` and `format.hpp`,
 | --- | --- |
 | `Type`, `Field`, `Message` and `type_of<T>()`: the description, a constant in C++ | reflection fills it; big endian, C#, fixed messages, debuggers read it |
 | `make_table()`, `element_table()`: the same types at run time | C# |
-| `EvolvesFrom<T>`: which fields the fingerprint covers | evolution |
+| `EVOLVES_FROM<T>`: which fields the fingerprint covers | evolution |
 | `buffer_of()`, `bytes_of()`, `lay_out()`, `open_image()`: the image, to read and to write | delta, big endian |
 | `message_of()`, `fingerprint_of()`: which message a buffer holds | delta, C# |
 | `change_of()`: the same number means the same bytes; every change gives a new one, unique in the process | delta |

@@ -46,6 +46,15 @@ struct Member {
 template <class T>
 struct Record;
 
+// T of Record<T>. The macros stand inside namespace xbuffer::image, where the name of a user's type, such as Table, can mean
+// a type of this library: they use the name only in Record<T> itself, and Argument<Record> after that.
+template <class R>
+struct Argument;
+template <class T>
+struct Argument<Record<T>> {
+    using type = T;
+};
+
 // One specialization per message: `static constexpr std::string_view value`.
 template <class T>
 struct MessageName;
@@ -57,9 +66,9 @@ inline constexpr bool TO_PLAYERS = false;
 
 // The version before T, or void. Set by XBUFFER_EVOLVES (xbuffer/ext/evolution.hpp).
 template <class T>
-struct EvolvesFrom {
-    using type = void;
-};
+inline constexpr std::type_identity<void> EVOLVES_FROM{};
+template <class T>
+using VersionBefore = typename decltype(EVOLVES_FROM<T>)::type;
 
 // A name is 1 to 255 printable ASCII characters, without spaces.
 constexpr bool is_name(std::string_view name) {
@@ -269,9 +278,9 @@ struct Described {
                           "bit-fields, no packing and no alignas");
             result.count = static_cast<std::uint32_t>(Fields::value.size());
             result.fields = Fields::value.data();
-            if constexpr (!std::is_void_v<typename EvolvesFrom<T>::type>) {
+            if constexpr (!std::is_void_v<VersionBefore<T>>) {
                 result.evolves = true;
-                result.evolves_from = &Described<typename EvolvesFrom<T>::type>::type;
+                result.evolves_from = &Described<VersionBefore<T>>::type;
             }
         }
         if constexpr (kind == Kind::vector || kind == Kind::map || kind == Kind::optional || kind == Kind::array) {
@@ -531,9 +540,10 @@ constexpr std::uint64_t fingerprint() {
 #define XBUFFER_RECORD(T, ...)                                    \
     template <>                                                   \
     struct xbuffer::image::Record<T> {                            \
+        using Self = ::xbuffer::image::Argument<Record>::type;    \
         template <class F>                                        \
         static constexpr void each(F&& f) {                       \
-            XBUFFER_FOR_EACH(XBUFFER_MEMBER, T, __VA_ARGS__)      \
+            XBUFFER_FOR_EACH(XBUFFER_MEMBER, Self, __VA_ARGS__)   \
         }                                                         \
     };
 

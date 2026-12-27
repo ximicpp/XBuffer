@@ -21,7 +21,7 @@ foreach(header IN LISTS headers)
     list(APPEND alone ${CMAKE_CURRENT_BINARY_DIR}/${name}.cpp)
 endforeach()
 xbuffer_api_objects(api_headers ${alone})
-xbuffer_api_objects(api_samples samples/gameserver.cpp samples/map_server.cpp types.cpp)
+xbuffer_api_objects(api_samples samples/gameserver.cpp samples/map_server.cpp names.cpp types.cpp)
 xbuffer_api_objects(api_fingerprints ../format/fingerprints.cpp)
 
 # CASE|ERROR: the build of refused.cpp with -DCASE_<CASE> prints ERROR; `none` builds.

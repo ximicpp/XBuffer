@@ -7,10 +7,8 @@
 
 // NEW is the version after OLD; both have their XBUFFER_RECORD line above. Every version names only the one before it. In
 // NEW a field that OLD does not have reads as 0 when the message comes from an old program.
-#define XBUFFER_EVOLVES(NEW, OLD)                                                                   \
-    template <>                                                                                     \
-    struct xbuffer::image::EvolvesFrom<NEW> {                                                       \
-        static_assert(sizeof(NEW) == sizeof(OLD) && alignof(NEW) == alignof(OLD),                   \
-                      "XBUFFER_EVOLVES: the new version has the size and alignment of the old one"); \
-        using type = OLD;                                                                           \
-    };
+#define XBUFFER_EVOLVES(NEW, OLD)                                                               \
+    static_assert(sizeof(NEW) == sizeof(OLD) && alignof(NEW) == alignof(OLD),                   \
+                  "XBUFFER_EVOLVES: the new version has the size and alignment of the old one"); \
+    template <>                                                                                 \
+    inline constexpr std::type_identity<OLD> xbuffer::image::EVOLVES_FROM<NEW>{};
