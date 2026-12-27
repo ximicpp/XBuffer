@@ -86,7 +86,7 @@ XBUFFER_NOINLINE XErrc prepare(Incoming& incoming, Buffer& reuse, std::size_t by
     if (!provide(reuse, least)) {
         return XErrc::no_memory;
     }
-    set_written(reuse, reuse.header().used, 0);
+    set_written(reuse, 0);
     incoming.memory = std::move(reuse);
     incoming.memory.limit = limit;
     incoming.size = static_cast<std::uint32_t>(bytes);
@@ -111,14 +111,15 @@ XBUFFER_NOINLINE XErrc commit(Incoming& incoming, Buffer& target, std::size_t ac
     // The network can have written more than the message.
     std::memset(memory.data + actual, 0, incoming.size - actual);
     memory.zeroed = std::max(memory.zeroed, incoming.size);
-    const bool clean = memory.table->message->to_players;
-    if (clean && (memory.header().flags & CLEAN) == 0) [[unlikely]] {
+    memory.used = static_cast<std::uint32_t>(actual);
+    memory.dead = memory.header().dead;
+    if (memory.clean && (memory.header().flags & CLEAN) == 0) [[unlikely]] {
         // From a program without the mark: it can have removed content between the blocks.
         if (!tidy(memory, Form::growing, true)) {
             return XErrc::no_memory;
         }
     }
-    set_flags(memory, clean);
+    set_flags(memory, memory.clean);
     memory.change = next_change();
     memory.limit = target.limit;
     target = std::move(memory);

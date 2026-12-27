@@ -57,7 +57,7 @@ XBUFFER_INLINE std::uint64_t next_change() noexcept {
 inline constexpr std::uint32_t FIRST_ROOM = 960;            // of a buffer whose size nobody has given
 inline constexpr std::uint32_t MIN_ROOM_TO_REDUCE = 16384;  // a smaller buffer never gets a smaller block
 
-// The message moves to a new block. What the buffer had before is released.
+// The message moves to a new block, and `used` and `dead` stay as they are. What the buffer had before is released.
 XBUFFER_INLINE void replace_memory(Buffer& buffer, std::byte* data, std::uint32_t room, std::uint32_t zeroed) noexcept {
     if (buffer.data != nullptr) {
         buffer.release(buffer.data);
@@ -73,21 +73,25 @@ XBUFFER_INLINE void replace_memory(Buffer& buffer, std::byte* data, std::uint32_
 // Nothing is left, and the buffer is empty.
 XBUFFER_NOINLINE void drop_memory(Buffer& buffer) noexcept {
     replace_memory(buffer, nullptr, 0, 0);
+    buffer.used = 0;
+    buffer.dead = 0;
     buffer.change = 0;
     buffer.grown = false;
     buffer.reserved = false;
 }
 
-// A message of this size is written over the old one, which ends at `before`.
-XBUFFER_INLINE void set_written(Buffer& buffer, std::uint32_t before, std::uint32_t used) noexcept {
-    if (used < before && buffer.table->message->to_players) {
-        std::memset(buffer.data + used, 0, before - used);
+// A message of this size was written over the old one, which ends at buffer.used.
+XBUFFER_INLINE void set_written(Buffer& buffer, std::uint32_t used, std::uint32_t dead = 0) noexcept {
+    if (used < buffer.used && buffer.clean) {
+        std::memset(buffer.data + used, 0, buffer.used - used);
     }
     buffer.zeroed = std::max(buffer.zeroed, used);
+    buffer.used = used;
+    buffer.dead = dead;
 }
 
 inline Buffer::Buffer(const Table& type, std::size_t most) noexcept
-    : table(&type), limit(static_cast<std::uint32_t>(std::min<std::size_t>(most, MAX_USED))) {}
+    : limit(static_cast<std::uint32_t>(std::min<std::size_t>(most, MAX_USED))), clean(type.message->to_players), table(&type) {}
 XBUFFER_COLD void scope_follows(const Buffer& from, Buffer& to) noexcept {
     if (Scope* const scope = scope_of_buffer(from)) {
         scope->buffer = &to;
@@ -100,6 +104,8 @@ XBUFFER_INLINE void take_content(Buffer& from, Buffer& to) noexcept {
     to.change = std::exchange(from.change, 0);
     to.room = std::exchange(from.room, 0u);
     to.zeroed = std::exchange(from.zeroed, 0u);
+    to.used = std::exchange(from.used, 0u);
+    to.dead = std::exchange(from.dead, 0u);
     to.limit = from.limit;
     to.grown = std::exchange(from.grown, false);
     to.reserved = std::exchange(from.reserved, false);
@@ -107,7 +113,7 @@ XBUFFER_INLINE void take_content(Buffer& from, Buffer& to) noexcept {
         scope_follows(from, to);
     }
 }
-inline Buffer::Buffer(Buffer&& other) noexcept : table(other.table) { take_content(other, *this); }
+inline Buffer::Buffer(Buffer&& other) noexcept : clean(other.clean), table(other.table) { take_content(other, *this); }
 inline Buffer& Buffer::operator=(Buffer&& other) noexcept {
     if (this != &other) {
         if (is_open(*this)) [[unlikely]] {
@@ -141,6 +147,8 @@ XBUFFER_INLINE bool take_first_block(Buffer& buffer, const Table& table, std::ui
     buffer.release = &release_to_heap;
     buffer.room = static_cast<std::uint32_t>(bytes);
     buffer.zeroed = root_end(table);
+    buffer.used = root_end(table);
+    buffer.dead = 0;
     return true;
 }
 constexpr std::uint32_t first_room(const Table& table) noexcept { return std::max(FIRST_ROOM, root_end(table)); }
@@ -150,7 +158,7 @@ constexpr std::uint32_t first_room(const Table& table) noexcept { return std::ma
 // Without an open scope: the bytes that are in use. The compact form is never larger.
 XBUFFER_INLINE std::uint64_t live_bytes(const Buffer& buffer) noexcept {
     if (buffer.pieces == nullptr) [[likely]] {
-        return std::uint64_t{buffer.header().used} - buffer.header().dead;
+        return std::uint64_t{buffer.used} - buffer.dead;
     }
     std::uint64_t bytes = std::uint64_t{buffer.room} + buffer.pieces->used - buffer.pieces->dead;
     for (Piece* piece = buffer.pieces->before; piece != nullptr; piece = piece->before) {
@@ -164,7 +172,7 @@ XBUFFER_NOINLINE std::size_t size_bytes(const Buffer& buffer) noexcept {
         return root_end(*buffer.table);
     }
     if (buffer.pieces == nullptr && !is_open(buffer)) {
-        return buffer.header().used;
+        return buffer.used;
     }
     std::uint64_t bytes = buffer.room;
     for (Piece* piece = buffer.pieces; piece != nullptr; piece = piece->before) {
@@ -223,14 +231,15 @@ XBUFFER_NOINLINE bool move_content(Buffer& buffer, Form form, std::uint32_t leas
     if (data == nullptr) [[unlikely]] {
         return false;
     }
-    const bool clean = buffer.table->message->to_players;
-    const std::uint32_t used = form == Form::growing ? pack_message<Form::growing>(root_of(buffer), data, *buffer.table, clean)
-                                                     : pack_message<Form::compact>(root_of(buffer), data, *buffer.table, clean);
+    const std::uint32_t used = form == Form::growing ? pack_message<Form::growing>(root_of(buffer), data, *buffer.table, buffer.clean)
+                                                     : pack_message<Form::compact>(root_of(buffer), data, *buffer.table, buffer.clean);
     std::uint64_t room = std::max(room_after_growth(used, buffer.grown), least);
     if (room >= bound || !shorten_message(data, room)) {
         room = bound;
     }
     replace_memory(buffer, data, static_cast<std::uint32_t>(room), used);
+    buffer.used = used;
+    buffer.dead = 0;
     buffer.grown = true;
     return true;
 }
@@ -251,13 +260,11 @@ XBUFFER_NOINLINE bool tidy(Buffer& buffer, Form form, bool reduce) noexcept {
             return false;
         }
     }
-    const bool clean = buffer.table->message->to_players;
     std::byte* const out = piece->memory();
-    const std::uint32_t before = buffer.header().used;
-    const std::uint32_t used = form == Form::growing ? pack_message<Form::growing>(root_of(buffer), out, *buffer.table, clean)
-                                                     : pack_message<Form::compact>(root_of(buffer), out, *buffer.table, clean);
+    const std::uint32_t used = form == Form::growing ? pack_message<Form::growing>(root_of(buffer), out, *buffer.table, buffer.clean)
+                                                     : pack_message<Form::compact>(root_of(buffer), out, *buffer.table, buffer.clean);
     std::memcpy(buffer.data, out, used);
-    set_written(buffer, before, used);
+    set_written(buffer, used);
     drop_piece(piece);
     return true;
 }
@@ -284,7 +291,7 @@ XBUFFER_INLINE void open_scope(Scope& scope, Buffer& buffer) noexcept {
 
 // So much is not in use that it pays to lay the content out again before it is sent.
 constexpr bool is_untidy(std::uint32_t used, std::uint32_t dead) noexcept {
-    return dead > used / 4 || (dead >= 256 && dead >= used / 8);
+    return dead > used / 4 || (dead >= 1024 && dead >= used / 8);
 }
 // The same for a message that may not be sent before the next change, which can use the free blocks again.
 constexpr bool is_mostly_free(std::uint32_t used, std::uint32_t dead) noexcept { return dead > used / 4 * 3; }
@@ -394,10 +401,10 @@ XBUFFER_NOINLINE XErrc settle(Scope& scope) noexcept {
                 take_all_free(scope, true, [](std::byte*, std::uint32_t) {});
             }
         }
-    } else if (is_mostly_free(buffer.header().used, buffer.header().dead)) {
+    } else if (is_mostly_free(buffer.used, buffer.dead)) {
         static_cast<void>(tidy(buffer, Form::growing, false));   // without memory a later edit() does it
     }
-    if (buffer.pieces == nullptr && buffer.header().used <= buffer.limit) [[likely]] {
+    if (buffer.pieces == nullptr && buffer.used <= buffer.limit) [[likely]] {
         return XErrc::ok;
     }
     // Only the content counts, not the room that the library has added.
@@ -423,7 +430,7 @@ XBUFFER_NOINLINE XErrc finish_scope(Scope& scope) noexcept {
 XBUFFER_INLINE XErrc close_scope(Scope& scope) noexcept {
     current_scope = scope.outer;
     const Buffer& buffer = *scope.buffer;
-    if (scope.reach != 0 || buffer.pieces != nullptr || buffer.header().used > buffer.limit) {
+    if (scope.reach != 0 || buffer.pieces != nullptr || buffer.used > buffer.limit) {
         return finish_scope(scope);
     }
     return XErrc::ok;
@@ -438,13 +445,13 @@ XBUFFER_NOINLINE XErrc clear(Buffer& buffer) noexcept {
     if (buffer.data == nullptr) {
         return XErrc::ok;
     }
-    const std::uint32_t before = buffer.pieces == nullptr ? buffer.header().used : buffer.room;
     if (buffer.pieces != nullptr) {
-        drop_pieces(std::exchange(buffer.pieces, nullptr));   // and all of the message was in use
+        drop_pieces(std::exchange(buffer.pieces, nullptr));
+        buffer.used = buffer.room;   // all of it was in use
     }
     const std::uint32_t used = root_end(*buffer.table);
     std::memcpy(buffer.data, buffer.table->empty, used);
-    set_written(buffer, before, used);
+    set_written(buffer, used);
     buffer.change = next_change();
     return XErrc::ok;
 }
@@ -472,21 +479,20 @@ XBUFFER_NOINLINE XErrc reserve(Buffer& buffer, std::size_t bytes) noexcept {
         if (data == nullptr) {
             return XErrc::no_memory;
         }
-        const std::uint32_t used = buffer.header().used;
-        std::memcpy(data, buffer.data, used);
-        replace_memory(buffer, data, room, used);
+        std::memcpy(data, buffer.data, buffer.used);
+        replace_memory(buffer, data, room, buffer.used);
     }
     buffer.reserved = true;
     return XErrc::ok;
 }
 
 // Memory for a message of this size that replaces the content. If the result is true the old content is gone, and all that is
-// left of it is Header::used: how far it went.
+// left of it is buffer.used: how far it went.
 XBUFFER_INLINE bool provide(Buffer& buffer, std::uint64_t bytes) noexcept {
     if (bytes <= buffer.room) [[likely]] {
         if (buffer.pieces != nullptr) [[unlikely]] {
             drop_pieces(std::exchange(buffer.pieces, nullptr));
-            store(buffer.data + offsetof(Header, used), buffer.room);
+            buffer.used = buffer.room;
         }
         return true;
     }
@@ -496,7 +502,7 @@ XBUFFER_INLINE bool provide(Buffer& buffer, std::uint64_t bytes) noexcept {
         return false;
     }
     replace_memory(buffer, data, room, 0);
-    store(data + offsetof(Header, used), std::uint32_t{0});
+    buffer.used = 0;
     return true;
 }
 
@@ -505,10 +511,8 @@ XBUFFER_NOINLINE XErrc take_packed(Buffer& buffer, const std::byte* root, std::u
     if (!provide(buffer, growing_bound(live))) {
         return XErrc::no_memory;
     }
-    const std::uint32_t before = buffer.header().used;
-    const bool clean = buffer.table->message->to_players;
-    const std::uint32_t used = pack_message<Form::growing>(root, buffer.data, *buffer.table, clean);
-    set_written(buffer, before, used);
+    const std::uint32_t used = pack_message<Form::growing>(root, buffer.data, *buffer.table, buffer.clean);
+    set_written(buffer, used);
     buffer.change = next_change();
     return XErrc::ok;
 }
@@ -522,25 +526,17 @@ XBUFFER_INLINE void set_flags(Buffer& buffer, bool clean) noexcept {
 }
 
 XBUFFER_INLINE void write_message(Buffer& buffer, XBytes message, const Table& table) noexcept {
-    const bool clean = table.message->to_players;
-    const std::uint32_t size = static_cast<std::uint32_t>(message.size());
-    const std::uint32_t before = clean ? static_cast<std::uint32_t>(buffer.header().used) : 0;
-    const bool same_flags = load<Header>(message.data()).flags == (clean ? CLEAN : 0);
-    std::byte* const data = buffer.data;
-    std::memcpy(data, message.data(), message.size());
-    if (size < before) {
-        std::memset(data + size, 0, before - size);
+    const std::uint8_t flags = table.message->to_players ? CLEAN : std::uint8_t{0};
+    const Header header = load<Header>(message.data());
+    std::memcpy(buffer.data, message.data(), message.size());
+    if (header.flags != flags) {
+        buffer.header().flags = flags;
     }
-    if (!same_flags) {
-        object_at<Header>(data)->flags = clean ? CLEAN : std::uint8_t{0};
-    }
-    buffer.zeroed = std::max(buffer.zeroed, size);
+    set_written(buffer, static_cast<std::uint32_t>(message.size()), header.dead);
     buffer.change = next_change();
 }
 XBUFFER_NOINLINE XErrc replace_with_message(Buffer& buffer, XBytes message) noexcept {
-    const bool clean = buffer.table->message->to_players;
-    const std::uint8_t flags = load<Header>(message.data()).flags;
-    if (clean && (flags & CLEAN) == 0) [[unlikely]] {
+    if (buffer.clean && (load<Header>(message.data()).flags & CLEAN) == 0) [[unlikely]] {
         // From a program without the mark: it can have removed content between the blocks.
         Piece* const piece = take_piece(message.size());
         if (piece == nullptr) {
@@ -582,13 +578,11 @@ XBUFFER_NOINLINE XErrc copy(Buffer& target, const Buffer& source) noexcept {
     if (source.pieces != nullptr) {
         return take_packed(target, root_of(source), live_bytes(source));
     }
-    const std::uint32_t used = source.header().used;
-    if (!provide(target, used)) {
+    if (!provide(target, source.used)) {
         return XErrc::no_memory;
     }
-    const std::uint32_t before = target.header().used;
-    std::memcpy(target.data, source.data, used);
-    set_written(target, before, used);
+    std::memcpy(target.data, source.data, source.used);
+    set_written(target, source.used, source.dead);
     target.change = source.change;
     return XErrc::ok;
 }
@@ -596,21 +590,19 @@ XBUFFER_NOINLINE XErrc copy(Buffer& target, const Buffer& source) noexcept {
 // ---------------------------------------------------------------- sending
 
 // Can the message be sent as it lies there?
-XBUFFER_INLINE bool is_laid_out(const Buffer& buffer, const Table& table) noexcept {
-    const Header& header = buffer.header();
-    return buffer.pieces == nullptr && (!table.message->to_players || (header.flags & CLEAN) != 0) &&
-           !is_untidy(header.used, header.dead);
+XBUFFER_INLINE bool is_laid_out(const Buffer& buffer) noexcept {
+    return buffer.pieces == nullptr && !is_untidy(buffer.used, buffer.dead);
 }
-// Joins the content if it is in pieces, removes old content that came with an image of a program without the mark, and leaves
-// out the free blocks if there are many. Only this last step can fail without a consequence.
+// Joins the content if it is in pieces, and leaves out the free blocks if there are many. Only this step can fail without a
+// consequence.
 XBUFFER_NOINLINE XErrc lay_out(Buffer& buffer) noexcept {
     if (is_open(buffer)) {
         return XErrc::busy;
     }
-    if (buffer.data != nullptr && !is_laid_out(buffer, *buffer.table)) {
+    if (buffer.data != nullptr && !is_laid_out(buffer)) {
         if (tidy(buffer, Form::growing, true)) {
             buffer.change = next_change();
-        } else if (buffer.pieces != nullptr || (buffer.table->message->to_players && (buffer.header().flags & CLEAN) == 0)) {
+        } else if (buffer.pieces != nullptr) {
             return XErrc::no_memory;
         }
     }
@@ -623,11 +615,11 @@ XBUFFER_NOINLINE XWire lay_out_and_borrow(Buffer& buffer) noexcept {
     if (buffer.data == nullptr) {
         return XWire(XBytes(bytes_at(buffer.table->empty), root_end(*buffer.table)));
     }
-    return XWire(XBytes(buffer.data, buffer.header().used));
+    return XWire(XBytes(buffer.data, buffer.used));
 }
-XBUFFER_INLINE XWire borrow(Buffer& buffer, const Table& table) noexcept {
-    if (current_scope == nullptr && buffer.data != nullptr && is_laid_out(buffer, table)) [[likely]] {
-        return XWire(XBytes(buffer.data, buffer.header().used));
+XBUFFER_INLINE XWire borrow(Buffer& buffer) noexcept {
+    if (current_scope == nullptr && buffer.data != nullptr && is_laid_out(buffer)) [[likely]] {
+        return XWire(XBytes(buffer.data, buffer.used));
     }
     return lay_out_and_borrow(buffer);
 }
@@ -661,7 +653,7 @@ XBUFFER_NOINLINE XWire pack_into(const Buffer& buffer, std::byte* out, std::size
     if (needed > bytes) {
         return XWire(XErrc::no_space, static_cast<std::size_t>(needed));
     }
-    return XWire(XBytes(out, pack_message<Form::compact, Copies::tight>(root_of(buffer), out, *buffer.table, true)));
+    return XWire(XBytes(out, pack_message<Form::compact, Copies::tight>(root_of(buffer), out, *buffer.table, true, out + bytes)));
 }
 
 }  // namespace xbuffer::image

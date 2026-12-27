@@ -25,16 +25,20 @@ struct Buffer {
     Buffer& operator=(Buffer&& other) noexcept;
     ~Buffer();
 
-    const Table* table;
+    // What every edit() reads comes first, so that it is one cache line for most buffers.
     std::byte* data = nullptr;     // the message, with COPY_SLACK bytes behind it
-    Release release = nullptr;     // of the library that allocated `data`
     Piece* pieces = nullptr;       // not null: the content is in pieces, because it has grown or there was no memory to join it
-    std::uint64_t change = 0;      // the same number: the same bytes. Unique in the process
     std::uint32_t room = 0;
     std::uint32_t zeroed = 0;      // bytes behind this have not been used since they were allocated
+    std::uint32_t used = 0;        // these two are those of the header, which is often not in the cache
+    std::uint32_t dead = 0;
+    std::uint64_t change = 0;      // the same number: the same bytes. Unique in the process
     std::uint32_t limit = MAX_USED;
+    bool clean;                    // the type is marked: bytes that are given up become 0 at once
     bool grown = false;            // it has been given a larger block before
     bool reserved = false;         // reserve() decided its size
+    const Table* table;
+    Release release = nullptr;     // of the library that allocated `data`
 
     XBUFFER_INLINE Header& header() noexcept { return *object_at<Header>(data); }
     XBUFFER_INLINE const Header& header() const noexcept { return *object_at<Header>(data); }
@@ -56,8 +60,8 @@ struct Scope {
     std::byte* top;            // the next new block starts here, in the message or in the last piece,
     std::byte* end;            // and has to end here
     std::uint32_t dead;        // bytes in blocks that are not in use
+    std::uint32_t known;       // `chains` has all that are smaller than this one. If it is 0 nobody has looked at the message
     std::uint32_t unread;      // the first chain in the message that is not in `chains` yet, as an offset / 8, or 0
-    std::uint32_t known;       // `chains` has all that are smaller than this one
     bool clean;                // bytes that are given up become 0 at once
     // The list that was emptied last, and the bytes it had. It gets as many again when it is filled.
     std::uint32_t emptied_bytes;
@@ -81,7 +85,10 @@ XBUFFER_THREAD Scope* current_scope = nullptr;
 // Takes over chains of free blocks that the scope before this one has left in the message, up to the one of this size: most
 // scopes need one or two small ones.
 XBUFFER_NOINLINE void read_chains(Scope& scope, std::uint32_t wanted) noexcept {
-    const std::uint64_t used = scope.buffer->header().used;
+    const std::uint64_t used = scope.buffer->used;
+    if (scope.known == 0) {
+        scope.unread = scope.buffer->header().free;
+    }
     while (scope.unread != 0) {
         const std::uint64_t at = std::uint64_t{scope.unread} * BLOCK_ALIGN;
         if (at + BLOCK_ALIGN > used) [[unlikely]] {
@@ -107,8 +114,7 @@ XBUFFER_NOINLINE void read_chains(Scope& scope, std::uint32_t wanted) noexcept {
 }
 XBUFFER_INLINE void wake(Scope& scope) noexcept {
     const Buffer& buffer = *scope.buffer;
-    const Header& header = buffer.header();
-    scope.clean = (header.flags & CLEAN) != 0;
+    scope.clean = buffer.clean;
     scope.chained = 0;
     scope.large = 0;
     scope.emptied = nullptr;
@@ -120,11 +126,11 @@ XBUFFER_INLINE void wake(Scope& scope) noexcept {
         scope.known = CHAINS;
         return;
     }
-    scope.top = scope.message + header.used;
+    scope.top = scope.message + buffer.used;
     scope.end = scope.message + buffer.zeroed;
-    scope.dead = header.dead;
-    scope.unread = header.free;
-    scope.known = header.free != 0 ? 0 : CHAINS;
+    scope.dead = buffer.dead;
+    scope.unread = 0;
+    scope.known = buffer.dead != 0 ? 0 : CHAINS;
 }
 
 XBUFFER_INLINE bool is_within(const void* place, const std::byte* start, std::size_t bytes) noexcept {
@@ -183,7 +189,7 @@ XBUFFER_INLINE void require_scope(const void* container) noexcept {
 XBUFFER_INLINE bool gives_up_zeros(const void* container) noexcept {
     const Scope* const scope = current_scope;
     if (scope != nullptr && is_within(container, scope->message, scope->room)) [[likely]] {
-        return (object_at<Header>(scope->message)->flags & CLEAN) != 0;
+        return scope->buffer->clean;
     }
     return find_scope(container)->clean;
 }
@@ -287,13 +293,24 @@ XBUFFER_NOINLINE std::byte* take_large(Scope& scope, std::uint32_t bytes) noexce
     return nullptr;
 }
 
-// False if there is certainly no free block of this size.
-XBUFFER_INLINE bool may_have_free(const Scope& scope, std::uint64_t bytes) noexcept {
+// Is there a larger free block to take the first part of? For a small one that pays when an eighth of the message is free. In
+// pieces it never does: they will be joined.
+XBUFFER_INLINE bool may_have_larger(const Scope& scope, std::uint64_t bytes) noexcept {
     if (bytes > MAX_CHAINED) {
         return scope.large != 0;
     }
-    const std::uint32_t chain = static_cast<std::uint32_t>(bytes / BLOCK_ALIGN - 1);
-    return chain >= scope.known || (scope.chained >> chain & 1) != 0;
+    return scope.chained >> (bytes / BLOCK_ALIGN - 1) != 0 &&
+           std::uint64_t{scope.dead} * 8 >= static_cast<std::uint64_t>(scope.top - scope.message);
+}
+// False if there is certainly no free block for so many bytes.
+XBUFFER_INLINE bool may_have_free(const Scope& scope, std::uint64_t bytes) noexcept {
+    if (bytes <= MAX_CHAINED) {
+        const std::uint32_t chain = static_cast<std::uint32_t>(bytes / BLOCK_ALIGN - 1);
+        if (chain >= scope.known || (scope.chained >> chain & 1) != 0) {
+            return true;
+        }
+    }
+    return may_have_larger(scope, bytes);
 }
 
 // Takes all blocks out of the lists, with zeros where their links were, and shows them: use(block, bytes).
@@ -425,6 +442,30 @@ XBUFFER_NOINLINE std::byte* allocate_new(Scope& scope, std::uint32_t bytes, Need
     return std::exchange(scope.top, scope.top + bytes);
 }
 
+// There is a larger free block, or the message is full.
+XBUFFER_NOINLINE std::byte* allocate_slowly(Scope& scope, std::uint32_t bytes, Need need) {
+    if (bytes > MAX_CHAINED) {
+        if (std::byte* const block = scope.large != 0 ? take_large(scope, bytes) : nullptr) {
+            return block;
+        }
+    } else if (const std::uint32_t chain = bytes / BLOCK_ALIGN - 1; scope.chained >> chain != 0) {
+        // The first part of the smallest one. What a growing list leaves behind goes to its neighbors that way, and the list
+        // stays the last block, which can grow where it lies.
+        const std::uint32_t larger = chain + static_cast<std::uint32_t>(std::countr_zero(scope.chained >> chain));
+        std::byte* const block = scope.message + scope.chains[larger] * BLOCK_ALIGN;
+        const std::int64_t next = load<std::int64_t>(block);
+        scope.chains[larger] = next;
+        scope.chained &= ~(std::uint64_t{next == 0} << larger);
+        scope.dead -= bytes;
+        add_free(scope, block + bytes, (larger - chain) * BLOCK_ALIGN);
+        return block;
+    }
+    if (bytes <= static_cast<std::size_t>(scope.end - scope.top)) {
+        return std::exchange(scope.top, scope.top + bytes);
+    }
+    return allocate_new(scope, bytes, need);
+}
+
 // A block of so many bytes, a multiple of 8 and not 0. Its bytes can have any value, but they never come from elsewhere in the
 // process, and in a message of a marked type all but the first 8 are 0.
 XBUFFER_INLINE std::byte* allocate(Scope& scope, std::uint32_t bytes, Need need = Need::must) {
@@ -441,17 +482,11 @@ XBUFFER_INLINE std::byte* allocate(Scope& scope, std::uint32_t bytes, Need need 
             scope.dead -= bytes;
             return block;
         }
-    } else if (scope.large != 0) [[unlikely]] {
-        if (std::byte* const block = take_large(scope, bytes)) {
-            return block;
-        }
     }
-    if (bytes <= static_cast<std::size_t>(scope.end - scope.top)) [[likely]] {
-        std::byte* const block = scope.top;
-        scope.top += bytes;
-        return block;
+    if (!may_have_larger(scope, bytes) && bytes <= static_cast<std::size_t>(scope.end - scope.top)) [[likely]] {
+        return std::exchange(scope.top, scope.top + bytes);
     }
-    return allocate_new(scope, bytes, need);
+    return allocate_slowly(scope, bytes, need);
 }
 
 // Makes the last block longer where it lies.
@@ -478,6 +513,19 @@ XBUFFER_INLINE void release(Scope& scope, std::byte* block, std::uint32_t bytes)
     add_free(scope, block, bytes);
 }
 
+// The end of a block that stays. A few bytes are not worth a place in a chain: to find it costs a look at one free block of
+// each smaller size, which are seldom in the cache. So they are lost until the message is laid out again.
+XBUFFER_INLINE void release_tail(Scope& scope, std::byte* block, std::uint32_t bytes) noexcept {
+    if (bytes < 64 && block + bytes != scope.top) {
+        if (scope.clean) [[unlikely]] {
+            std::memset(block, 0, bytes);
+        }
+        scope.dead += bytes;
+        return;
+    }
+    release(scope, block, bytes);
+}
+
 // ---------------------------------------------------------------- the end
 
 // All content is in the message, and no large block is free: writes down for the next scope what is. Returns Header::used.
@@ -492,11 +540,14 @@ XBUFFER_INLINE std::uint32_t write_back(Scope& scope) noexcept {
         first = at;
     }
     const std::uint32_t used = static_cast<std::uint32_t>(scope.top - scope.message);
-    Header& header = scope.buffer->header();
-    header.used = used;
-    header.dead = scope.dead;
-    header.free = static_cast<std::uint32_t>(first);
-    scope.buffer->zeroed = static_cast<std::uint32_t>(scope.end - scope.message);
+    Buffer& buffer = *scope.buffer;
+    Header& header = buffer.header();
+    header.used = buffer.used = used;
+    header.dead = buffer.dead = scope.dead;
+    if (scope.known != 0) {
+        header.free = static_cast<std::uint32_t>(first);
+    }
+    buffer.zeroed = static_cast<std::uint32_t>(scope.end - scope.message);
     return used;
 }
 

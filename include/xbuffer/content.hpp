@@ -344,36 +344,61 @@ XBUFFER_INLINE std::byte* make_room_for_one(Head& head, const Table& element) {
     return data;
 }
 
-// The block of a container goes back, and what is below its elements too.
-XBUFFER_NOINLINE void clear_elements(Head& head, const Table& element) noexcept {
-    if (!head.in_block()) {
+constexpr std::uint32_t KEPT_ROOM = 256;   // bytes that a container never gives back
+// An empty list keeps a small block: it will be filled again, and finding a place in the chains for the block costs more than
+// all the rest. False: a block of exact size that is too small for a Room.
+XBUFFER_INLINE bool keep_block(Head& head, const Table& element, Extent block) noexcept {
+    std::uint32_t used = block.bytes;
+    if (head.state() == State::exact) {
+        const std::uint32_t capacity = (block.bytes - static_cast<std::uint32_t>(sizeof(Room))) / element.size;
+        if (capacity == 0) {
+            return false;
+        }
+        set_room(block.start + sizeof(Room), capacity);
+        head.point(block.start + sizeof(Room), State::roomy);
+        used = static_cast<std::uint32_t>(round_up(capacity * element.size) + sizeof(Room));
+    }
+    head.size = 0;
+    if (gives_up_zeros(&head)) {
+        std::memset(block.start + sizeof(Room), 0, used - sizeof(Room));
+    }
+    if (used != block.bytes) {
+        release_tail(scope_of(&head), block.start + used, block.bytes - used);
+    }
+    return true;
+}
+XBUFFER_NOINLINE void clear_block(Head& head, const Table& element) noexcept {
+    const Extent block = extent_of(head, element.size, 0);
+    if (block.bytes <= KEPT_ROOM + sizeof(Room) && keep_block(head, element, block)) {
         return;
     }
     Scope& scope = scope_of(&head);
-    if (element.slot_count != 0) {
-        release_below(scope, head.data(), head.size, element);
-    }
-    const Extent block = extent_of(head, element.size, 0);
     scope.emptied = &head;
     scope.emptied_bytes = capacity_of(head, head.data()) * element.size;
     release(scope, block.start, block.bytes);
     head = Head{};
+}
+// Removes all elements and what is below them. A large block goes back.
+XBUFFER_INLINE void clear_elements(Head& head, const Table& element) noexcept {
+    if (head.in_block()) {
+        if (element.slot_count != 0) {
+            release_below(scope_of(&head), head.data(), head.size, element);
+        }
+        clear_block(head, element);
+    }
 }
 
 // Elements have gone from the end: `before` were there, head.size are left. A block of exact size ends where its elements
 // end. One with room gives back what is over twice its elements when less than a quarter of it is in use: going down to half
 // and up again moves nothing.
 XBUFFER_NOINLINE void give_back(Head& head, const Table& element, std::uint32_t before) noexcept {
-    Scope& scope = scope_of(&head);
-    std::byte* const data = head.data();
     const std::uint32_t size = head.size;
     if (size == 0) {
         head.size = before;
-        const Extent block = extent_of(head, element.size, 0);
-        release(scope, block.start, block.bytes);
-        head = Head{};
-        return;
+        return clear_block(head, element);
     }
+    Scope& scope = scope_of(&head);
+    std::byte* const data = head.data();
     const bool roomy = head.state() == State::roomy;
     const std::uint32_t kept = !roomy ? size : std::max(2 * size, element.first_count);
     const std::uint32_t had = static_cast<std::uint32_t>(round_up(std::uint64_t{roomy ? room_at(data) : before} * element.size));
@@ -381,12 +406,14 @@ XBUFFER_NOINLINE void give_back(Head& head, const Table& element, std::uint32_t 
     if (rest < had) {
         if (roomy) {
             set_room(data, kept);
+            release(scope, data + rest, had - rest);
+        } else {
+            release_tail(scope, data + rest, had - rest);
         }
-        release(scope, data + rest, had - rest);
     }
 }
 XBUFFER_INLINE bool holds_too_much(const Head& head, const std::byte* data, const Table& element, std::uint32_t size) noexcept {
-    return !head.has_room() || 4 * std::uint64_t{size} + element.first_count < room_at(data);
+    return !head.has_room() || 4 * std::uint64_t{size} + KEPT_ROOM / element.size < room_at(data);
 }
 XBUFFER_INLINE void after_removal(Head& head, std::byte* data, const Table& element, std::uint32_t before) noexcept {
     if (holds_too_much(head, data, element, head.size)) [[unlikely]] {
@@ -489,6 +516,23 @@ std::uint32_t erase_elements_if(Head& head, P& predicate) {
     return read - written;
 }
 
+// Copies elements with all that is below them to the end of a message in which nothing is free, which is how a message is
+// composed from parts of others. So the content is walked through once, not first for its size. Null: no room.
+XBUFFER_NOINLINE std::byte* pack_at_top(Scope& scope, const std::byte* source, std::uint32_t size, const Table& element,
+                                        std::uint64_t bytes) noexcept {
+    std::byte* const block = scope.top;
+    if (scope.dead != 0 || bytes > static_cast<std::size_t>(scope.end - block)) {
+        return nullptr;
+    }
+    copy_block<Copies::tight>(block, source, bytes, std::uint64_t{size} * element.size);
+    std::byte* const end = pack_below<Form::compact, Copies::tight>(source, block, size, element, block + bytes, scope.end);
+    if (end == nullptr) {
+        std::memset(block, 0, static_cast<std::size_t>(scope.end - block));   // it may be of another message
+        return nullptr;
+    }
+    scope.top = end;
+    return block;
+}
 // A deep copy, from this or another message. The new content is one block for all, in the compact form.
 XBUFFER_NOINLINE void copy_elements(Head& to, const Head& from, const Table& element) {
     if (&to == &from) {
@@ -501,7 +545,7 @@ XBUFFER_NOINLINE void copy_elements(Head& to, const Head& from, const Table& ele
     }
     const std::byte* const source = from.data();
     const std::uint64_t content = std::uint64_t{size} * element.size;
-    if (element.slot_count == 0 && to.state() == State::roomy && size <= room_at(to.data())) {
+    if (element.slot_count == 0 && to.in_block() && size <= capacity_of(to, to.data())) {
         const std::uint32_t before = to.size;
         std::memcpy(to.data(), source, content);
         to.size = size;
@@ -512,16 +556,29 @@ XBUFFER_NOINLINE void copy_elements(Head& to, const Head& from, const Table& ele
         return;
     }
     const std::uint64_t bytes = round_up(content);
-    const std::uint64_t all = bytes + (element.slot_count != 0 ? compact_below(source, size, element) : 0);
-    if (all > MAX_BLOCK) [[unlikely]] {
-        fail_large_container();
-    }
-    std::byte* const block = allocate(scope_of(&to), static_cast<std::uint32_t>(all));
-    copy_block<Copies::tight>(block, source, bytes, content);
+    std::byte* block = nullptr;
     if (element.slot_count != 0) {
-        pack_below<Form::compact, Copies::tight>(source, block, size, element, block + bytes);
+        block = pack_at_top(scope_of(&to), source, size, element, bytes);
     }
-    clear_elements(to, element);
+    if (block == nullptr) {
+        const std::uint64_t all = bytes + (element.slot_count != 0 ? compact_below(source, size, element) : 0);
+        if (all > MAX_BLOCK) [[unlikely]] {
+            fail_large_container();
+        }
+        block = allocate(scope_of(&to), static_cast<std::uint32_t>(all));
+        copy_block<Copies::tight>(block, source, bytes, content);
+        if (element.slot_count != 0) {
+            pack_below<Form::compact, Copies::tight>(source, block, size, element, block + bytes, block + all);
+        }
+    }
+    if (to.in_block()) {
+        Scope& scope = scope_of(&to);
+        if (element.slot_count != 0) {
+            release_below(scope, to.data(), to.size, element);
+        }
+        const Extent old = extent_of(to, element.size, 0);
+        release(scope, old.start, old.bytes);
+    }
     to.point(block, State::exact);
     to.size = size;
 }
@@ -530,6 +587,7 @@ XBUFFER_NOINLINE void copy_elements(Head& to, const Head& from, const Table& ele
 
 XBUFFER_INLINE std::string_view string_at(const Head& head) noexcept { return text_at(bytes_at(&head)); }
 
+constexpr std::uint32_t SHORT_TEXT = 64;
 // Room for a string that has outgrown its block: it will do so again.
 constexpr std::uint64_t string_room(std::uint64_t size) noexcept {
     return round_up((size <= 64 ? size : size + size / 4) + 1);
@@ -538,35 +596,7 @@ constexpr std::uint64_t string_room(std::uint64_t size) noexcept {
 constexpr std::uint64_t string_room_to_append(std::uint64_t size) noexcept {
     return round_up(size + std::min<std::uint64_t>(size, 4096) + 1);
 }
-constexpr std::uint32_t SHORT_TEXT = 64;
 constexpr std::uint32_t KEPT_TEXT = 512;   // room that a string never gives back while it has characters
-// 1 to SHORT_TEXT characters. The places can overlap: all is read before any of it is written.
-XBUFFER_INLINE void copy_short_text(std::byte* to, const char* text, std::uint32_t size) noexcept {
-    struct Pair {
-        std::uint64_t first, second;
-    };
-    const auto both_ends = [&]<class Part>(Part) {
-        const Part a = load<Part>(reinterpret_cast<const std::byte*>(text));
-        const Part b = load<Part>(reinterpret_cast<const std::byte*>(text) + size - sizeof(Part));
-        store(to, a);
-        store(to + size - sizeof(Part), b);
-    };
-    if (size >= 8) {
-        if (size <= 16) {
-            both_ends(std::uint64_t{});
-        } else if (size <= 32) {
-            both_ends(Pair{});
-        } else {
-            both_ends(std::array<Pair, 2>{});
-        }
-    } else if (size >= 4) {
-        both_ends(std::uint32_t{});
-    } else {
-        const char middle = text[size / 2];
-        both_ends(char{});
-        to[size / 2] = static_cast<std::byte>(middle);
-    }
-}
 // Writes up to SHORT_TEXT characters into the block of a string, with zeros up to a multiple of 8. The text can be a part of
 // this very string: all of it is read before any of it is written.
 XBUFFER_INLINE void write_short_text(std::byte* to, const char* text, std::uint32_t size) noexcept {
@@ -751,7 +781,7 @@ XBUFFER_NOINLINE void append_string(Head& head, std::string_view text) {
             if (last > before) {
                 store(data + last, std::uint64_t{0});
             }
-            copy_short_text(data + before, text.data(), static_cast<std::uint32_t>(text.size()));
+            copy_short(data + before, reinterpret_cast<const std::byte*>(text.data()), text.size());
             head.size = size;
             return;
         }
