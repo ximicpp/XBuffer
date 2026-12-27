@@ -2,26 +2,16 @@
 // at what it wrote to stderr: one line of the library, and nothing of what comes after the mistake.
 //
 //   test_ends_program [CASE]
+#include "cases.hpp"
 #include "heap.hpp"
 #include "verify.hpp"
 
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
-#include <fstream>
-#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
 #include <utility>
-
-#ifdef _MSC_VER
-#include <crtdbg.h>
-#endif
-#ifndef _WIN32
-#include <sys/wait.h>
-#include <unistd.h>
-#endif
 
 namespace {
 
@@ -34,11 +24,7 @@ bool asked_and_gives_up(std::size_t) {
     return false;
 }
 
-struct Case {
-    const char* name;
-    void (*run)();
-    bool asks_handler = false;
-};
+using test::Case;
 
 const Case CASES[] = {
     // A buffer that goes away inside its own edit().
@@ -206,73 +192,27 @@ const Case CASES[] = {
 #endif
 };
 
-constexpr const char* AFTER = "the program goes on";
-
-int run_case(const char* name) {
-#ifdef _MSC_VER
-    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
-#endif
-    for (const Case& each : CASES) {
-        if (std::strcmp(each.name, name) == 0) {
-            each.run();
-        }
-    }
-    std::fprintf(stderr, "%s\n", AFTER);
-    return 0;
-}
-
-// What the case wrote to stderr, and whether it ended well.
-#ifdef _WIN32
-std::pair<std::string, bool> start(const std::string& program, const char* name) {
-    const std::string file = program + "." + name + ".txt";
-    const std::string command = "\"\"" + program + "\" " + name + " 2> \"" + file + "\"\"";
-    const bool well = std::system(command.c_str()) == 0;
-    std::string text;
-    {
-        std::ifstream stream(file);
-        text.assign(std::istreambuf_iterator<char>(stream), {});
-    }
-    std::remove(file.c_str());
-    return {text, well};
-}
-#else
-// Phones and emulators run a copy of the process, but they may not start a program again.
-std::pair<std::string, bool> start(const std::string&, const char* name) {
-    int ends[2];
-    REQUIRE(pipe(ends) == 0);
-    std::fflush(nullptr);
-    const pid_t child = fork();
-    if (child == 0) {
-        dup2(ends[1], STDERR_FILENO);
-        _exit(run_case(name));
-    }
-    close(ends[1]);
-    std::string text;
-    char part[256];
-    for (ssize_t bytes; (bytes = read(ends[0], part, sizeof part)) > 0;) {
-        text.append(part, static_cast<std::size_t>(bytes));
-    }
-    close(ends[0]);
-    int status = 1;
-    const bool well = child > 0 && waitpid(child, &status, 0) == child && status == 0;
-    return {text, well};
-}
-#endif
-
 }  // namespace
 
 int main(int argc, char** argv) {
+    test::gRun = [](const char* name) { return test::run_case(CASES, name); };
     if (argc > 1) {
-        return run_case(argv[1]);
+        return test::gRun(argv[1]);
     }
-    const auto [nothing, well] = start(argv[0], "none");
-    EXPECT_THAT(well && nothing.find(AFTER) == 0, "a program without a mistake does not end well: " + nothing);
+    test::expect_no_mistake(argv[0]);
     for (const Case& each : CASES) {
         test::gWhere = each.name;
-        const auto [text, ended_well] = start(argv[0], each.name);
+        const auto [text, ended_well] = test::start(argv[0], each.name);
+#if XBUFFER_POISON
+        // AddressSanitizer sees the reference that was kept before the library sees where the container is.
+        if ((each.name == std::string("after_edit") || each.name == std::string("in_another_edit")) && !ended_well &&
+            text.find("ERROR: AddressSanitizer: heap-use-after-free") != std::string::npos) {
+            continue;
+        }
+#endif
         const std::size_t line = text.find("XBuffer: ");
         EXPECT_THAT(!ended_well && line != std::string::npos, text);
-        EXPECT_THAT(text.find(AFTER) == std::string::npos, text);
+        EXPECT_THAT(text.find(test::AFTER) == std::string::npos, text);
         EXPECT((text.find("the handler was asked") != std::string::npos) == each.asks_handler);
         // One line that says more than that it happened.
         EXPECT_THAT(line == std::string::npos || text.find('\n', line) > line + 25, text);

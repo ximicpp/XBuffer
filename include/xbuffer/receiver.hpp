@@ -63,6 +63,10 @@ XErrc inspect(XBytes message, std::size_t limit) noexcept {
             return inspect_content<MessageLayout<T>::TABLE>(message);
         }
     } else {
+        if constexpr (XBUFFER_DEBUG != 0) {
+            // The peer is trusted, but not every program that writes images is finished.
+            return header == XErrc::ok && !is_sound(message, MessageLayout<T>::TABLE) ? XErrc::damaged : header;
+        }
         return header;
     }
 }

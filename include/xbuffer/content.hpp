@@ -461,6 +461,24 @@ XBUFFER_INLINE void remove_tail(Head& head, std::uint32_t size) noexcept {
     remove_tail_slowly(head, TABLE, size);
 }
 
+// An insert moves the entries behind the new one, so it ends the references to them. For AddressSanitizer all go to another block.
+XBUFFER_NOINLINE void leave_block([[maybe_unused]] Head& head, [[maybe_unused]] const Table& entry,
+                                  [[maybe_unused]] Outgrown& old) noexcept {
+#if XBUFFER_POISON
+    const std::uint32_t capacity = head.in_block() ? capacity_of(head, head.data()) : 0;
+    if (head.size == capacity || std::uint64_t{capacity} * entry.size > LARGE_BLOCK) {
+        return;   // it gets one anyway, or this takes too long
+    }
+    Scope& scope = scope_of(&head);
+    const Extent before = extent_of(head, entry.size, 0);
+    if (std::byte* const block = allocate(scope, before.bytes, Need::wish)) {
+        std::memcpy(block, before.start, before.bytes);
+        follow_move(block + sizeof(Room), head.size, entry, block - before.start);
+        head.point(block + sizeof(Room), State::roomy);
+        old.hold(scope, before);
+    }
+#endif
+}
 // `count` places for new elements in front of the one at `index`. What is in them is still to be written.
 template <const Table& TABLE>
 XBUFFER_INLINE std::byte* open_gap(Head& head, std::uint32_t index, std::uint32_t count, Outgrown& old) {

@@ -6,6 +6,7 @@
 #include <xbuffer/memory.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -50,36 +51,44 @@ struct Buffer {
     std::uint64_t change = 0;      // the same number: the same bytes. Unique in the process
     bool clean;                    // the type is marked: bytes that are given up become 0 at once
     bool held = false;             // the open scope can be put back: it has a Held
-    bool careful;                  // one of the two, so a block does not just go
+    bool careful;                  // a block does not just go: one of the two, or AddressSanitizer is there
     bool grown = false;            // it has been given a larger block before
     bool reserved = false;         // reserve() decided its size
     const Table* table;
     Release release = nullptr;     // of the library that allocated `data`
 
+    XBUFFER_INLINE void set_held(bool yes) noexcept {
+        held = yes;
+        careful = clean || yes || XBUFFER_POISON;
+    }
     XBUFFER_INLINE Header& header() noexcept { return *object_at<Header>(data); }
     XBUFFER_INLINE const Header& header() const noexcept { return *object_at<Header>(data); }
 };
 
-// What a scope that can be put back has on top: a transaction. It writes no byte that was in the message before, unless the
-// program does. So it cannot use old free blocks, and the old blocks that it gives up are only noted.
-struct Held {
-    Held() noexcept {}
-    Held(const Held&) = delete;
-    Held& operator=(const Held&) = delete;
-    ~Held() {
+// Blocks that can be used again only later.
+struct Noted {
+    Noted() noexcept {}
+    Noted(const Noted&) = delete;
+    Noted& operator=(const Noted&) = delete;
+    ~Noted() {
         if (blocks != few) {
-            std::free(blocks);
+            release(blocks);
         }
     }
 
-    FreeBlocks free;             // Buffer::free and Buffer::change before the scope
-    std::uint64_t change;
     Extent* blocks = few;
     std::uint32_t count = 0;
     std::uint32_t room = FEW;
-    bool lost = false;           // there was no memory to note one
+    Release release = nullptr;
     static constexpr std::uint32_t FEW = 8;
     Extent few[FEW];
+};
+// What a scope that can be put back has on top: a transaction. It writes no byte that was in the message before, unless the
+// program does. So it cannot use old free blocks, and the old blocks that it gives up are only noted.
+struct Held : Noted {
+    FreeBlocks free;             // Buffer::free and Buffer::change before the scope
+    std::uint64_t change;
+    bool lost = false;           // there was no memory to note one
 };
 
 struct Scope {
@@ -106,6 +115,10 @@ struct Scope {
     // Larger ones by powers of two. They hold addresses, and only this scope knows them.
     std::uint32_t large;       // bit i: there is a block of 2^(i + 9) bytes or more, and larger[i] is the first one
     std::byte* larger[LARGE_SIZES];
+#if XBUFFER_POISON
+    Noted poisoned;            // what was given up: nobody may touch it before the scope ends
+    std::uint64_t poisoned_bytes = 0;
+#endif
 };
 struct LargeBlock {
     std::byte* next;
@@ -113,7 +126,25 @@ struct LargeBlock {
 };
 static_assert(std::has_unique_object_representations_v<LargeBlock>);   // padding would leave bytes of the stack in a message
 
-XBUFFER_THREAD Scope* current_scope = nullptr;
+// The innermost open scope of this thread.
+#if XBUFFER_SHARED_SCOPES == 0
+XBUFFER_THREAD Scope* open_scopes = nullptr;
+XBUFFER_INLINE Scope*& current_scope() noexcept { return open_scopes; }
+#else
+extern "C" XBUFFER_SCOPES_API Scope** xbuffer_open_scopes() noexcept;
+XBUFFER_THREAD Scope** open_scopes = nullptr;
+XBUFFER_INLINE Scope*& current_scope() noexcept {
+    if (open_scopes == nullptr) [[unlikely]] {
+        open_scopes = xbuffer_open_scopes();
+    }
+    return *open_scopes;
+}
+#define XBUFFER_DEFINE_SHARED_SCOPES                                        \
+    xbuffer::image::Scope** xbuffer::image::xbuffer_open_scopes() noexcept { \
+        static constinit thread_local Scope* innermost = nullptr;           \
+        return &innermost;                                                  \
+    }
+#endif
 
 // ---------------------------------------------------------------- which scope
 
@@ -126,7 +157,7 @@ XBUFFER_NOINLINE Scope* find_scope(const void* container) noexcept {
         scope->reach = bytes;
         return scope;
     };
-    for (Scope* scope = current_scope; scope != nullptr; scope = scope->outer) {
+    for (Scope* scope = current_scope(); scope != nullptr; scope = scope->outer) {
         const Buffer& buffer = *scope->buffer;
         if (is_within(container, buffer.data, buffer.room)) {
             return found(scope, buffer.data, buffer.room);
@@ -141,7 +172,7 @@ XBUFFER_NOINLINE Scope* find_scope(const void* container) noexcept {
 }
 // The scope of the buffer that this container is in, if that needs no search.
 XBUFFER_INLINE Scope* near_scope(const void* container) noexcept {
-    Scope* const scope = current_scope;
+    Scope* const scope = current_scope();
     return scope != nullptr && is_within(container, scope->near, scope->reach) ? scope : nullptr;
 }
 XBUFFER_INLINE Scope& scope_of(const void* container) noexcept {
@@ -154,14 +185,14 @@ XBUFFER_INLINE void require_scope(const void* container) noexcept { static_cast<
 XBUFFER_INLINE bool gives_up_zeros(const void* container) noexcept { return scope_of(container).buffer->clean; }
 
 XBUFFER_NOINLINE Scope* scope_of_buffer(const Buffer& buffer) noexcept {
-    Scope* scope = current_scope;
+    Scope* scope = current_scope();
     while (scope != nullptr && scope->buffer != &buffer) {
         scope = scope->outer;
     }
     return scope;
 }
 XBUFFER_INLINE bool is_open(const Buffer& buffer) noexcept {
-    return current_scope != nullptr && scope_of_buffer(buffer) != nullptr;
+    return current_scope() != nullptr && scope_of_buffer(buffer) != nullptr;
 }
 
 // One read() of this thread. Only debug builds make it: changing a buffer inside its own read() ends the references into it.
@@ -464,6 +495,12 @@ XBUFFER_NOINLINE std::byte* allocate_new(Scope& scope, std::uint32_t bytes, Need
         }
         fail("the content of one edit() would take more than 2 GiB");
     }
+    if constexpr (XBUFFER_DEBUG != 0) {
+        static constinit std::atomic<bool> said{false};
+        if (bytes / 16 > buffer.limit) {
+            hint(said, "a container takes 16 times as much as its buffer may send; try_resize() refuses such a count from outside");
+        }
+    }
     const std::uint32_t room = buffer.pieces != nullptr ? buffer.pieces->bytes : buffer.room;
     std::uint64_t wanted = std::max<std::uint64_t>(1024, 2 * std::uint64_t{room});
     wanted = std::min(std::max<std::uint64_t>(wanted, std::bit_ceil(bytes)), left) / BLOCK_ALIGN * BLOCK_ALIGN;
@@ -562,22 +599,66 @@ XBUFFER_INLINE bool extend_block(Scope& scope, const std::byte* block_end, std::
 }
 
 // Notes a block for later. False: there is no memory for the list.
-XBUFFER_NOINLINE bool note(Held& held, std::byte* block, std::uint32_t bytes) noexcept {
-    if (held.count == held.room) {
-        const std::size_t size = held.count * sizeof(Extent);
-        Extent* const more = static_cast<Extent*>(held.blocks == held.few ? std::malloc(2 * size) : std::realloc(held.blocks, 2 * size));
+XBUFFER_NOINLINE bool note(Noted& noted, std::byte* block, std::uint32_t bytes) noexcept {
+    if (noted.count == noted.room) {
+        const std::size_t size = noted.count * sizeof(Extent);
+        Extent* const more = static_cast<Extent*>(std::malloc(2 * size));
         if (more == nullptr) {
             return false;
         }
-        if (held.blocks == held.few) {
-            std::memcpy(more, held.few, size);
+        std::memcpy(more, noted.blocks, size);
+        if (noted.blocks != noted.few) {
+            noted.release(noted.blocks);
         }
-        held.blocks = more;
-        held.room *= 2;
+        noted.blocks = more;
+        noted.release = &release_to_heap;
+        noted.room *= 2;
     }
-    held.blocks[held.count++] = {block, bytes};
+    noted.blocks[noted.count++] = {block, bytes};
     return true;
 }
+// A block that no container has any more.
+XBUFFER_INLINE void use_again(Scope& scope, std::byte* block, std::uint32_t bytes) noexcept {
+    Buffer& buffer = *scope.buffer;
+    if (is_last(scope, block + bytes)) {
+        buffer.used -= bytes;
+        return;
+    }
+    scope.other_free = true;
+    buffer.free.bytes += bytes;
+    add_free(scope, block, bytes);
+}
+
+#if XBUFFER_POISON
+XBUFFER_NOINLINE void use_poisoned_again(Scope& scope) noexcept {
+    while (scope.poisoned.count != 0) {
+        const Extent block = scope.poisoned.blocks[--scope.poisoned.count];
+        ASAN_UNPOISON_MEMORY_REGION(block.start, block.bytes);
+        scope.buffer->free.bytes -= block.bytes;
+        use_again(scope, block.start, block.bytes);
+    }
+    scope.poisoned_bytes = 0;
+}
+// Until then AddressSanitizer reports whoever still has a reference into the block. A long scope may not take any amount of
+// memory for that.
+XBUFFER_NOINLINE bool poison(Scope& scope, std::byte* block, std::uint32_t bytes) noexcept {
+    if (scope.poisoned_bytes > (std::uint64_t{64} << 20)) {
+        use_poisoned_again(scope);
+    }
+    if (!note(scope.poisoned, block, bytes)) {
+        return false;
+    }
+    ASAN_POISON_MEMORY_REGION(block, bytes);
+    scope.poisoned_bytes += bytes;
+    scope.buffer->free.bytes += bytes;
+    scope.other_free = true;
+    return true;
+}
+#else
+XBUFFER_INLINE void use_poisoned_again(Scope&) noexcept {}
+XBUFFER_INLINE bool poison(Scope&, std::byte*, std::uint32_t) noexcept { return false; }
+#endif
+
 // Before a block becomes free. False if it has to stay as it is; then it counts as free already.
 XBUFFER_NOINLINE bool release_carefully(Scope& scope, std::byte* block, std::uint32_t bytes) noexcept {
     if (is_held(scope, block)) {
@@ -589,21 +670,14 @@ XBUFFER_NOINLINE bool release_carefully(Scope& scope, std::byte* block, std::uin
     if (scope.buffer->clean) {
         std::memset(block, 0, bytes);
     }
-    return true;
+    return !poison(scope, block, bytes);
 }
 
 XBUFFER_INLINE void release(Scope& scope, std::byte* block, std::uint32_t bytes) noexcept {
-    Buffer& buffer = *scope.buffer;
-    if (buffer.careful && !release_carefully(scope, block, bytes)) [[unlikely]] {
+    if (scope.buffer->careful && !release_carefully(scope, block, bytes)) [[unlikely]] {
         return;
     }
-    if (is_last(scope, block + bytes)) {
-        buffer.used -= bytes;
-        return;
-    }
-    scope.other_free = true;
-    buffer.free.bytes += bytes;
-    add_free(scope, block, bytes);
+    use_again(scope, block, bytes);
 }
 XBUFFER_NOINLINE void release_block(Scope& scope, std::byte* block, std::uint32_t bytes) noexcept {
     release(scope, block, bytes);
