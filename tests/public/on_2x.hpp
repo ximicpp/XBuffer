@@ -50,6 +50,9 @@ inline XErrc code_of(::xbuffer::XErrc code) {
             return XErrc::busy;
         case Old::invalid_argument:
             return XErrc::misaligned;  // view() only
+        case Old::delta_base_mismatch:
+        case Old::digest_mismatch:
+            return XErrc::need_whole;
         default:
             return XErrc::damaged;
     }
