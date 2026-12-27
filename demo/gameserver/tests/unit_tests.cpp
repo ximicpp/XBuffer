@@ -16,7 +16,6 @@
 #include "gs/net.hpp"
 #include "gs/redis.hpp"
 #include "gs/store.hpp"
-#include "xbuffer_receiver.hpp"
 
 #include <arpa/inet.h>
 #include <cerrno>
@@ -348,17 +347,22 @@ void test_admin_request() {
 
 void test_profiles() {
     using namespace xbuffer;
-    auto p = XBuffer<game::Player>::create(1024, gs::grow_to(gs::kPlayerLimit));
-    p.root().gold() = 1000;
-    gs::add_slg_profile(p);
+    XBuffer<game::Player> p(gs::kPlayerLimit);
+    CHECK(bool(p.edit([](game::Player& v) { v.gold = 1000; })));
+    CHECK(bool(gs::add_slg_profile(p)));
     const std::size_t heroes = p.read([](const game::Player& v) { return std::size_t(v.heroes.size()); });
     const std::size_t items = p.read([](const game::Player& v) { return std::size_t(v.items.size()); });
     CHECK(heroes == gs::kSlgHeroes && items == gs::kSlgItemKinds);
-    const std::size_t saved = p.save_verified().size();
-    CHECK(saved > 4000 && saved < 8000);
+    std::string save;
+    CHECK(bool(p.pack(save)));
+    const std::size_t saved = save.size();
+    CHECK(saved > 3800 && saved < 5000);
     const std::uint32_t item = gs::kSlgFirstItem + 10;  // gold 1000 -> item 10
     const std::int64_t before = p.read([&](const game::Player& v) { return v.items.find(item)->second; });
-    gs::collect_item(p);
+    CHECK(bool(transact(p, [](const game::Player& v, XWriter& w) {
+        gs::collect_item(v, w);
+        return true;
+    })));
     const std::int64_t after = p.read([&](const game::Player& v) { return v.items.find(item)->second; });
     CHECK(after == before + 1);
     std::printf("slg profile: %zu heroes, %zu items, %zu bytes saved\n", heroes, items, saved);
@@ -543,11 +547,11 @@ void test_handoff_and_in_place_frames() {
 }
 
 void test_limits() {
-    // A player or city buffer at its limit still fits the slot class below
-    // the next one (the slot header comes off the slot size), so it stays in
-    // a slot and never needs its own memory mapping.
-    CHECK(gs::kPlayerLimit + gs::kSlotHeader == std::size_t(128) << 10);
-    CHECK(gs::kCityLimit + gs::kSlotHeader == std::size_t(64) << 10);
+    // Saves, migrations and deltas are trusted: an entity over its own limit
+    // still has to load, so the receiver's limit is far above every entity's.
+    CHECK(gs::kTrustedLimit >= 4 * gs::kAllianceLimit && gs::kAllianceLimit > gs::kPlayerLimit);
+    // A migration carries a player and its city in one frame.
+    CHECK(gs::kPlayerLimit + gs::kCityLimit < gs::kServerFrameLimit);
     CHECK(gs::kClientOutLimit < gs::kLinkBusyBytes && gs::kLinkBusyBytes < gs::kLinkFailBytes);
 }
 
@@ -738,36 +742,38 @@ void test_migrate() {
 
 void test_config_and_releases() {
     using namespace xbuffer;
-    XReceiver<XLink::server_peer> rx(gs::grow_to(gs::kPlayerLimit));
+    const XReceiver<XLink::trusted> rx(gs::kTrustedLimit);
     // The table gs_logic --write-config writes, as a shard loads it.
-    auto t = rx.load<game::ConfigTable>(gs::build_config(60, 2));
-    CHECK(bool(t));
-    if (t) {
-        const auto [version, farm] = t->read([](const game::ConfigTable& c) {
-            std::int64_t gold = 0;
-            for (const game::BuildingConfig& b : c.buildings)
-                if (b.building == std::uint32_t(game::Building::farm)) gold = b.gold_per_level;
-            return std::pair<std::uint32_t, std::int64_t>(c.version, gold);
-        });
-        CHECK(version == 2 && farm == 60);
-    }
+    XBuffer<game::ConfigTable> t;
+    CHECK(bool(rx.load(t, gs::build_config(60, 2))));
+    const auto [version, farm] = t.read([](const game::ConfigTable& c) {
+        std::int64_t gold = 0;
+        for (const game::BuildingConfig& b : c.buildings)
+            if (b.building == std::uint32_t(game::Building::farm)) gold = b.gold_per_level;
+        return std::pair<std::uint32_t, std::int64_t>(c.version, gold);
+    });
+    CHECK(version == 2 && farm == 60);
     // gs_logic and gs_logic_v1 share saves and migrations: a release-2 save
     // with vip_level set goes through a release-1 server, which changes the
     // gold and leaves vip_level's bytes alone; release 2 reads them back.
-    auto v2 = XBuffer<game::Player>::create(1024, gs::grow_to(gs::kPlayerLimit));
-    v2.root().gold() = 500;
-    v2.root().vip_level() = 7;
-    auto v1 = XBuffer<game_v1::Player>::create(1024, gs::grow_to(gs::kPlayerLimit));
-    CHECK(rx.reload(v1, v2.save_verified()));
-    v1.root().gold() = 600;
-    gs::collect_item(v1);  // the helpers take either release
-    auto back = XBuffer<game::Player>::create(1024, gs::grow_to(gs::kPlayerLimit));
-    CHECK(rx.reload(back, v1.save_verified()));
-    CHECK(back.read([](const game::Player& p) { return p.gold == 600 && p.vip_level == 7; }));
+    std::string save;
+    XBuffer<game::Player> v2, back;
+    XBuffer<game_v1::Player> v1, fresh;
+    CHECK(bool(v2.edit([](game::Player& p) {
+        p.gold = 500;
+        p.vip_level = 7;
+    })));
+    CHECK(v2.pack(save) && rx.load(v1, save));
+    CHECK(bool(transact(v1, [](const game_v1::Player& p, XWriter& w) {
+        w.write(p.gold) = 600;
+        gs::collect_item(p, w);  // the helpers take either release
+        return true;
+    })));
+    CHECK(v1.pack(save) && rx.load(back, save));
+    CHECK(back.read([](const game::Player& p) { return p.gold == 600 && p.vip_level == 7 && p.items.size() == 1; }));
     // A release-1 save loads as release 2 with vip_level 0.
-    auto fresh = XBuffer<game_v1::Player>::create(1024, gs::grow_to(gs::kPlayerLimit));
-    fresh.root().gold() = 1;
-    CHECK(rx.reload(back, fresh.save_verified()));
+    CHECK(bool(fresh.edit([](game_v1::Player& p) { p.gold = 1; })));
+    CHECK(fresh.pack(save) && rx.load(back, save));
     CHECK(back.read([](const game::Player& p) { return p.gold == 1 && p.vip_level == 0; }));
 }
 

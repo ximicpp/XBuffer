@@ -5,16 +5,15 @@
 // the login with a ticket, the session resume with the token, the replicas
 // of the player and the city (key delta at login, small deltas after), and
 // the commands in flight with their sequence numbers (protocol.hpp, rules
-// 1-5). It uses only the library's entries that report failures as XStatus
-// / XResult (try_create, try_save_verified_into, apply_delta, the
-// handshake functions) and edit(), which fails softly without exceptions, so
-// it builds with -fno-exceptions and MSVC /EHs-c- (the Windows gs_client).
+// 1-5). The library reports every failure as an XStatus, with and without
+// exceptions, so this builds with -fno-exceptions and MSVC /EHs-c- (the
+// Windows gs_client).
 //
 //   ClientSession          the state machine; the same for every release
 //   ClientCore<PlayerT>    with the player replica of one release:
 //                          game::Player (current) or game_v1::Player (the
 //                          previous release, which never sees vip_level)
-//   CommandWriter          a command wire, written without exceptions
+//   CommandWriter          a command wire
 //
 // gs_bot runs thousands of these over one event loop, gs_client one over a
 // blocking socket (POSIX or Winsock).
@@ -24,14 +23,13 @@
 #include "gs/auth.hpp"
 #include "gs/game.hpp"  // the schema, the protocol
 #include "gs/wire.hpp"
-#include "contrib/handshake/xbuffer_handshake.hpp"
-#include "xbuffer_receiver.hpp"
-#include "contrib/delta/xbuffer_delta.hpp"
+
+#include <xbuffer/ext/delta.hpp>
+#include <xbuffer/ext/handshake.hpp>
 
 #include <algorithm>
 #include <cstdint>
 #include <functional>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -79,10 +77,6 @@ struct CommandDone {
 // Protocol counters; any number of sessions may add to one.
 struct ClientCounters {
     std::uint64_t sent = 0, timeouts = 0, unresolved = 0, errors = 0, apply_failures = 0;
-    // Deltas whose result differed from the server's digest (a server that
-    // sends digests: a change its rules did not touch, or a replica changed
-    // here). Among apply_failures.
-    std::uint64_t digest_mismatches = 0;
     std::uint64_t handled_on_resume = 0;  // in flight at a reconnect, below last_seq: it ran
     // In flight on a live session, at or below a key delta's last_seq: it ran,
     // and its answer was on a delta this session did not apply (a former
@@ -111,7 +105,6 @@ struct ReplicaSummary {
 };
 
 struct ClientOptions {
-    std::string label = "client-2.0";              // in the schema hello
     std::uint64_t answer_timeout_us = 5'000'000;   // a command with no answer by then: timed_out
     std::uint64_t ping_every_us = 2'000'000;       // while live
     std::uint64_t retry_delay_us = 50'000;         // after busy / retry_later / rate_limited, plus up to as much again
@@ -164,10 +157,6 @@ public:
     ClientSession(const ClientSession&) = delete;
     ClientSession& operator=(const ClientSession&) = delete;
 
-    // False when a replica could not be created (status() says why).
-    bool ok() const { return status_.code() == XErrc::ok; }
-    const XStatus& status() const { return status_; }
-
     void set_ticket(const Ticket& t) { ticket_ = t; }
     std::uint64_t player() const { return ticket_.player; }
     // Called for each command that ends, while the session still holds it; it
@@ -212,7 +201,7 @@ public:
     // The bytes to send now; the owner clears what it wrote.
     std::string& output() { return out_; }
 
-    bool ready() const { return stage_ == Stage::live && !player_cursor_.empty() && !city_cursor_.empty(); }
+    bool ready() const { return stage_ == Stage::live && has_state_[0] && has_state_[1]; }
     Stage stage() const { return stage_; }
     bool in_flight() const { return !cmds_.empty(); }
     std::size_t in_flight_count() const { return cmds_.size(); }
@@ -271,32 +260,25 @@ public:
         queue(c_resync, {});
     }
 
-    // Not const: the library reads a buffer through a non-const handle.
-    virtual ReplicaSummary summary() = 0;
+    virtual ReplicaSummary summary() const = 0;
     // Every field of the saves against the replicas.
-    virtual bool same_as(const game::Player& player_save, const game::City& city_save) = 0;
-    // The replicas' wires (try_save_verified_into).
-    virtual XStatus save_replicas(std::string& player_wire, std::string& city_wire) = 0;
+    virtual bool same_as(const game::Player& player_save, const game::City& city_save) const = 0;
+    // The replicas, packed as the servers save them.
+    virtual XStatus save_replicas(std::string& player_wire, std::string& city_wire) const = 0;
     virtual bool previous_release() const = 0;  // game_v1::Player
 
-    XBuffer<game::City>& city_replica() { return *city_; }
+    const XBuffer<game::City>& city_replica() const { return city_; }
 
 protected:
     ClientSession(ClientCounters& counters, ClientOptions options)
-        : counters_(&counters), options_(std::move(options)) {
-        auto city = XBuffer<game::City>::try_create(512, maximum_capacity(kCityLimit));
-        if (!city) status_ = XStatus(city.error());
-        else city_.emplace(std::move(*city));
-    }
+        : options_(std::move(options)), counters_(&counters) {}
     virtual std::string hello() const = 0;
     virtual bool ack_ok(std::string_view ack) const = 0;
-    virtual XStatus apply_player(const std::string& delta) = 0;
+    virtual XStatus apply_player(std::string_view delta) = 0;
 
-    XStatus status_;
     ClientOptions options_;
-    XReceiver<XLink::from_server> rx_{maximum_capacity(kPlayerLimit)};
-    std::optional<XBuffer<game::City>> city_;
-    XDeltaCursor player_cursor_, city_cursor_;
+    XBuffer<game::City> city_{kCityLimit};
+    XDeltaReceiver<game::City> city_stream_;
 
 private:
     struct Command {
@@ -356,10 +338,11 @@ private:
     bool saw_rollback_login_ = false;
     std::uint64_t city_keys_ = 0;
     std::uint64_t next_ping_us_ = 0;
+    bool has_state_[2] = {false, false};  // a key delta of the stream applied at least once
     bool resyncing_[2] = {false, false};
     std::uint32_t next_seq_ = 1;
     std::vector<Command> cmds_;  // in flight, in the order of first sending
-    std::string in_, out_, delta_;
+    std::string in_, out_;
 };
 
 inline void ClientSession::settle(std::uint32_t last_seq, bool rolled_back, bool reconnected, bool fresh,
@@ -460,26 +443,26 @@ inline bool ClientSession::on_frame(std::uint8_t type, std::string_view body, st
             const std::uint8_t flags = r.u8();
             const std::uint32_t seq = (flags & (delta_key | delta_ack)) ? r.u32() : 0;
             if (!r.ok || stage_ != Stage::live || std::uint8_t(stream) > 1) break;
-            delta_.assign(r.rest());  // an aligned copy for the receiver
+            const std::string_view delta = r.rest();
             const bool is_player = stream == Stream::player;
             const bool key = flags & delta_key;
             ++counters_->downlinks;
             if (resyncing_[std::uint8_t(stream)] && !key) return true;  // waiting for the key delta
-            const XStatus s = is_player ? apply_player(delta_) : xbuffer::apply_delta(rx_, *city_, delta_, city_cursor_);
+            const XStatus s = is_player ? apply_player(delta) : city_stream_.apply(city_, delta, kTrustedLimit);
             if (!s) {  // out of step: ask for key deltas, keep the connection
                 ++counters_->apply_failures;
-                if (s.code() == XErrc::digest_mismatch) ++counters_->digest_mismatches;
                 resync();
                 return true;
             }
             if (key) {
                 resyncing_[std::uint8_t(stream)] = false;
+                has_state_[std::uint8_t(stream)] = true;
                 ++counters_->key_deltas;
-                counters_->key_delta_bytes += delta_.size();
+                counters_->key_delta_bytes += delta.size();
                 if (!is_player) ++city_keys_;
             } else {
                 ++counters_->small_deltas;
-                counters_->small_delta_bytes += delta_.size();
+                counters_->small_delta_bytes += delta.size();
             }
             const bool rolled_back = flags & delta_rolled_back;
             const std::size_t c = (flags & delta_ack) ? waiting(seq) : npos;
@@ -530,81 +513,70 @@ template <typename PlayerT>
 class ClientCore final : public ClientSession {
 public:
     explicit ClientCore(ClientCounters& counters, ClientOptions options = {})
-        : ClientSession(counters, std::move(options)) {
-        auto p = XBuffer<PlayerT>::try_create(1024, maximum_capacity(kPlayerLimit));
-        if (!p) status_ = XStatus(p.error());
-        else player_.emplace(std::move(*p));
-    }
+        : ClientSession(counters, std::move(options)) {}
 
-    XBuffer<PlayerT>& player_replica() { return *player_; }
+    const XBuffer<PlayerT>& player_replica() const { return player_; }
 
-    ReplicaSummary summary() override {
+    ReplicaSummary summary() const override {
         ReplicaSummary s;
-        player_->read([&](const PlayerT& p) {
+        player_.read([&](const PlayerT& p) {
             s.gold = p.gold;
             s.alliance = p.alliance_id;
             s.name.assign(p.name.view());
             if constexpr (has_vip_level<PlayerT>) s.vip = p.vip_level;
         });
-        s.farm = city_->read([](const game::City& c) {
+        s.farm = city_.read([](const game::City& c) {
             auto it = c.buildings.find(std::uint32_t(game::Building::farm));
             return it == c.buildings.end() ? 0 : it->second;
         });
         return s;
     }
-    bool same_as(const game::Player& player_save, const game::City& city_save) override {
-        return player_->read([&](const PlayerT& v) { return same_player(player_save, v); }) &&
-               city_->read([&](const game::City& v) { return same_city(city_save, v); });
+    bool same_as(const game::Player& player_save, const game::City& city_save) const override {
+        return player_.read([&](const PlayerT& v) { return same_player(player_save, v); }) &&
+               city_.read([&](const game::City& v) { return same_city(city_save, v); });
     }
-    XStatus save_replicas(std::string& player_wire, std::string& city_wire) override {
-        if (XStatus s = player_->try_save_verified_into(player_wire); !s) return s;
-        return city_->try_save_verified_into(city_wire);
+    XStatus save_replicas(std::string& player_wire, std::string& city_wire) const override {
+        if (XStatus s = player_.pack(player_wire); !s) return s;
+        return city_.pack(city_wire);
     }
     bool previous_release() const override { return !has_vip_level<PlayerT>; }
 
 private:
     std::string hello() const override {
-        return make_schema_hello<PlayerT, game::City, game::Command>(options_.label);
+        return handshake_hello<PlayerT, game::City, game::Command>();
     }
     bool ack_ok(std::string_view ack) const override {
-        return bool(read_schema_ack<PlayerT, game::City, game::Command>(ack));
+        return bool(handshake_check<PlayerT, game::City, game::Command>(ack));
     }
-    XStatus apply_player(const std::string& delta) override { return xbuffer::apply_delta(rx_, *player_, delta, player_cursor_); }
+    XStatus apply_player(std::string_view delta) override {
+        return player_stream_.apply(player_, delta, kTrustedLimit);
+    }
 
-    std::optional<XBuffer<PlayerT>> player_;
+    XBuffer<PlayerT> player_{kPlayerLimit};
+    XDeltaReceiver<PlayerT> player_stream_;
 };
 
 // ---- Commands ------------------------------------------------------------------
 
-// Writes game::Command wires (dense, for the gateway's bounds check) into
-// one reused buffer, with no exception: the fields are set inside edit(),
-// and the wire comes from try_save_verified_into.
+// Writes game::Command wires (packed, as every message from a client) with one
+// reused buffer.
 class CommandWriter {
 public:
-    CommandWriter() {
-        auto b = XBuffer<game::Command>::try_create(256, maximum_capacity(kCommandLimit));
-        if (b) buf_.emplace(std::move(*b));
-    }
-    bool ok() const { return buf_.has_value(); }
-
     XStatus write(std::uint64_t player, game::CommandKind kind, std::uint32_t target, std::int64_t arg,
                   std::string_view text, std::string& wire) {
-        if (!buf_) return XStatus(XError{XErrc::invalid_state, "the command buffer was not created"});
-        (void)buf_->reset();
-        (void)buf_->edit(
-            [&](game::Command& c) {
-                c.player_id = player;
-                c.kind = std::uint32_t(kind);
-                c.target = target;
-                c.arg = arg;
-                if (!text.empty()) c.text.assign(text);
-            },
-            text.size() + 16);
-        return buf_->try_save_verified_into(wire, XSaveOptions{.emission = XWireEmission::dense});
+        (void)buffer_.clear();  // fails only inside an edit()
+        const XStatus filled = buffer_.edit([&](game::Command& c) {
+            c.player_id = player;
+            c.kind = std::uint32_t(kind);
+            c.target = target;
+            c.arg = arg;
+            c.text = text;
+        });
+        return filled ? buffer_.pack(wire) : filled;
     }
 
 private:
-    std::optional<XBuffer<game::Command>> buf_;
+    XBuffer<game::Command> buffer_{kCommandLimit};
 };
 
 }  // namespace gs

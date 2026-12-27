@@ -7,11 +7,11 @@
 //     each shard, and a player's frames travel on the link to its shard
 //     (shard_index in game.hpp). A command is read in place in the link's
 //     receive buffer (XReceiver::view, no copy), its rules change the
-//     player in place and touch what they change, and its deltas are
-//     written straight into the link's send buffer (save_delta_into into a
-//     span, touched_only); the loop writes each link once per wakeup. On
-//     the command path no frame changes threads and nothing is allocated
-//     or copied in between;
+//     player in place in a transaction that names what it writes, and its
+//     deltas, which compare only what was named, are written straight into
+//     the link's send buffer (XDeltaSender::next_into); the loop writes
+//     each link once per wakeup. On the command path no frame changes
+//     threads and no message is copied in between;
 //   - the IO thread runs the listening socket and the links to and from the
 //     other logic nodes. It answers nothing to a gateway itself: it checks a
 //     gateway link's hello and hands the link to the shard the hello names;
@@ -23,13 +23,6 @@
 // Every frame and job between threads and processes carries ids and bytes,
 // never a reference into another thread's buffers. Messages between shards
 // and nodes (alliance joins, migrations) are jobs posted to the loops.
-//
-// Deltas: --baseline copy (the default) keeps a copy of what each client
-// holds and compares the blocks the rules touched; --baseline touches keeps
-// no copy and sends the touched bytes (XDeltaRecord::touches), which saves
-// a copy of every player and city. Debug and sanitizer builds also send a
-// digest with each delta (--delta-digest on), so a change the rules did not
-// touch fails at the client (digest_mismatch) instead of going unnoticed.
 //
 // Commands follow the sequence rules of protocol.hpp: the shard keeps
 // last_seq per loaded player, runs only commands from the gateway the player
@@ -53,8 +46,8 @@
 // --flush-ms, new logins get storage_unavailable and /healthz answers 503.
 // At shutdown every entity is saved and released; what Redis has not
 // confirmed within --shutdown-timeout-ms goes to --spill-file (exit status
-// 4) and is written at the next start. Shard threads use the library's try_*
-// entry points, and a frame or job that throws anyway is logged, counted and
+// 4) and is written at the next start. The library reports every failure as
+// an XStatus, and a frame or job that throws anyway is logged, counted and
 // dropped: the node keeps running. Links to the other nodes connect without
 // blocking and back off.
 //
@@ -69,8 +62,8 @@
 //
 // Built twice from this file: gs_logic (the current release) and
 // gs_logic_v1 (GS_LOGIC_V1: the previous release, game_v1::Player, which
-// has no vip_level and leaves those bytes alone). Both are one schema family,
-// so they share links, saves and migrations during a rolling upgrade.
+// has no vip_level and leaves those bytes alone). Both are versions of one
+// message, so they share links, saves and migrations during a rolling upgrade.
 #include "gs/admin.hpp"
 #include "gs/auth.hpp"
 #include "gs/game.hpp"
@@ -78,9 +71,10 @@
 #include "gs/migrate.hpp"
 #include "gs/net.hpp"
 #include "gs/store.hpp"
-#include "contrib/handshake/xbuffer_handshake.hpp"
-#include "xbuffer_receiver.hpp"
-#include "contrib/delta/xbuffer_delta.hpp"
+
+#include <xbuffer/ext/delta.hpp>
+#include <xbuffer/ext/handshake.hpp>
+#include <xbuffer/ext/transact.hpp>
 
 #include <atomic>
 #include <cerrno>
@@ -121,22 +115,6 @@ constexpr std::size_t kMaxOutgoing = 64;                   // migrations in prog
 std::atomic<bool> g_stop{false};
 void on_signal(int) { g_stop = true; }
 
-// Debug and sanitizer builds send a digest with each delta by default: a
-// change the rules did not touch fails at the client.
-#if defined(__has_feature)
-#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
-#define GS_SANITIZER_BUILD 1
-#endif
-#endif
-#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-#define GS_SANITIZER_BUILD 1
-#endif
-#if !defined(NDEBUG) || defined(GS_SANITIZER_BUILD)
-constexpr bool kDeltaDigestDefault = true;
-#else
-constexpr bool kDeltaDigestDefault = false;
-#endif
-
 struct Options {
     std::uint32_t node = 0;
     std::vector<std::string> nodes;  // host:port of every logic node, this one included
@@ -152,8 +130,6 @@ struct Options {
     int shutdown_timeout_ms = 10000;  // shutdown waits this long for Redis to confirm the saves
     std::string spill_file;           // the saves Redis did not confirm at shutdown (default gs_logic.<node>.spill)
     std::string config_file;          // the configuration table (a ConfigTable save); empty: the built-in one
-    XDeltaRecord baseline = XDeltaRecord::copy;  // what a client's baseline keeps (--baseline copy|touches)
-    bool delta_digest = kDeltaDigestDefault;     // each delta carries the digest of its result
 };
 
 unsigned long long ull(std::uint64_t v) { return static_cast<unsigned long long>(v); }
@@ -229,12 +205,10 @@ public:
 
 private:
     struct OwnedPlayer {
-        OwnedPlayer(XBuffer<PlayerRecord> p, XBuffer<game::City> c, XDeltaRecord record)
-            : player(std::move(p)), city(std::move(c)), player_base(record), city_base(record) {}
-        XBuffer<PlayerRecord> player;
-        XBuffer<game::City> city;
-        XDeltaBaseline player_base;  // what the client holds
-        XDeltaBaseline city_base;
+        XBuffer<PlayerRecord> player{kPlayerLimit};
+        XBuffer<game::City> city{kCityLimit};
+        XDeltaSender<PlayerRecord> player_sender;  // they know what the client holds
+        XDeltaSender<game::City> city_sender;
         std::uint32_t gateway = 0;   // the gateway the player is bound to: the only one whose commands run
         std::uint32_t last_seq = 0;  // the highest command seq handled
         bool dirty = false;
@@ -291,8 +265,6 @@ private:
         std::uint64_t deadline_us = 0;
     };
 
-    std::optional<OwnedPlayer> make_owned();
-
     void run();
     template <typename F>
     void run_job(const char* what, F&& f);
@@ -324,7 +296,12 @@ private:
         auto it = players_.find(id);
         return it == players_.end() ? nullptr : &it->second;
     }
-    void create(OwnedPlayer& e, std::uint64_t player_id);
+    XStatus create(OwnedPlayer& e, std::uint64_t player_id);
+    // The saves, or the images of a migration.
+    XStatus load(OwnedPlayer& e, std::string_view player, std::string_view city) {
+        const XStatus status = peer_rx_.load(e.player, player);
+        return status ? peer_rx_.load(e.city, city) : status;
+    }
     bool save(OwnedPlayer& e, bool release = false);
     bool save_alliance(std::uint64_t alliance_id, bool release);
     // A save round: the players dirty at its start, saved a slice at a time
@@ -342,13 +319,14 @@ private:
     // c.out, or npos when nothing was written.
     template <typename T>
     std::size_t write_downlink(Conn& c, std::uint64_t player_id, std::uint32_t last_seq, XBuffer<T>& buffer,
-                               XDeltaBaseline& base, Stream s, std::uint8_t flags);
+                               XDeltaSender<T>& sender, Stream s, std::uint8_t flags);
     void result(std::uint32_t gateway, std::uint64_t player_id, std::uint32_t seq, Result r);
     void login_fail(std::uint32_t gateway, std::uint64_t player_id, LoginFail why, std::uint32_t node = 0);
     bool refuse(const char* why);
     bool upgrade(OwnedPlayer& e, std::uint32_t building);
     bool rename(OwnedPlayer& e, std::string_view name);
-    std::int32_t building_level(OwnedPlayer& e, game::Building b);
+    bool collect(OwnedPlayer& e);
+    static std::int32_t building_level(const OwnedPlayer& e, game::Building b);
 
     Node& node_;
     const std::uint32_t index_;
@@ -361,7 +339,6 @@ private:
     };
     std::unordered_map<std::uint64_t, std::unique_ptr<GatewayLink>> links_;  // conn id -> its gateway
     std::unordered_map<std::uint32_t, std::uint64_t> gateways_;              // gateway id -> conn id
-    XDeltaOptions delta_options_;
     std::size_t delta_room_ = 256;  // bytes a downlink frame reserves for its delta at first
     std::chrono::steady_clock::time_point next_flush_, next_check_;
     std::unordered_map<std::uint64_t, OwnedPlayer> players_;
@@ -381,11 +358,10 @@ private:
     bool rebalancing_ = false;
     std::unordered_set<std::uint64_t> rebalance_tried_;        // players this rebalance tried to move already
     std::size_t detached_ = 0;                                 // players with detached_us set
-    XBuffer<game::ConfigTable> config_ = XBuffer<game::ConfigTable>::create(512, grow_to(kConfigLimit));
-    XReceiver<XLink::server_peer> peer_rx_{grow_to(kAllianceLimit)};                      // Redis, other nodes
-    XReceiver<XLink::from_client> client_rx_{maximum_capacity(kCommandLimit)};  // client commands
-    std::vector<std::uint64_t> aligned_;  // a command wire that arrived misaligned, copied (not expected)
-    std::string frame_;                   // a small frame body being built
+    XBuffer<game::ConfigTable> config_{kConfigLimit};
+    XReceiver<XLink::trusted> peer_rx_{kTrustedLimit};      // Redis, other nodes
+    XReceiver<XLink::untrusted> client_rx_{kCommandLimit};  // client commands
+    std::string frame_;                                     // a small frame body being built
 };
 
 // ---- Node: the IO thread and the links ------------------------------------------
@@ -502,8 +478,6 @@ private:
 bool Shard::start(const std::string& config) {
     if (!reload_config(config)) return false;
     for (std::uint64_t aid = 1; aid <= kAllianceCount; ++aid) alliances_owned_ += node_.owns_alliance_shard(aid, this);
-    delta_options_.touched_only = true;
-    delta_options_.digest = node_.options().delta_digest;
     loop_.on_frame([this](Conn& c, std::uint8_t t, std::string_view b) { on_frame(c, t, b); });
     loop_.on_close([this](Conn& c) { on_close(c); });
     worker_ = std::thread([this] { run(); });
@@ -511,8 +485,8 @@ bool Shard::start(const std::string& config) {
     return true;
 }
 
-// A frame or job that throws (it should not: the shard uses try_* entry
-// points) is logged, counted and dropped; the shard goes on with the next.
+// A frame or job that throws (it should not: the library reports failures as
+// XStatus) is logged, counted and dropped; the shard goes on with the next.
 template <typename F>
 void Shard::run_job(const char* what, F&& f) {
     try {
@@ -760,68 +734,64 @@ void Shard::alliance_claimed(std::uint64_t aid, const std::string& token, LoadRe
         next_boot_us_ = now_us() + 1'000'000;
         return;
     }
-    auto a = XBuffer<game::Alliance>::try_create(1024, grow_to(kAllianceLimit));
-    if (!a) {
+    XBuffer<game::Alliance> a(kAllianceLimit);
+    const std::optional<std::string>& saved = r.images[0];
+    XStatus loaded;
+    if (saved) {
+        loaded = peer_rx_.load(a, *saved);
+        if (!loaded && loaded.code() != XErrc::no_memory)
+            std::fprintf(stderr, "node %u: save of alliance %llu refused (%s); it starts empty\n", node_.id(), ull(aid),
+                         loaded.message());
+    }
+    if (!saved || (!loaded && loaded.code() != XErrc::no_memory)) {
+        loaded = a.edit([&](game::Alliance& v) {
+            v.alliance_id = aid;
+            v.name = "Alliance " + std::to_string(aid);
+            v.notice = "Welcome!";
+        });
+        dirty_alliances_.insert(aid);
+    }
+    if (!loaded) {  // no memory: again in 1 s
+        dirty_alliances_.erase(aid);
         release_only(EntityKind::alliance, aid, token);
         next_boot_us_ = now_us() + 1'000'000;
         return;
     }
-    const std::optional<std::string>& saved = r.images[0];
-    bool fresh = !saved;
-    if (saved && !peer_rx_.reload(*a, *saved)) {
-        std::fprintf(stderr, "node %u: save of alliance %llu refused by the receiver; it starts empty\n", node_.id(),
-                     ull(aid));
-        fresh = true;
-    }
-    if (fresh) {
-        auto root = a->root();
-        root.alliance_id() = aid;
-        root.name() = "Alliance " + std::to_string(aid);
-        root.notice() = std::string("Welcome!");
-        dirty_alliances_.insert(aid);
-    }
-    alliances_.insert_or_assign(aid, std::move(*a));
+    alliances_.insert_or_assign(aid, std::move(a));
     alliance_tokens_[aid] = token;
 }
 
-void Shard::create(OwnedPlayer& e, std::uint64_t player_id) {
-    {
-        auto p = e.player.root();
-        p.player_id() = player_id;
-        p.city_id() = player_id;
-        p.level() = 1;
-        p.gold() = 300;
-        p.food() = 500;
-        p.name() = "p" + std::to_string(player_id);
-    }
-    if (!e.player.edit(
-        [](PlayerRecord& p) {
-            for (std::uint32_t hero = 1; hero <= 3; ++hero) {
-                game::Hero& h = p.heroes.emplace_back();
-                h.id = hero;
-                h.level = 1;
-                h.star = 1;
-            }
-            p.items.emplace(100u, std::int64_t{5});
-        },
-        256)) edit_failed(e.player, "starter items");
-    if (node_.options().profile == NewPlayerProfile::slg) add_slg_profile(e.player);
-    {
-        auto c = e.city.root();
-        c.city_id() = player_id;
-        c.owner_id() = player_id;
-        c.x() = std::int32_t(player_id % 1000);
-        c.y() = std::int32_t((player_id / 1000) % 1000);
-        c.level() = 1;
-    }
-    if (!e.city.edit(
-        [](game::City& c) {
-            c.buildings.emplace(std::uint32_t(game::Building::town_hall), 1);
-            c.buildings.emplace(std::uint32_t(game::Building::farm), 1);
-        },
-        64)) edit_failed(e.city, "starter buildings");
+XStatus Shard::create(OwnedPlayer& e, std::uint64_t player_id) {
+    XStatus status = e.player.edit([&](PlayerRecord& p) {
+        p.player_id = player_id;
+        p.city_id = player_id;
+        p.level = 1;
+        p.gold = 300;
+        p.food = 500;
+        p.name = "p" + std::to_string(player_id);
+        for (std::uint32_t hero = 1; hero <= 3; ++hero) {
+            game::Hero& h = p.heroes.emplace_back();
+            h.id = hero;
+            h.level = 1;
+            h.star = 1;
+        }
+        p.items[100u] = 5;
+    });
+    if (status && node_.options().profile == NewPlayerProfile::slg) status = add_slg_profile(e.player);
+    if (status)
+        status = e.city.edit([&](game::City& c) {
+            c.city_id = player_id;
+            c.owner_id = player_id;
+            c.x = std::int32_t(player_id % 1000);
+            c.y = std::int32_t((player_id / 1000) % 1000);
+            c.level = 1;
+            c.buildings[std::uint32_t(game::Building::town_hall)] = 1;
+            c.buildings[std::uint32_t(game::Building::farm)] = 1;
+        });
+    if (!status) return status;
     e.dirty = true;
     node_.creates.add();
+    return status;
 }
 
 void Shard::login_fail(std::uint32_t gateway, std::uint64_t player_id, LoginFail why, std::uint32_t node) {
@@ -895,8 +865,8 @@ void Shard::login(std::uint64_t player_id, std::uint32_t gateway, std::uint8_t r
             slot->detached_us = 0;
             --detached_;
         }
-        slot->player_base.reset();
-        slot->city_base.reset();
+        slot->player_sender.restart();
+        slot->city_sender.restart();
         answer_login(*slot, player_id, 0);
         return;
     }
@@ -960,25 +930,22 @@ void Shard::claimed(std::uint64_t player_id, const std::string& token, LoadResul
         }
         return;
     }
-    auto made = make_owned();
-    if (!made) {  // no memory for the buffers: the node is full
-        node_.give_place();
-        node_.full.add();
-        release_only(EntityKind::player, player_id, token);
-        login_fail(gateway, player_id, LoginFail::full);
-        return;
-    }
-    OwnedPlayer& e = *made;
+    OwnedPlayer e;
     std::uint8_t flags = 0;
+    XStatus ready = XErrc::damaged;  // a player without its city
     if (!r.images[0]) {
-        create(e, player_id);
+        ready = create(e, player_id);
         flags |= login_created;
-    } else if (!r.images[1] || !peer_rx_.reload(e.player, *r.images[0]) || !peer_rx_.reload(e.city, *r.images[1])) {
-        std::fprintf(stderr, "node %u: save of %llu refused\n", node_.id(), ull(player_id));
+    } else if (r.images[1]) {
+        ready = load(e, *r.images[0], *r.images[1]);
+    }
+    if (!ready) {
+        const bool full = ready.code() == XErrc::no_memory;  // no memory for the buffers: the node is full
+        std::fprintf(stderr, "node %u: player %llu not loaded: %s\n", node_.id(), ull(player_id), ready.message());
         node_.give_place();
-        node_.load_failures.add();
+        (full ? node_.full : node_.load_failures).add();
         release_only(EntityKind::player, player_id, token);
-        login_fail(gateway, player_id, LoginFail::storage_unavailable);
+        login_fail(gateway, player_id, full ? LoginFail::full : LoginFail::storage_unavailable);
         return;
     }
     // Not held here: whatever the gateway forwarded without an answer may
@@ -1067,18 +1034,16 @@ void Shard::resync(std::uint64_t player_id, std::uint32_t gateway) {
         outgoing_.at(player_id).resync = true;
         return;
     }
-    e->player_base.reset();
-    e->city_base.reset();
+    e->player_sender.restart();
+    e->city_sender.restart();
     sync(*e, player_id, kBoth);  // key deltas, with last_seq
 }
 
 bool Shard::save(OwnedPlayer& e, bool release) {
-    if (e.player.relayout_advised()) (void)e.player.relayout();
-    if (e.city.relayout_advised()) (void)e.city.relayout();
     SaveItem item;
     item.images.resize(2);
     item.id = e.player.read([](const PlayerRecord& p) { return p.player_id; });
-    if (!e.player.try_save_verified_into(item.images[0]) || !e.city.try_save_verified_into(item.images[1])) {
+    if (!e.player.pack(item.images[0]) || !e.city.pack(item.images[1])) {
         node_.save_failures.add();
         std::fprintf(stderr, "node %u: save of %llu failed\n", node_.id(), ull(item.id));
         return false;  // stays dirty: the next round tries again
@@ -1094,11 +1059,9 @@ bool Shard::save(OwnedPlayer& e, bool release) {
 }
 
 bool Shard::save_alliance(std::uint64_t alliance_id, bool release) {
-    auto& a = alliances_.at(alliance_id);
-    if (a.relayout_advised()) (void)a.relayout();
     SaveItem item;
     item.images.resize(1);
-    if (!a.try_save_verified_into(item.images[0])) {
+    if (!alliances_.at(alliance_id).pack(item.images[0])) {
         node_.save_failures.add();
         return false;
     }
@@ -1141,62 +1104,53 @@ void Shard::save_slice() {
 constexpr std::size_t kDownlinkHead = 16;
 constexpr std::size_t kDownlinkFlags = 9;
 
-std::optional<Shard::OwnedPlayer> Shard::make_owned() {
-    auto p = XBuffer<PlayerRecord>::try_create(1024, grow_to(kPlayerLimit));
-    auto c = XBuffer<game::City>::try_create(512, grow_to(kCityLimit));
-    if (!p || !c) return std::nullopt;
-    return OwnedPlayer(std::move(*p), std::move(*c), node_.options().baseline);
-}
-
 // The delta goes straight into the link's send buffer, after the frame's
-// header and head. One that does not fit the room reserved is kept by the
-// baseline and written by the next call, into enough room.
+// header and head. One that does not fit the room reserved is written by a
+// second call, into the room it needs.
 template <typename T>
 std::size_t Shard::write_downlink(Conn& c, std::uint64_t player_id, std::uint32_t last_seq, XBuffer<T>& buffer,
-                                  XDeltaBaseline& base, Stream s, std::uint8_t flags) {
+                                  XDeltaSender<T>& sender, Stream s, std::uint8_t flags) {
     std::size_t room = delta_room_;
     for (;;) {
         const std::size_t at = loop_.begin_frame(c, kDownlinkHead + room);
         if (at == Loop::npos) return Loop::npos;
-        auto made = xbuffer::try_save_delta_into(buffer, std::span<char>(c.out.data() + at + kDownlinkHead, room), base,
-                                               delta_options_);
-        if (!made || *made == 0) {
+        char* body = c.out.data() + at;
+        const XDeltaFrame delta =
+            sender.next_into(buffer, std::as_writable_bytes(std::span<char>(body + kDownlinkHead, room)));
+        if (!delta || delta.empty()) {
             loop_.cancel_frame(c);
-            if (!made) base.reset();  // no delta: the next one is a key delta from scratch
+            if (delta.status().code() == XErrc::no_space && delta.size() > room) {
+                room = delta.size();
+                continue;
+            }
+            // Nothing changed; or no memory, and then the next delta has it.
+            if (!delta) report(delta.status(), "delta");
             return Loop::npos;
         }
-        const std::size_t n = *made;
-        if (n > room) {
-            loop_.cancel_frame(c);
-            room = n;
-            continue;
-        }
-        char* body = c.out.data() + at;
-        const bool key = (std::uint8_t(body[kDownlinkHead + 3]) & XDELTA_FLAG_KEY) != 0;  // the delta's flags byte
         store_u64(body, player_id);
         body[8] = char(s);
-        body[kDownlinkFlags] = char(key ? (flags | delta_key) : (flags & ~delta_rolled_back));
+        body[kDownlinkFlags] = char(delta.whole() ? (flags | delta_key) : (flags & ~delta_rolled_back));
         body[10] = body[11] = 0;
         store_u32(body + 12, last_seq);
-        loop_.end_frame(c, l_downlink, kDownlinkHead + n);
+        loop_.end_frame(c, l_downlink, kDownlinkHead + delta.size());
         deltas.add();
-        delta_bytes.add(n);
-        if (key) key_deltas.add();
+        delta_bytes.add(delta.size());
+        if (delta.whole()) key_deltas.add();
         return at + kDownlinkFlags;
     }
 }
 
 bool Shard::sync(OwnedPlayer& e, std::uint64_t player_id, unsigned streams, std::uint8_t flags, bool ack) {
     Conn* c = gateway_link(e.gateway);
-    if (!c) {  // the gateway logs the session in again when its link is back: new baselines then
+    if (!c) {  // the gateway logs the session in again when its link is back: key deltas then
         node_.dropped_downlinks.add();
         return false;
     }
     std::size_t last = Loop::npos;
     if (streams & kPlayer)
-        last = write_downlink(*c, player_id, e.last_seq, e.player, e.player_base, Stream::player, flags);
+        last = write_downlink(*c, player_id, e.last_seq, e.player, e.player_sender, Stream::player, flags);
     if (streams & kCity) {
-        const std::size_t at = write_downlink(*c, player_id, e.last_seq, e.city, e.city_base, Stream::city, flags);
+        const std::size_t at = write_downlink(*c, player_id, e.last_seq, e.city, e.city_sender, Stream::city, flags);
         if (at != Loop::npos) last = at;
     }
     if (last == Loop::npos) return false;
@@ -1219,7 +1173,7 @@ bool Shard::refuse(const char*) {
     return false;
 }
 
-std::int32_t Shard::building_level(OwnedPlayer& e, game::Building b) {
+std::int32_t Shard::building_level(const OwnedPlayer& e, game::Building b) {
     return e.city.read([&](const game::City& c) {
         auto it = c.buildings.find(std::uint32_t(b));
         return it == c.buildings.end() ? 0 : it->second;
@@ -1241,40 +1195,44 @@ bool Shard::upgrade(OwnedPlayer& e, std::uint32_t building) {
     if (level >= max_level) return refuse("max level");
     const std::int64_t cost = std::int64_t(level + 1) * per_level;
     if (e.player.read([](const PlayerRecord& p) { return p.gold; }) < cost) return refuse("gold");
-    // The rules touch what they change (deltas with touched_only).
-    if (!e.city.edit(
-        [&](game::City& c) {
-            if (auto it = c.buildings.find(building); it != c.buildings.end()) {
-                e.city.touch_set(it->second, level + 1);
-            } else {  // a new entry moves the others
-                c.buildings[building] = level + 1;
-                e.city.touch(c.buildings);
-            }
-            if (game::Building(building) == game::Building::town_hall) e.city.touch_set(c.level, level + 1);
-        },
-        64)) {
-        edit_failed(e.city, "upgrade");
-        return refuse("no room");
-    }
-    if (!e.player.edit([&](PlayerRecord& p) { e.player.touch_set(p.gold, p.gold - cost); }))
-        edit_failed(e.player, "upgrade cost");
-    return true;
+    // Both or none. The building can fail (no room), so its transaction is the
+    // last thing the other one does: without the building the gold comes back,
+    // and after it nothing can fail (a changed number takes no room).
+    const XStatus status = e.player_sender.transact(e.player, [&](const PlayerRecord& p, XWriter& w) {
+        w.write(p.gold) -= cost;
+        return bool(e.city_sender.transact(e.city, [&](const game::City& c, XWriter& cw) {
+            cw.entry(c.buildings, building) = level + 1;
+            if (game::Building(building) == game::Building::town_hall) cw.write(c.level) = level + 1;
+            return true;
+        }));
+    });
+    return status || refuse("no room");
+}
+
+bool Shard::collect(OwnedPlayer& e) {
+    const std::int32_t farm = building_level(e, game::Building::farm);
+    const bool with_item = node_.options().profile == NewPlayerProfile::slg;
+    const XStatus status = e.player_sender.transact(e.player, [&](const PlayerRecord& p, XWriter& w) {
+        w.write(p.gold) += 100;
+        w.write(p.food) += 50 * farm;
+#ifndef GS_LOGIC_V1
+        if (p.vip_level < kMaxVipLevel) ++w.write(p.vip_level);
+#endif
+        if (with_item) collect_item(p, w);
+        return true;
+    });
+    return status || refuse("no room");
 }
 
 bool Shard::rename(OwnedPlayer& e, std::string_view name) {
     if (name.empty() || name.size() > 16) return refuse("name length");
     for (char ch : name)
         if (ch < 0x20 || ch > 0x7E) return refuse("name characters");
-    if (!e.player.edit(
-        [&](PlayerRecord& p) {
-            p.name.assign(name);
-            e.player.touch(p.name);
-        },
-        64)) {
-        edit_failed(e.player, "rename");
-        return refuse("no room");
-    }
-    return true;
+    const XStatus status = e.player_sender.transact(e.player, [&](const PlayerRecord& p, XWriter& w) {
+        w.write(p.name) = name;
+        return true;
+    });
+    return status || refuse("no room");
 }
 
 // The command's wire is read in place, in the link's receive buffer: every
@@ -1318,20 +1276,15 @@ void Shard::command(std::uint64_t player_id, std::uint32_t gateway, std::uint32_
             ns.add(std::uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - t0).count()));
         }
     } timer{command_ns, t0};
-    // The client's bytes: bounds tier, const access, values checked below.
-    std::span<const std::byte> bytes(reinterpret_cast<const std::byte*>(wire.data()), wire.size());
-    if (reinterpret_cast<std::uintptr_t>(wire.data()) % 8 != 0) [[unlikely]] {  // not expected: copied, aligned
-        aligned_.assign((wire.size() + 7) / 8, 0);
-        std::memcpy(aligned_.data(), wire.data(), wire.size());
-        bytes = std::span<const std::byte>(reinterpret_cast<const std::byte*>(aligned_.data()), wire.size());
-    }
-    auto v = client_rx_.view<game::Command>(bytes);
-    if (!v) {
+    // The client's bytes: view() checks that everything lies inside the wire, the
+    // rules check the values.
+    const XView<game::Command> view = client_rx_.view<game::Command>(wire);
+    if (!view) {
         refuse("bounds");
         result(gateway, player_id, seq, Result::malformed);
         return;
     }
-    const game::Command& c = v->root();
+    const game::Command& c = *view;
     if (c.player_id != player_id) {
         refuse("player id does not match the session");
         result(gateway, player_id, seq, Result::refused);
@@ -1340,20 +1293,10 @@ void Shard::command(std::uint64_t player_id, std::uint32_t gateway, std::uint32_
     bool ran = true;
     unsigned changed = 0;  // the streams the command changed: only theirs get a delta
     switch (game::CommandKind(c.kind)) {
-        case game::CommandKind::collect: {
-            const std::int32_t farm = building_level(*e, game::Building::farm);
-            XBuffer<PlayerRecord>& pb = e->player;
-            if (!pb.edit([&](PlayerRecord& p) {
-                pb.touch_set(p.gold, p.gold + 100);
-                pb.touch_set(p.food, p.food + 50 * farm);
-#ifndef GS_LOGIC_V1
-                if (p.vip_level < kMaxVipLevel) pb.touch_set(p.vip_level, p.vip_level + 1);
-#endif
-            })) edit_failed(pb, "collect");
-            if (node_.options().profile == NewPlayerProfile::slg) collect_item(pb);
-            changed = kPlayer;
+        case game::CommandKind::collect:
+            ran = collect(*e);
+            changed = ran ? kPlayer : 0;
             break;
-        }
         case game::CommandKind::upgrade_building:
             ran = upgrade(*e, c.target);
             changed = ran ? kBoth : 0;
@@ -1421,8 +1364,11 @@ void Shard::add_member(std::uint64_t alliance_id, std::uint64_t player_id, std::
         });
         admitted = state != full;
         if (state == room) {
-            admitted = it->second.edit([&](game::Alliance& a) { a.members.push_back(player_id); }, 64);
-            dirty_alliances_.insert(alliance_id);
+            admitted = bool(transact(it->second, [&](const game::Alliance& a, XWriter& w) {
+                w.append(a.members) = player_id;
+                return true;
+            }));
+            if (admitted) dirty_alliances_.insert(alliance_id);
         }
         result = admitted ? alliance_id : 0;
     }
@@ -1451,9 +1397,13 @@ void Shard::joined(std::uint64_t player_id, std::uint64_t alliance_id) {
     }
     bool changed = false;
     if (alliance_id != 0 && e->player.read([](const PlayerRecord& p) { return p.alliance_id; }) == 0) {
-        changed = e->player.edit([&](PlayerRecord& p) { e->player.touch_set(p.alliance_id, alliance_id); });
+        const XStatus status = e->player_sender.transact(e->player, [&](const PlayerRecord& p, XWriter& w) {
+            w.write(p.alliance_id) = alliance_id;
+            return true;
+        });
+        report(status, "alliance id");
+        changed = bool(status);
         if (changed) e->dirty = true;
-        else edit_failed(e->player, "alliance id");
     }
     answer_join(*e, player_id, changed);
 }
@@ -1483,7 +1433,7 @@ void Shard::answer_join(OwnedPlayer& e, std::uint64_t player_id, bool changed) {
 bool Shard::start_migration(std::uint64_t player_id, OwnedPlayer& e, std::uint32_t to) {
     if (e.migrating || e.detached_us || to == node_.id() || to >= node_.nodes() || !node_.peer_up(to)) return false;
     MigrateFrame f;
-    if (!e.player.try_save_verified_into(f.player_wire) || !e.city.try_save_verified_into(f.city_wire)) {
+    if (!e.player.pack(f.player_wire) || !e.city.pack(f.city_wire)) {
         node_.save_failures.add();
         return false;  // it stays here
     }
@@ -1678,18 +1628,16 @@ void Shard::migrate_in(const MigrateFrame& f) {
     if (node_.draining()) return refuse_in("this node is draining");
     if (players_.count(f.player) || loading_.count(f.player) || arriving_.count(f.player))
         return refuse_in("the player is here already, or loading");
-    auto made = make_owned();
-    if (!made) return refuse_in("no memory for the buffers");
-    if (!peer_rx_.reload(made->player, f.player_wire) || !peer_rx_.reload(made->city, f.city_wire))
-        return refuse_in("the receiver refused its images");
+    OwnedPlayer e;
+    if (const XStatus status = load(e, f.player_wire, f.city_wire); !status) return refuse_in(status.message());
     node_.players_total.fetch_add(1);  // a migration is admitted over --max-players
-    made->gateway = f.gateway;
-    made->last_seq = f.last_seq;
+    e.gateway = f.gateway;
+    e.last_seq = f.last_seq;
     // Dirty whatever the source said: a save of the source not confirmed
     // by Redis before the transfer is refused after it.
-    made->dirty = true;
-    made->token = node_.new_token();
-    Arriving& a = arriving_.emplace(f.player, Arriving(std::move(*made))).first->second;
+    e.dirty = true;
+    e.token = node_.new_token();
+    Arriving& a = arriving_.emplace(f.player, Arriving(std::move(e))).first->second;
     a.from_token = f.token;
     a.from_node = f.from_node;
     a.migration = f.migration;
@@ -1747,7 +1695,7 @@ void Shard::transferred(std::uint64_t player_id, const std::string& token, LoadR
         ++detached_;
     }
     // The gateway routes the session here from now on; then key deltas
-    // (new baselines) with last_seq.
+    // (new senders) with last_seq.
     to_gateway(e.gateway, l_moved, encode_moved(player_id, node_.id(), from));
     if (unload_after) {
         unload(pit);
@@ -1760,9 +1708,7 @@ void Shard::transferred(std::uint64_t player_id, const std::string& token, LoadR
 
 bool Shard::reload_config(const std::string& wire) {
     const Clock::time_point start = Clock::now();
-    auto t = XBuffer<game::ConfigTable>::try_create(512, grow_to(kConfigLimit));
-    if (!t || !peer_rx_.reload(*t, wire)) return false;
-    config_ = std::move(*t);
+    if (!peer_rx_.load(config_, wire)) return false;  // the table is as before
     config_version.set(std::int64_t(config_.read([](const game::ConfigTable& c) { return c.version; })));
     config_reload_ns.set(std::int64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count()));
     return true;
@@ -1779,14 +1725,10 @@ void Node::on_frame(Conn& c, std::uint8_t type, std::string_view body) {
     if (type == l_hello || type == n_hello) {
         const std::uint32_t peer_id = r.u32();
         const std::uint32_t shard = r.u32();  // l_hello: the shard; n_hello: 0
-        const std::string hello(r.rest());
-        std::string ack, reply;
-        bool accepted;
-        if (type == l_hello) {
-            accepted = accept_schema_hello<PlayerRecord, game::City, game::Command>(hello, ack, "logic").accepted();
-        } else {
-            accepted = accept_schema_hello<PlayerRecord, game::City, game::Alliance>(hello, ack, "logic").accepted();
-        }
+        const std::string_view hello = r.rest();
+        const XStatus same = type == l_hello ? handshake_check<PlayerRecord, game::City, game::Command>(hello)
+                                             : handshake_check<PlayerRecord, game::City, game::Alliance>(hello);
+        std::string reply;
         put_u32(reply, id());
         if (type == l_hello) {  // the gateway learns the shard count and sees a restart in the incarnation
             put_u32(reply, std::uint32_t(shards_.size()));
@@ -1794,9 +1736,10 @@ void Node::on_frame(Conn& c, std::uint8_t type, std::string_view body) {
         } else {
             put_u32(reply, 0);
         }
-        reply += ack;
-        if (!r.ok || !accepted || (type == l_hello && shard >= shards_.size())) {
-            std::fprintf(stderr, "node %u: link refused\n", id());
+        reply += type == l_hello ? handshake_hello<PlayerRecord, game::City, game::Command>()
+                                 : handshake_hello<PlayerRecord, game::City, game::Alliance>();
+        if (!r.ok || !same || (type == l_hello && shard >= shards_.size())) {
+            std::fprintf(stderr, "node %u: link refused: %s\n", id(), same ? "a malformed hello" : same.message());
             loop_.send(c, type == l_hello ? l_ack : n_ack, reply);
             loop_.close_after_send(c);
             return;
@@ -1820,7 +1763,7 @@ void Node::on_frame(Conn& c, std::uint8_t type, std::string_view body) {
         const std::uint32_t peer = r.u32();
         (void)r.u32();
         const bool ok = r.ok && peer < nodes() &&
-                        bool(read_schema_ack<PlayerRecord, game::City, game::Alliance>(std::string(r.rest())));
+                        bool(handshake_check<PlayerRecord, game::City, game::Alliance>(r.rest()));
         if (!ok) {
             loop_.close(c);
             return;
@@ -1893,8 +1836,7 @@ void Node::connect_peers() {
         std::string hello;
         put_u32(hello, id());
         put_u32(hello, 0);
-        hello += make_schema_hello<PlayerRecord, game::City, game::Alliance>("node-" + std::to_string(id()),
-                                                                              XSchemaRole::server);
+        hello += handshake_hello<PlayerRecord, game::City, game::Alliance>();
         loop_.send(c, n_hello, hello);
     }
 }
@@ -2123,10 +2065,11 @@ AdminResponse Node::admin_reload_config() {
     std::lock_guard<std::mutex> lock(reload_mutex_);
     std::string wire, error;
     if (!read_file(opt_.config_file, wire, error)) return AdminResponse{500, error + "\n"};
-    XReceiver<XLink::server_peer> rx{grow_to(kConfigLimit)};
-    auto table = rx.load<game::ConfigTable>(wire);
-    if (!table) return AdminResponse{400, "the receiver refused the table\n"};
-    const std::uint32_t version = table->read([](const game::ConfigTable& c) { return c.version; });
+    XBuffer<game::ConfigTable> table;
+    // The file comes from the operator's tool: checked in full before a shard sees it.
+    if (const XStatus status = XReceiver<XLink::untrusted>(kConfigLimit).load(table, wire); !status)
+        return AdminResponse{400, std::string("the table is refused: ") + status.message() + "\n"};
+    const std::uint32_t version = table.read([](const game::ConfigTable& c) { return c.version; });
     for (std::size_t i = 0; i < shards_.size(); ++i) {
         auto done = std::make_shared<std::promise<bool>>();
         auto answer = done->get_future();
@@ -2227,10 +2170,8 @@ int Node::run() {
     });
     loop_.on_frame([this](Conn& c, std::uint8_t t, std::string_view b) { on_frame(c, t, b); });
     std::fprintf(stderr,
-                 "node %u: listening on %u, %u shards, redis %s, incarnation %llu, protocol %u, release %s, "
-                 "baseline %s, delta digest %s\n",
-                 id(), port, opt_.shards, opt_.redis.c_str(), ull(incarnation_), kProtocolVersion, kRelease,
-                 opt_.baseline == XDeltaRecord::touches ? "touches" : "copy", opt_.delta_digest ? "on" : "off");
+                 "node %u: listening on %u, %u shards, redis %s, incarnation %llu, protocol %u, release %s\n",
+                 id(), port, opt_.shards, opt_.redis.c_str(), ull(incarnation_), kProtocolVersion, kRelease);
     last_report_us_ = now_us();
     loop_.run(200, [this] {
         if (g_stop || writer_->superseded()) loop_.stop();
@@ -2322,7 +2263,7 @@ const char* const kUsage =
     "                [--admin-port P]\n"
     "                [--new-player-profile minimal|slg] [--detach-grace-ms MS] [--max-players N]\n"
     "                [--join-timeout-ms MS] [--shutdown-timeout-ms MS] [--spill-file PATH]\n"
-    "                [--config-file PATH] [--baseline copy|touches] [--delta-digest on|off]\n"
+    "                [--config-file PATH]\n"
     "       gs_logic --write-config PATH [--farm-gold-per-level N] [--config-version V]\n";
 }  // namespace
 
@@ -2346,9 +2287,6 @@ int main(int argc, char** argv) {
         else if (k == "--admin-port") o.admin_port = std::uint16_t(std::strtoul(v.c_str(), nullptr, 10));
         else if (k == "--detach-grace-ms") o.detach_grace_ms = std::atoi(v.c_str());
         else if (k == "--max-players") o.max_players = std::strtoull(v.c_str(), nullptr, 10);
-        else if (k == "--baseline" && (v == "copy" || v == "touches"))
-            o.baseline = v == "copy" ? gs::XDeltaRecord::copy : gs::XDeltaRecord::touches;
-        else if (k == "--delta-digest" && (v == "on" || v == "off")) o.delta_digest = v == "on";
         else if (k == "--join-timeout-ms") o.join_timeout_ms = std::atoi(v.c_str());
         else if (k == "--shutdown-timeout-ms") o.shutdown_timeout_ms = std::atoi(v.c_str());
         else if (k == "--spill-file") o.spill_file = v;

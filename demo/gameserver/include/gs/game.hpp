@@ -5,18 +5,17 @@
 #include "gs/game_schema.hpp"  // Player, City, Alliance, Command, ConfigTable
 #include "gs/protocol.hpp"
 
+#include <xbuffer/ext/transact.hpp>
+
 #include <cstdint>
+#include <cstdio>
 #include <string>
 
 namespace gs {
 
 using namespace xbuffer;
 
-inline MaximumCapacity grow_to(std::size_t bytes) {
-    return maximum_capacity(bytes).with_growth(XGrowPolicy::Automatic);
-}
-
-// Redis keys: one value per entity, holding its saved arena bytes. Who may
+// Redis keys: one value per entity, holding its packed bytes. Who may
 // write them is in the owner records (store.hpp).
 inline std::string player_key(std::uint64_t id) { return "gs:player:" + std::to_string(id); }
 inline std::string city_key(std::uint64_t id) { return "gs:city:" + std::to_string(id); }
@@ -34,8 +33,8 @@ inline std::uint32_t shard_index(std::uint64_t id, std::uint32_t nodes, std::uin
     return std::uint32_t((id / nodes) % shards);
 }
 
-// What a new player starts with. minimal: 3 heroes and 1 item (264 bytes
-// saved). slg: 40 heroes and 200 kinds of items (about 5 KiB), closer to a
+// What a new player starts with. minimal: 3 heroes and 1 item (192 bytes
+// saved). slg: 40 heroes and 200 kinds of items (about 4 KiB), closer to a
 // real SLG account, and collect also adds one item.
 enum class NewPlayerProfile { minimal, slg };
 
@@ -50,70 +49,54 @@ constexpr std::uint32_t kSlgHeroes = 40;
 constexpr std::uint32_t kSlgItemKinds = 200;
 constexpr std::uint32_t kSlgFirstItem = 1000;
 
-// For an edit() that returned false: the change that failed is left out (with
-// exceptions the rest of the function too). Cleared, the entity goes on without
-// it; not cleared, it would refuse every later edit() and save.
-template <typename T>
-void edit_failed(XBuffer<T>& entity, const char* what) {
-    std::fprintf(stderr, "%s failed: %s\n", what, entity.error_message());
-    entity.clear_error();
+// For a change that nobody can refuse. over_limit: the change is in the entity,
+// which is larger than it may be; it is still played and saved. no_memory: the
+// change is not in it.
+inline void report(const XStatus& status, const char* what) {
+    if (!status) std::fprintf(stderr, "%s: %s\n", what, status.message());
 }
 
 // PlayerT: game::Player, or game_v1::Player in gs_logic_v1 (the previous
 // release of the server).
 template <typename PlayerT>
-void add_slg_profile(XBuffer<PlayerT>& p) {
-    if (!p.edit(
-        [](PlayerT& v) {
-            for (std::uint32_t hero = std::uint32_t(v.heroes.size()) + 1; hero <= kSlgHeroes; ++hero) {
-                game::Hero& h = v.heroes.emplace_back();
-                h.id = hero;
-                h.level = 1;
-                h.star = 1;
-            }
-            for (std::uint32_t i = 0; i < kSlgItemKinds; ++i) v.items.emplace(kSlgFirstItem + i, std::int64_t(i % 7 + 1));
-        },
-        8192)) edit_failed(p, "slg profile");
+XStatus add_slg_profile(XBuffer<PlayerT>& p) {
+    return p.edit([](PlayerT& v) {
+        for (std::uint32_t hero = std::uint32_t(v.heroes.size()) + 1; hero <= kSlgHeroes; ++hero) {
+            game::Hero& h = v.heroes.emplace_back();
+            h.id = hero;
+            h.level = 1;
+            h.star = 1;
+        }
+        for (std::uint32_t i = 0; i < kSlgItemKinds; ++i) v.items[kSlgFirstItem + i] = std::int64_t(i % 7 + 1);
+    });
 }
 
-// collect under the slg profile: one more of an item that rotates with the
-// gold. Touches what it changes (deltas with XDeltaOptions::touched_only):
-// the count in place, or the whole map when the item is new (an insert
-// moves entries).
+// collect under the slg profile, as a part of its transaction: one more of an
+// item that rotates with the gold.
 template <typename PlayerT>
-void collect_item(XBuffer<PlayerT>& p) {
-    if (!p.edit(
-        [&p](PlayerT& v) {
-            const std::uint32_t item = kSlgFirstItem + std::uint32_t((v.gold / 100) % kSlgItemKinds);
-            if (auto it = v.items.find(item); it != v.items.end()) {
-                p.touch_set(it->second, it->second + 1);
-            } else {
-                v.items[item] = 1;
-                p.touch(v.items);
-            }
-        },
-        64)) edit_failed(p, "collected item");
+void collect_item(const PlayerT& p, XWriter& w) {
+    w.entry(p.items, kSlgFirstItem + std::uint32_t((p.gold / 100) % kSlgItemKinds)) += 1;
 }
 
 // The static configuration table, as the offline tool would build it
 // (gs_logic --write-config writes one to a file, --config-file reads it).
 inline std::string build_config(std::int64_t farm_gold_per_level = kFarmGoldPerLevel, std::uint32_t version = 1) {
-    auto t = XBuffer<game::ConfigTable>::create(512, grow_to(kConfigLimit));
-    t.root().version() = version;
-    if (!t.edit(
-        [&](game::ConfigTable& c) {
-            auto add = [&](game::Building b, std::int32_t max_level, std::int64_t gold) {
-                game::BuildingConfig& e = c.buildings.emplace_back();
-                e.building = std::uint32_t(b);
-                e.max_level = max_level;
-                e.gold_per_level = gold;
-            };
-            add(game::Building::town_hall, 25, 200);
-            add(game::Building::farm, kFarmMaxLevel, farm_gold_per_level);
-            add(game::Building::barracks, 20, 150);
-        },
-        256)) edit_failed(t, "configuration table");
-    return t.save_compact();
+    XBuffer<game::ConfigTable> t(kConfigLimit);
+    report(t.edit([&](game::ConfigTable& c) {
+        auto add = [&](game::Building b, std::int32_t max_level, std::int64_t gold) {
+            game::BuildingConfig& e = c.buildings.emplace_back();
+            e.building = std::uint32_t(b);
+            e.max_level = max_level;
+            e.gold_per_level = gold;
+        };
+        c.version = version;
+        add(game::Building::town_hall, 25, 200);
+        add(game::Building::farm, kFarmMaxLevel, farm_gold_per_level);
+        add(game::Building::barracks, 20, 150);
+    }), "configuration table");
+    std::string bytes;
+    report(t.pack(bytes), "configuration table");
+    return bytes;
 }
 
 }  // namespace gs
