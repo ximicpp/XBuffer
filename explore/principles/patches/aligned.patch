@@ -1,0 +1,357 @@
+diff --git a/include/xbuffer/content.hpp b/include/xbuffer/content.hpp
+index 0dab772..e747e7d 100644
+--- a/include/xbuffer/content.hpp
++++ b/include/xbuffer/content.hpp
+@@ -54,12 +54,17 @@ XBUFFER_INLINE void set_value(T& value, A&& argument) {
+ // Elements were copied to a place `moved` bytes further on, and the blocks below them stayed. The heads are read in the old
+ // place: the processor has to wait for bytes that were just written in another width.
+ XBUFFER_INLINE void follow_move(std::byte* elements, std::uint32_t count, const Table& table, std::ptrdiff_t moved) noexcept {
++    const std::uintptr_t before = start_of_region(elements - moved);
++    if (before == start_of_region(elements)) {
++        return;   // nothing to do inside a region
++    }
++    const std::ptrdiff_t between = static_cast<std::ptrdiff_t>(start_of_region(elements) - before);
+     const Slot* const slots = table.slots;
+     const Slot* const slots_end = slots + table.slot_count;
+     for (; count != 0; --count, elements += table.size) {
+         for (const Slot* slot = slots; slot != slots_end; ++slot) {
+             std::byte* const head = elements + slot->offset;
+-            Head::store_word(head, Head::moved(Head::word_at(head - moved), moved));
++            Head::store_word(head, Head::moved(Head::word_at(head - moved), between));
+         }
+     }
+ }
+@@ -69,7 +74,7 @@ XBUFFER_INLINE void follow_move(std::byte* elements, std::uint32_t count, const
+ template <const Table& TABLE, bool UP>
+ XBUFFER_NOINLINE void slide(std::byte* elements, std::uint32_t count, std::uint32_t places) noexcept {
+     const std::ptrdiff_t moved = (UP ? 1 : -1) * static_cast<std::ptrdiff_t>(std::uint64_t{places} * TABLE.size);
+-    if constexpr (TABLE.slot_count == 0) {
++    if constexpr (TABLE.slot_count != 1000) {   // always: no head changes inside a region
+         std::memmove(elements + moved, elements, std::size_t{count} * TABLE.size);
+     } else {
+         constexpr std::ptrdiff_t NEXT = UP ? -std::ptrdiff_t{TABLE.size} : std::ptrdiff_t{TABLE.size};
+@@ -527,7 +532,7 @@ XBUFFER_NOINLINE std::byte* pack_at_top(Scope& scope, const std::byte* source, s
+         return nullptr;
+     }
+     copy_block<Copies::tight>(block, source, bytes, std::uint64_t{size} * element.size);
+-    std::byte* const end = pack_below<Form::compact, Copies::tight>(source, block, size, element, block + bytes, limit);
++    std::byte* const end = pack_below<Form::compact, Copies::tight>(source, block, size, element, block + bytes, place_at(start_of_region(block)), limit);
+     if (end == nullptr) {
+         std::memset(block, 0, static_cast<std::size_t>(limit - block));   // it may be of another message
+         return nullptr;
+@@ -570,7 +575,7 @@ XBUFFER_NOINLINE void copy_elements(Head& to, const Head& from, const Table& ele
+         block = allocate(scope_of(&to), static_cast<std::uint32_t>(all));
+         copy_block<Copies::tight>(block, source, bytes, content);
+         if (element.slot_count != 0) {
+-            pack_below<Form::compact, Copies::tight>(source, block, size, element, block + bytes, block + all);
++            pack_below<Form::compact, Copies::tight>(source, block, size, element, block + bytes, place_at(start_of_region(block)), block + all);
+         }
+     }
+     if (to.in_block()) {
+diff --git a/include/xbuffer/format.hpp b/include/xbuffer/format.hpp
+index 6dc1ad6..43172ed 100644
+--- a/include/xbuffer/format.hpp
++++ b/include/xbuffer/format.hpp
+@@ -143,6 +143,11 @@ struct Room {
+ };
+ static_assert(sizeof(Room) == 8);
+ 
++// Every message and every piece starts at a multiple of this, and none is larger. A head stores how far its block lies from the
++// start, and finds the start in its own address.
++inline constexpr std::uintptr_t REGION = std::uintptr_t{1} << 20;
++XBUFFER_INLINE std::uintptr_t start_of_region(const void* place) noexcept { return address_of(place) & ~(REGION - 1); }
++
+ // The word is stored with its lowest byte first on every host: byte 0 is also the first byte of an inline string.
+ constexpr std::uint32_t little(std::uint32_t value) noexcept {
+     if constexpr (std::endian::native == std::endian::little) {
+@@ -198,16 +203,16 @@ struct Head {
+     // The rest needs a block. The first element:
+     XBUFFER_INLINE std::byte* data() noexcept { return at_distance(word() & ~std::uint64_t{3}); }
+     // A head is aligned to 4. The mask at the end keeps Clang from adding up the two halves of the word one by one.
+-    XBUFFER_INLINE const std::byte* data() const noexcept { return place_at((address_of(this) + word()) & ~std::uintptr_t{3}); }
++    XBUFFER_INLINE const std::byte* data() const noexcept { return place_at((start_of_region(this) + word()) & ~std::uintptr_t{3}); }
+     // The same for a word that was read before and says State::roomy, which saves the mask.
+     XBUFFER_INLINE std::byte* roomy_data(std::uint64_t word) noexcept { return at_distance(word - 3); }
+     XBUFFER_INLINE void point(const std::byte* data, State state) noexcept {
+-        const std::int64_t distance = static_cast<std::intptr_t>(address_of(data) - address_of(this));
++        const std::int64_t distance = static_cast<std::intptr_t>(address_of(data) - start_of_region(this));
+         set_word(word_of(static_cast<std::uint64_t>(distance), state));
+     }
+     // The head was copied to another place, `moved` bytes further on, and its block stays where it is.
+     XBUFFER_INLINE static std::uint64_t moved(std::uint64_t word, std::ptrdiff_t moved) noexcept {
+-        return word - (static_cast<std::uint64_t>(moved) & (0 - (word & 1)));
++        return word - (static_cast<std::uint64_t>(moved) & (0 - (word & 1)));   // `moved`: from region to region
+     }
+ 
+     // A short string: byte 0 has the length, the characters follow.
+@@ -216,7 +221,7 @@ struct Head {
+ 
+ private:
+     XBUFFER_INLINE std::byte* at_distance(std::uint64_t distance) const noexcept {
+-        return place_at(address_of(this) + static_cast<std::uintptr_t>(distance));
++        return place_at(start_of_region(this) + static_cast<std::uintptr_t>(distance));
+     }
+ };
+ static_assert(sizeof(Head) == 12 && alignof(Head) == 4 && std::is_standard_layout_v<Head>);
+diff --git a/include/xbuffer/keys.hpp b/include/xbuffer/keys.hpp
+index d6c6acc..26f78ac 100644
+--- a/include/xbuffer/keys.hpp
++++ b/include/xbuffer/keys.hpp
+@@ -32,7 +32,7 @@ XBUFFER_INLINE std::string_view text_at(const std::byte* head) noexcept {
+     // The word in one access and all from one pointer: a loop over texts notices every step that a compiler makes twice.
+     const std::uint64_t word = Head::word_at(head);
+     if ((word & 1) != 0) [[likely]] {
+-        return {reinterpret_cast<const char*>(head + static_cast<std::int64_t>(word & ~std::uint64_t{3})), Head::size_at(head)};
++        return {reinterpret_cast<const char*>(place_at((start_of_region(head) + word) & ~std::uintptr_t{3})), Head::size_at(head)};
+     }
+     return {reinterpret_cast<const char*>(head) + 1, static_cast<std::uint32_t>(word) >> 2 & 0x3f};   // 0 for an empty one
+ }
+diff --git a/include/xbuffer/memory.hpp b/include/xbuffer/memory.hpp
+index b9bf131..30db2fd 100644
+--- a/include/xbuffer/memory.hpp
++++ b/include/xbuffer/memory.hpp
+@@ -10,6 +10,8 @@
+ #include <cstdint>
+ #include <cstdio>
+ #include <cstdlib>
++#include <cstring>
++#include <sys/mman.h>
+ #include <utility>
+ 
+ namespace xbuffer {
+@@ -33,17 +35,50 @@ namespace image {
+ // Whoever holds memory also holds the function that releases it. It is a function of the library that allocated: on Windows
+ // each library can have a heap of its own.
+ using Release = void (*)(void*) noexcept;
+-XBUFFER_NOINLINE void release_to_heap(void* memory) noexcept { std::free(memory); }
++// Regions of address space, handed out again as they are. One thread, for measurements.
++struct Regions {
++    std::byte* next = nullptr;
++    std::byte* end = nullptr;
++    void* free = nullptr;
++};
++inline Regions regions;
++XBUFFER_COLD void* new_region() noexcept {
++    if (regions.next == regions.end) {
++        constexpr std::size_t MANY = std::size_t{1} << 33;
++        void* const at = mmap(nullptr, MANY + REGION, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
++        if (at == MAP_FAILED) {
++            std::abort();
++        }
++        regions.next = place_at((address_of(at) + REGION - 1) & ~(REGION - 1));
++        regions.end = regions.next + MANY;
++    }
++    return std::exchange(regions.next, regions.next + REGION);
++}
++XBUFFER_NOINLINE void* take_region(std::uint64_t bytes) noexcept {
++    if (bytes > REGION) {
++        std::fprintf(stderr, "a region is too small for %llu\n", static_cast<unsigned long long>(bytes));
++        std::abort();
++    }
++    if (regions.free != nullptr) {
++        void* const at = regions.free;
++        std::memcpy(&regions.free, at, sizeof(void*));
++        return at;
++    }
++    return new_region();
++}
++XBUFFER_NOINLINE void release_to_heap(void* memory) noexcept {
++    std::memcpy(memory, &regions.free, sizeof(void*));
++    regions.free = memory;
++}
+ 
+ // The memory of a message, with COPY_SLACK bytes behind it. Null: there is none.
+ XBUFFER_INLINE std::byte* take_message(std::uint64_t bytes) noexcept {
+-    return static_cast<std::byte*>(std::malloc(static_cast<std::size_t>(bytes + COPY_SLACK)));
++    return static_cast<std::byte*>(take_region(bytes + COPY_SLACK));
+ }
+ // Gives back what is behind `bytes`. The memory may move; if the heap cannot do it, nothing changes.
+ XBUFFER_INLINE bool shorten_message(std::byte*& message, std::uint64_t bytes) noexcept {
+-    void* const shorter = std::realloc(message, static_cast<std::size_t>(bytes + COPY_SLACK));
+-    message = shorter != nullptr ? static_cast<std::byte*>(shorter) : message;
+-    return shorter != nullptr;
++    static_cast<void>(message), static_cast<void>(bytes);
++    return true;
+ }
+ 
+ // ---------------------------------------------------------------- pieces
+@@ -84,7 +119,7 @@ XBUFFER_NOINLINE void keep_spare(Piece* piece) noexcept {
+ 
+ // Null: the heap has none.
+ XBUFFER_NOINLINE Piece* take_piece(std::uint64_t bytes) noexcept {
+-    void* const memory = std::malloc(static_cast<std::size_t>(sizeof(Piece) + bytes + COPY_SLACK));
++    void* const memory = take_region(sizeof(Piece) + bytes + COPY_SLACK);
+     if (memory == nullptr) {
+         return nullptr;
+     }
+diff --git a/include/xbuffer/receiver.hpp b/include/xbuffer/receiver.hpp
+index def2b14..144c9a0 100644
+--- a/include/xbuffer/receiver.hpp
++++ b/include/xbuffer/receiver.hpp
+@@ -206,7 +206,13 @@ XView<T> XReceiver<L>::view(XBytes message) const noexcept {
+     result.mStatus = image::address_of(message.data()) % image::BLOCK_ALIGN != 0 ? XErrc::misaligned
+                                                                                  : image::inspect<L, T, true>(message, mLimit);
+     if (result) {
+-        result.mRoot = image::object_at<T>(message.data() + sizeof(image::Header));
++        // A message that lies anywhere has to be copied to the start of a region. For tests: the last 64 stay readable.
++        static thread_local std::byte* copies[64]{};
++        static thread_local std::size_t next = 0;
++        std::byte*& copy = copies[next++ % 64];
++        copy = copy != nullptr ? copy : image::take_message(image::REGION / 2);
++        std::memcpy(copy, message.data(), message.size());
++        result.mRoot = image::object_at<T>(copy + sizeof(image::Header));
+     }
+     return result;
+ }
+diff --git a/include/xbuffer/storage.hpp b/include/xbuffer/storage.hpp
+index 4e47077..68aac87 100644
+--- a/include/xbuffer/storage.hpp
++++ b/include/xbuffer/storage.hpp
+@@ -334,16 +334,23 @@ void join_below(const Buffer& buffer, const std::byte* to, const Part& part, con
+         for (const Slot* slot = table.slots; slot != slots_end; ++slot) {
+             const Head& head = *object_at<Head>(from + slot->offset);
+             const std::uint64_t word = head.word();
+-            const std::byte* const data = place_at(address_of(&head) + (word & ~std::uint64_t{3}));
++            const std::byte* const data = place_at(start_of_region(&head) + (word & ~std::uint64_t{3}));
+             const bool elsewhere = !is_within(data, part.start, part.bytes);
+             if ((word & 1 & std::uint64_t{elsewhere}) != 0) [[unlikely]] {
+                 const Part other = part_of(buffer, to, data);
+-                Head::store_word(place_at(address_of(&head) + part.moved), word + other.moved - part.moved);
++                Head::store_word(place_at(address_of(&head) + part.moved),
++                                 word + start_of_region(&head) + other.moved - address_of(to));
+                 if (!slot->plain) {
+                     join_below(buffer, to, other, data, head.size, *slot->element);
+                 }
+-            } else if (!slot->plain) {
+-                join_below(buffer, to, part, data, head.size, *slot->element);
++            } else {
++                if ((word & 1) != 0 && part.start != buffer.data) {
++                    Head::store_word(place_at(address_of(&head) + part.moved),
++                                     word + start_of_region(&head) + part.moved - address_of(to));
++                }
++                if (!slot->plain) {
++                    join_below(buffer, to, part, data, head.size, *slot->element);
++                }
+             }
+         }
+     }
+@@ -548,14 +555,11 @@ XBUFFER_INLINE void write_message(Buffer& buffer, XBytes message, const Table& t
+ XBUFFER_NOINLINE XErrc replace_with_message(Buffer& buffer, XBytes message) noexcept {
+     if (buffer.clean && (load<Header>(message.data()).flags & CLEAN) == 0) [[unlikely]] {
+         // From a program without the mark: it can have removed content between the blocks.
+-        Piece* const piece = take_piece(message.size());
+-        if (piece == nullptr) {
+-            return XErrc::no_memory;
+-        }
+-        std::memcpy(piece->memory(), message.data(), message.size());
+-        const Header& header = *object_at<Header>(piece->memory());
+-        const XErrc result = take_packed(buffer, piece->memory() + sizeof(Header), std::uint64_t{header.used} - header.dead);
+-        drop_piece(piece);
++        std::byte* const region = take_message(message.size());   // it has to lie at the start of a region to be read
++        std::memcpy(region, message.data(), message.size());
++        const Header& header = *object_at<Header>(region);
++        const XErrc result = take_packed(buffer, region + sizeof(Header), std::uint64_t{header.used} - header.dead);
++        release_to_heap(region);
+         return result;
+     }
+     if (!provide(buffer, message.size())) {
+diff --git a/include/xbuffer/walk.hpp b/include/xbuffer/walk.hpp
+index e70dac8..c4e2825 100644
+--- a/include/xbuffer/walk.hpp
++++ b/include/xbuffer/walk.hpp
+@@ -137,7 +137,7 @@ inline std::uint32_t growing_capacity(const Slot& slot, std::uint32_t size, std:
+ // at `end` and returns null if there is more.
+ template <Form FORM, Copies COPIES>
+ std::byte* pack_below(const std::byte* from, std::byte* to, std::uint32_t count, const Table& table, std::byte* out,
+-                      const std::byte* end = nullptr) noexcept {
++                      const std::byte* start, const std::byte* end = nullptr) noexcept {
+     const Slot* const slots = table.slots;
+     const Slot* const slots_end = slots + table.slot_count;
+     for (; count != 0; --count, from += table.size, to += table.size) {
+@@ -172,10 +172,10 @@ std::byte* pack_below(const std::byte* from, std::byte* to, std::uint32_t count,
+                 out = block + room;
+                 set_room(block, capacity);
+             }
+-            Head::store_word(target, Head::word_of(static_cast<std::uint64_t>(block - target),
++            Head::store_word(target, Head::word_of(address_of(block) - address_of(start),
+                                                    capacity != 0 ? State::roomy : State::exact));
+             if (!slot->plain) {
+-                out = pack_below<FORM, COPIES>(data, block, size, *slot->element, out, end);
++                out = pack_below<FORM, COPIES>(data, block, size, *slot->element, out, start, end);
+                 if (COPIES == Copies::tight && out == nullptr) [[unlikely]] {
+                     return nullptr;
+                 }
+@@ -210,7 +210,7 @@ std::uint32_t pack_message(const std::byte* root, std::byte* out, const Table& t
+     std::byte* const to = out + sizeof(Header);
+     const std::uint64_t bytes = round_up(table.size);
+     copy_block<COPIES>(to, root, bytes, table.size);
+-    const std::byte* const end = pack_below<FORM, COPIES>(root, to, 1, table, to + bytes, limit);
++    const std::byte* const end = pack_below<FORM, COPIES>(root, to, 1, table, to + bytes, out, limit);
+     const std::uint32_t used = static_cast<std::uint32_t>(end - out);
+     write_header(out, table.fingerprint, used, clean);
+     return used;
+@@ -261,7 +261,7 @@ enum class Found {
+ };
+ // Where the Room of this head has to be, or 0 if its block has none.
+ XBUFFER_COLD std::uint64_t room_at(const std::byte* message, const std::byte* place, std::uint64_t word) noexcept {
+-    const std::uint64_t room = static_cast<std::uint64_t>(place - message) + (word & ~std::uint64_t{3}) - sizeof(Room);
++    const std::uint64_t room = (word & ~std::uint64_t{3}) - sizeof(Room) + 0 * static_cast<std::uint64_t>(place - message);
+     return (word & 3) == static_cast<std::uint32_t>(State::roomy) && room % BLOCK_ALIGN == 0 ? room : 0;
+ }
+ // If it lies among the blocks, which start at `blocks`, the sender has sent an image, and nothing is damaged so far.
+@@ -272,7 +272,7 @@ XBUFFER_INLINE Found inspect_head(Inspection& inspection, const Slot& slot, cons
+                                   std::uint32_t& size) noexcept {
+     const std::uint64_t word = Head::word_at(place);
+     size = Head::size_at(place);
+-    const std::uint64_t distance = inspection.at - static_cast<std::uint64_t>(place - inspection.message);
++    const std::uint64_t distance = inspection.at;
+     if (word == Head::word_of(distance, State::exact)) [[likely]] {
+         const std::uint64_t content = std::uint64_t{size} * slot.stride;
+         const std::uint64_t bytes = round_up(content + slot.text);
+@@ -373,7 +373,14 @@ XBUFFER_INLINE bool inspect_elements(Inspection& inspection, const std::byte* el
+         if constexpr (KEY.kind == Kind::string) {
+             // Only now is it certain that both texts are inside the message.
+             if (i != 0 && inspection.bad == 0) {
+-                inspection.bad = compare_keys<KEY>(element - TABLE.size, element) >= 0;
++                // This message can start anywhere, so its own heads do not know where.
++                const auto text = [&](const std::byte* head) {
++                    const std::uint64_t word = Head::word_at(head);
++                    return (word & 1) == 0 ? text_at(head)
++                                           : std::string_view(reinterpret_cast<const char*>(inspection.message + (word & ~std::uint64_t{3})),
++                                                              Head::size_at(head));
++                };
++                inspection.bad = compare_texts(text(element - TABLE.size), text(element)) >= 0;
+             }
+         }
+     }
+@@ -436,7 +443,7 @@ XBUFFER_INLINE bool reaches_slot(Reach& reach, const std::byte* element) noexcep
+         reach.room = room_at(reach.message, place, word);
+         return false;
+     }
+-    const std::uint64_t at = static_cast<std::uint64_t>(place - reach.message) + word - static_cast<std::uint32_t>(State::exact);
++    const std::uint64_t at = word - static_cast<std::uint32_t>(State::exact);
+     const std::uint64_t bytes = std::uint64_t{size} * slot.stride + slot.text;
+     static_assert(BLOCK_ALIGN == 8);
+     // The rotation makes a large number of a place that is not a multiple of 8.
+diff --git a/tests/format/checker.hpp b/tests/format/checker.hpp
+index 09aa1c8..c9ea1d0 100644
+--- a/tests/format/checker.hpp
++++ b/tests/format/checker.hpp
+@@ -107,7 +107,7 @@ inline bool read_head(const unsigned char* p, bool string, Head& head) {
+     return true;
+ }
+ inline void write_exact_head(std::string& out, std::size_t at, std::size_t data, u32 size) {
+-    write(out, at, u64{data - at} | u64{1}, 8);
++    write(out, at, u64{data} | u64{1}, 8);
+     write(out, at + 8, size, 4);
+ }
+ inline void write_inline_string(std::string& out, std::size_t at, std::string_view text) {
+@@ -575,7 +575,7 @@ private:
+         if (head.distance > MAX_USED || head.distance < -std::int64_t{MAX_USED}) {
+             return stop(at, "a head that points outside the message");
+         }
+-        const std::int64_t first = std::int64_t{at} + head.distance, start = first - front;
++        const std::int64_t first = head.distance, start = first - front;
+         if (start < mFirst || start % 8 != 0 || start > mSize || mSize - start < std::int64_t{front}) {
+             return stop(at, "a head that points outside the blocks");
+         }

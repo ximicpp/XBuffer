@@ -19,6 +19,8 @@ inserts and erases without moving the entries behind (`native/indexed_map.hpp`).
   does its check. In the library the index can lie behind the entries in the same block, and the free word in front of a block
   with room can say that it is there. Both states are valid at any time, so a small map can go on moving its entries: with 20
   of them that is faster.
+- **Corrected by `principles/`:** the index needs a copy of the keys beside it. With places alone a search takes twice as long
+  as today when the character is not in a cache. And with data that is not in a cache, 20 entries are already too many to move.
 - `stable` keeps the keys in an array of their own. It is the faster one of the two, but its iterators cannot give a reference
   to an entry (`for (auto& [key, item] : map)` does not compile), its increments are longer, and the packed form would change.
 
@@ -89,6 +91,8 @@ One item for another in a map of N items with a text and a list each:
   even with 64 receivers; with one for every 64 bytes there is, from 4 receivers on for images of 3 and 13 KB and from 16 on
   for one of 65 KB, with the longest frames. A delta with one baseline for all receivers of the same rate stays the better way.
 
+`principles/` explains these results from what the processor does, and tries aligned messages, addresses and faster moving.
+
 ## Limits of this comparison
 
 - The prototypes with handles have no scope, no limits, no protection against misuse and no error returns. That flatters them
@@ -106,6 +110,7 @@ BASE is a checkout of 2.x at `afee66e2`, NEW one of the rewrite with its library
 
     explore/compare.py BASE NEW 'rich.*' --runs 13 [--cxx clang++]     times
     explore/cost.py BASE NEW                                           code and compile time of one more type
+    explore/principles/hop.py time BASE NEW                            where the time of a hop goes
 
 `handles/test.cpp` and `native/test.cpp` compare random operations with std containers; the first lines of each program say
 how to build it.

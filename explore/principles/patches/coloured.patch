@@ -1,0 +1,36 @@
+diff --git a/include/xbuffer/format.hpp b/include/xbuffer/format.hpp
+index 43172ed..2afc701 100644
+--- a/include/xbuffer/format.hpp
++++ b/include/xbuffer/format.hpp
+@@ -146,7 +146,12 @@ static_assert(sizeof(Room) == 8);
+ // Every message and every piece starts at a multiple of this, and none is larger. A head stores how far its block lies from the
+ // start, and finds the start in its own address.
+ inline constexpr std::uintptr_t REGION = std::uintptr_t{1} << 20;
+-XBUFFER_INLINE std::uintptr_t start_of_region(const void* place) noexcept { return address_of(place) & ~(REGION - 1); }
++// The message starts a few pages and lines behind the start of its region, not all of them the same.
++XBUFFER_INLINE std::uintptr_t colour_of(std::uintptr_t region) noexcept { return (region / REGION & 31) * (4096 + 128); }
++XBUFFER_INLINE std::uintptr_t start_of_region(const void* place) noexcept {
++    const std::uintptr_t region = address_of(place) & ~(REGION - 1);
++    return region + colour_of(region);
++}
+ 
+ // The word is stored with its lowest byte first on every host: byte 0 is also the first byte of an inline string.
+ constexpr std::uint32_t little(std::uint32_t value) noexcept {
+diff --git a/include/xbuffer/memory.hpp b/include/xbuffer/memory.hpp
+index 30db2fd..105b9f9 100644
+--- a/include/xbuffer/memory.hpp
++++ b/include/xbuffer/memory.hpp
+@@ -52,10 +52,11 @@ XBUFFER_COLD void* new_region() noexcept {
+         regions.next = place_at((address_of(at) + REGION - 1) & ~(REGION - 1));
+         regions.end = regions.next + MANY;
+     }
+-    return std::exchange(regions.next, regions.next + REGION);
++    std::byte* const region = std::exchange(regions.next, regions.next + REGION);
++    return region + colour_of(address_of(region));
+ }
+ XBUFFER_NOINLINE void* take_region(std::uint64_t bytes) noexcept {
+-    if (bytes > REGION) {
++    if (bytes > REGION - 32 * (4096 + 128)) {
+         std::fprintf(stderr, "a region is too small for %llu\n", static_cast<unsigned long long>(bytes));
+         std::abort();
+     }

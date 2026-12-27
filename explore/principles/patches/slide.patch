@@ -1,0 +1,65 @@
+diff --git a/include/xbuffer/content.hpp b/include/xbuffer/content.hpp
+index 0dab772..13c2c57 100644
+--- a/include/xbuffer/content.hpp
++++ b/include/xbuffer/content.hpp
+@@ -66,6 +66,43 @@ XBUFFER_INLINE void follow_move(std::byte* elements, std::uint32_t count, const
+ 
+ // Moves elements up or down by a few places. Each head is corrected while its element is copied: doing it afterwards would
+ // read words that were just written in another width, which is much slower.
++#if defined(__GNUC__)
++// Four fields at once. A block in the same piece of memory stays on the same side of a head that moves inside its own block, so
++// the high half of the distance does not change, and the low half is a field like any other.
++using Fields = std::uint32_t __attribute__((vector_size(16)));
++template <const Table& TABLE>
++inline constexpr auto IS_HEAD = [] {
++    std::array<std::uint32_t, TABLE.size / 4 + 1> result{};
++    for (std::uint32_t i = 0; i != TABLE.slot_count; ++i) {
++        result[TABLE.slots[i].offset / 4] = ~std::uint32_t{0};
++    }
++    return result;
++}();
++template <const Table& TABLE, std::size_t AT>
++XBUFFER_INLINE Fields moved_fields(const std::byte* from, std::uint32_t moved) noexcept {
++    constexpr Fields HEADS{IS_HEAD<TABLE>[AT], IS_HEAD<TABLE>[AT + 1], IS_HEAD<TABLE>[AT + 2], IS_HEAD<TABLE>[AT + 3]};
++    const Fields fields = load<Fields>(from + 4 * AT);
++    if constexpr ((IS_HEAD<TABLE>[AT] | IS_HEAD<TABLE>[AT + 1] | IS_HEAD<TABLE>[AT + 2] | IS_HEAD<TABLE>[AT + 3]) == 0) {
++        return fields;
++    } else {
++        return fields - ((0 - (fields & 1)) & HEADS & moved);
++    }
++}
++template <const Table& TABLE>
++XBUFFER_INLINE void slide_one(const std::byte* from, std::ptrdiff_t moved) noexcept {
++    constexpr std::size_t WORDS = TABLE.size / 4, WHOLE = WORDS / 4;
++    [&]<std::size_t... I>(std::index_sequence<I...>) {
++        const Fields parts[]{moved_fields<TABLE, 4 * I>(from, static_cast<std::uint32_t>(moved))...};
++        const Fields last = moved_fields<TABLE, WORDS - 4>(from, static_cast<std::uint32_t>(moved));
++        std::byte* const to = const_cast<std::byte*>(from) + moved;
++        (store(to + 16 * I, parts[I]), ...);
++        if constexpr (WORDS % 4 != 0) {
++            store(to + TABLE.size - 16, last);
++        }
++    }(std::make_index_sequence<WHOLE>{});
++}
++#endif
++
+ template <const Table& TABLE, bool UP>
+ XBUFFER_NOINLINE void slide(std::byte* elements, std::uint32_t count, std::uint32_t places) noexcept {
+     const std::ptrdiff_t moved = (UP ? 1 : -1) * static_cast<std::ptrdiff_t>(std::uint64_t{places} * TABLE.size);
+@@ -74,6 +111,16 @@ XBUFFER_NOINLINE void slide(std::byte* elements, std::uint32_t count, std::uint3
+     } else {
+         constexpr std::ptrdiff_t NEXT = UP ? -std::ptrdiff_t{TABLE.size} : std::ptrdiff_t{TABLE.size};
+         std::byte* from = UP ? elements + std::uint64_t{count} * TABLE.size + NEXT : elements;
++#if defined(__GNUC__)
++        if constexpr (TABLE.size >= 16 && TABLE.size % 4 == 0) {
++            if (current_scope != nullptr && current_scope->buffer->pieces == nullptr) [[likely]] {
++                for (; count != 0; --count, from += NEXT) {
++                    slide_one<TABLE>(from, moved);
++                }
++                return;
++            }
++        }
++#endif
+         for (; count != 0; --count, from += NEXT) {
+             [&]<std::size_t... I>(std::index_sequence<I...>) {
+                 const std::uint64_t words[]{Head::moved(Head::word_at(from + TABLE.slots[I].offset), moved)...};
