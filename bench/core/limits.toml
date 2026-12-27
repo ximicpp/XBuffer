@@ -1,0 +1,29 @@
+# What the new library may cost at most, against 2.x at the commit `base`: the limits of the rewrite's design, section 9.2.
+# A cell that is not listed has the limit `default`. compare.py reads this file.
+base = "afee66e2"
+
+# Time of the new library divided by that of 2.x. GCC and Clang where they differ.
+[time]
+default = 1.05
+"rich.new_fill_send" = 1.0
+"flat.new_fill_send" = 1.0
+"flat.fill" = { gcc = 1.25, clang = 1.05 }
+"flat.fill_grow" = { gcc = 1.25, clang = 1.05 }
+"flat.rw" = 1.15
+"flat.pack" = { gcc = 1.05, clang = 1.20 }
+"small.edit_push_pop" = 1.10
+"small.rename_long" = { gcc = 1.15, clang = 1.05 }
+"small.grow_100k" = { gcc = 1.05, clang = 1.50 }
+"keys.find_[0-9]*" = 1.0
+"read.texts_*" = { gcc = 1.05, clang = 1.30 }
+"one.numbers_*" = 1.0
+"one.records_*" = 1.10
+"one.up_down_1k" = 1.50
+"padded.pack" = 1.0
+
+# The same for messages that players exchange, against 2.x built with XBUFFER_SCRUB=1. What is not listed is as above.
+[time_marked]
+"small.edit_push_pop" = 1.25
+"flat.fill" = 1.35
+"flat.fill_grow" = 1.35
+"flat.rw" = 1.35

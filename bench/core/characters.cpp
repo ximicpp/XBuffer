@@ -1,0 +1,240 @@
+// Whole messages: the two characters, sent, received, packed, checked, filled in and edited.
+#include "frame.hpp"
+
+#include "characters.hpp"
+
+namespace {
+
+using bench::cell;
+using bench::keep;
+using bench::need;
+using bench::Object;
+
+constexpr std::size_t COUNT = 16;           // different characters, so that no cell measures a single layout
+constexpr std::size_t ROOM = 256 * 1024;    // more than any of them needs
+
+template <class Message>
+std::uint64_t sum_in(const Object<Message>& object) {
+    return object.read([](const Message& c) { return bench::sum_of(c); });
+}
+
+// What the design measures for both characters. `name` is the prefix of the cells.
+template <class Message, class Data>
+void whole(const std::string& name, const std::vector<Data>& data) {
+    std::vector<Object<Message>> objects;
+    std::vector<std::string> packed(COUNT);
+    objects.reserve(COUNT);
+    Object<Message> held(ROOM);
+    std::string out;
+    std::size_t image_bytes = 0, packed_bytes = 0;
+    for (std::size_t i = 0; i != COUNT; ++i) {
+        const std::uint64_t sum = bench::sum_of(data[i]);
+        Object<Message>& object = objects.emplace_back(ROOM);
+        object.edit([&](Message& c) { bench::fill(c, data[i], true); });
+        need(sum_in(object) == sum, "the filled character");
+        object.pack(packed[i]);
+        need(held.load_checked(packed[i]) && sum_in(held) == sum, "the packed character");
+        // From here on the image is that of a character that has been received.
+        need(object.load(packed[i]) && sum_in(object) == sum, "the received character");
+        object.send(out);
+        need(held.load(out) && sum_in(held) == sum, "the image");
+        image_bytes += out.size();
+        packed_bytes += packed[i].size();
+    }
+    bench::size(name + ".image", image_bytes / COUNT);
+    bench::size(name + ".packed", packed_bytes / COUNT);
+
+    cell(name + ".send_recv", [&](std::size_t i) {
+        objects[i % COUNT].send(out);
+        need(held.load(out), "load");
+        keep(&held);
+    });
+    cell(name + ".pack", [&](std::size_t i) {
+        objects[i % COUNT].pack(out);
+        keep(out.data());
+    });
+    cell(name + ".recv_full", [&](std::size_t i) {
+        need(held.load_checked(packed[i % COUNT]), "load_checked");
+        keep(&held);
+    });
+    // Into a buffer with room for it; the containers are told their sizes, or have to grow.
+    for (const bool reserve : {true, false}) {
+        cell(name + (reserve ? ".fill" : ".fill_grow"), [&](std::size_t i) {
+            held.clear();
+            held.edit([&](Message& c) { bench::fill(c, data[i % COUNT], reserve); });
+            keep(&held);
+        });
+    }
+    // A new object that nobody told how large it gets, filled in and sent once.
+    cell(name + ".new_fill_send", [&](std::size_t i) {
+        Object<Message> object;
+        object.edit([&](Message& c) { bench::fill(c, data[i % COUNT], true); });
+        object.send(out);
+        keep(out.data());
+    });
+}
+
+// ---------------------------------------------------------------- the rich character on its way through servers
+
+constexpr const char* TITLES[] = {"Title_RaidVictor_Season07", "Title_MythicSlayer_Tier09", "Title_ArenaChampion_Rank1",
+                                  "Title_WorldBreaker_Epoch4"};
+constexpr const char* OBJECTIVES[] = {"Obj_Defeated_Boss_Phase02", "Obj_Secured_Citadel_Gate4", "Obj_Cleared_Dungeon_Wing3",
+                                      "Obj_Harvested_Core_Shards"};
+constexpr const char* ITEMS[] = {"Item_Mythic_Blade_Drop099", "Item_Arcane_Relic_Drop104", "Item_Dragon_Scale_Drop211",
+                                 "Item_Astral_Crown_Drop308"};
+
+std::uint64_t dropped_key(std::size_t step) { return 0x8000000000000000ull + (step & 1023); }
+
+void drop_item(model::RichCharacter& c, std::uint64_t key, std::size_t step) {
+    model::RichItem& item = c.items[key];
+    item.id = 9001 + static_cast<std::uint32_t>(step & 15);
+    item.number = 1;
+    item.uuid = key;
+    item.timestamp = 1795660000 + step;
+    item.name = ITEMS[step & 3];
+    item.affixes.clear();
+    item.affixes.reserve(2);
+    item.affixes.push_back({101, 42.5f});
+    item.affixes.push_back({202, 18.25f});
+    item.flags.clear();
+    item.flags.reserve(2);
+    item.flags.push_back(1);
+    item.flags.push_back(4);
+}
+
+// What one server changes before the character moves on: numbers, two texts, a point of the path, one item for another.
+void change(model::RichCharacter& c, std::size_t step, std::uint64_t key, std::uint64_t gone) {
+    c.level += 1;
+    c.health -= 12.5f;
+    c.mana -= 8.0f;
+    c.position.x += 1.5f;
+    c.position.y -= 0.75f;
+    c.title = TITLES[step & 3];
+    model::Objective& objective = c.quests.begin()->second.objectives[0];
+    objective.current += 1;
+    objective.text = OBJECTIVES[step & 3];
+    model::RichEquip& equip = c.equips[0];
+    equip.level += 1;
+    equip.attributes[0] += 5.0f;
+    equip.gems[0].tier += 1;
+    c.path.emplace_back();
+    c.path.back() = {c.position.x, c.position.y, c.position.z};
+    drop_item(c, key, step);
+    c.items.erase(gone);
+}
+
+// Changes of the same kind, and then all of them back.
+std::uint64_t change_and_restore(model::RichCharacter& c, std::size_t step, const char* title, const char* text) {
+    model::Objective& objective = c.quests.begin()->second.objectives[0];
+    model::RichEquip& equip = c.equips[0];
+    c.level += 1;
+    c.health += 1.0f;
+    c.position.x += 1.0f;
+    c.title = TITLES[step & 3];
+    objective.current += 1;
+    objective.text = OBJECTIVES[step & 3];
+    equip.level += 1;
+    equip.attributes[0] += 1.0f;
+    c.path.emplace_back();
+    c.path.back() = {c.position.x, c.position.y, c.position.z};
+    const std::uint64_t key = dropped_key(step);
+    drop_item(c, key, step);
+    const std::uint64_t seen = c.items.size() ^ c.level ^ c.path.size();
+    c.items.erase(key);
+    c.path.pop_back();
+    equip.level -= 1;
+    equip.attributes[0] -= 1.0f;
+    objective.current -= 1;
+    objective.text = text;
+    c.title = title;
+    c.position.x -= 1.0f;
+    c.health -= 1.0f;
+    c.level -= 1;
+    return seen;
+}
+
+void rich_edits(const std::vector<plain::RichCharacter>& data) {
+    using Message = model::RichCharacter;
+    Object<Message> held(ROOM);
+    std::string out;
+    {
+        // The images of characters that have come through eight servers already, with the room and the free blocks that the
+        // edits there have left. A character that was only just filled in has neither.
+        std::vector<std::string> images(COUNT);
+        std::size_t bytes = 0;
+        for (std::size_t i = 0; i != COUNT; ++i) {
+            held.clear();
+            held.edit([&](Message& c) { bench::fill(c, data[i], true); });
+            held.pack(images[i]);
+            std::uint64_t gone = data[i].items[0].first;
+            for (std::size_t round = 0; round != 8; ++round) {
+                const std::uint64_t key = dropped_key(0) - 1 - round;
+                need(held.load(images[i]), "load");
+                held.edit([&](Message& c) { change(c, round, key, gone); });
+                held.send(images[i]);
+                gone = key;
+            }
+            bytes += images[i].size();
+        }
+        bench::size("rich.hop_image", bytes / COUNT);
+        cell("rich.hop", [&](std::size_t i) {
+            const std::size_t k = i % COUNT;
+            need(held.load(images[k]), "load");
+            held.edit([&](Message& c) { change(c, i, dropped_key(i), data[k].items[1].first); });
+            held.send(out);
+            keep(out.data());
+        });
+    }
+    Object<Message> object(ROOM);
+    object.edit([&](Message& c) { bench::fill(c, data[0], true); });
+    object.pack(out);
+    need(held.load(out), "load");
+    const std::string title = data[0].title, text = data[0].quests[0].second.objectives[0].text;
+    std::uint64_t seen = 0;
+    cell("rich.rw", [&](std::size_t i) {
+        held.edit([&](Message& c) { seen += change_and_restore(c, i, title.c_str(), text.c_str()); });
+    });
+    keep(&seen);
+    held.edit([&](Message& c) {  // adding one and taking it off again rounds
+        c.health = data[0].health;
+        c.position.x = data[0].position.x;
+        c.equips[0].attributes[0] = data[0].equips[0].attributes[0];
+    });
+    need(sum_in(held) == bench::sum_of(data[0]), "the character after its edits");
+}
+
+// The read and write loop of the CppCon 2024 talk.
+void flat_edits(const cc24::stdm::Character& data) {
+    using Message = model::Character;
+    const auto ops = cc24::make_ops();
+    Object<Message> object(ROOM);
+    object.edit([&](Message& c) { bench::fill(c, data, true); });
+    cell("flat.rw", [&](std::size_t i) {
+        object.edit([&](Message& c) {
+            cc24::rw_once<Message, model::Item>(
+                c, ops[i & 1023], [](auto& map, std::uint64_t key, const model::Item& item) { map[key] = item; },
+                [](auto& map, std::uint64_t key) { map.erase(key); });
+        });
+    });
+    object.edit([&](Message& c) {  // the loop leaves another position, and adding one and taking it off again rounds
+        c.healthpoint = data.healthpoint;
+        c.manapoint = data.manapoint;
+        c.speed = data.speed;
+        c.pos = {data.pos.x, data.pos.y, data.pos.z};
+    });
+    need(sum_in(object) == bench::sum_of(data), "the character after its edits");
+}
+
+}  // namespace
+
+void cells() {
+    std::vector<plain::RichCharacter> rich;
+    for (std::uint64_t seed = 0; seed != COUNT; ++seed) {
+        rich.push_back(bench::RichGenerator(9000 + seed).make());
+    }
+    const std::vector<cc24::stdm::Character> flat(COUNT, cc24::make_character());
+    whole<model::RichCharacter>("rich", rich);
+    whole<model::Character>("flat", flat);
+    rich_edits(rich);
+    flat_edits(flat[0]);
+}
