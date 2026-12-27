@@ -3,8 +3,8 @@
 #
 # Each test is a program test_NAME on the new library and test_NAME_on_2x. As long as the library is being written, a test
 # only runs once it is in `linking`; the others are compiled, so that they follow the interface.
-set(linking test_buffer test_damaged_messages test_ends_program test_libraries test_model test_no_memory test_operations
-    test_receive test_scopes test_threads test_traces)
+set(linking test_buffer test_damaged_messages test_ends_program test_evolution test_fixed test_handshake test_libraries
+    test_model test_no_memory test_operations test_receive test_scopes test_threads test_traces)
 set(XBUFFER_2X_DIR ${PROJECT_SOURCE_DIR} CACHE PATH "The checkout of 2.x that the tests of the public interface also run on")
 
 function(xbuffer_public_options target)
@@ -26,13 +26,14 @@ function(xbuffer_public_heap target)
     endif()
 endfunction()
 
-# xbuffer_public_test(NAME [SOURCE file] [NEW_ONLY] [TRANSACT | DELTA] [HEAP] [ARGUMENTS argument...])
+# xbuffer_public_test(NAME [SOURCE file] [NEW_ONLY] [TRANSACT | DELTA] [HEAP] [EXTENSIONS target...] [ARGUMENTS argument...])
 #   SOURCE    NAME.cpp if it is left out
 #   NEW_ONLY  about something that 2.x does not have
 #   TRANSACT  uses the extension, DELTA this one and deltas; the others are built with the core alone
 #   HEAP      uses heap.hpp
+#   EXTENSIONS  of the new library that 2.x has nothing to compare with
 function(xbuffer_public_test name)
-    cmake_parse_arguments(test "NEW_ONLY;TRANSACT;DELTA;HEAP" "SOURCE" "ARGUMENTS" ${ARGN})
+    cmake_parse_arguments(test "NEW_ONLY;TRANSACT;DELTA;HEAP" "SOURCE" "ARGUMENTS;EXTENSIONS" ${ARGN})
     if(NOT test_SOURCE)
         set(test_SOURCE ${name}.cpp)
     endif()
@@ -48,6 +49,9 @@ function(xbuffer_public_test name)
     endif()
     target_link_libraries(${name} PRIVATE XBuffer::core $<$<BOOL:${test_TRANSACT}>:XBuffer::transact>
                                           $<$<BOOL:${test_DELTA}>:XBuffer::delta>)
+    foreach(extension IN LISTS test_EXTENSIONS)
+        target_link_libraries(${name} PRIVATE XBuffer::${extension})
+    endforeach()
     if(NOT MSVC)
         target_compile_options(${name} PRIVATE -Wpedantic -Wshadow -Wconversion)
     endif()
@@ -85,6 +89,9 @@ xbuffer_public_test(test_damaged_messages NEW_ONLY)
 xbuffer_public_test(test_deltas DELTA HEAP)
 xbuffer_public_test(test_ends_program NEW_ONLY HEAP)
 xbuffer_public_test(test_ends_program_transact SOURCE test_ends_program.cpp NEW_ONLY TRANSACT HEAP)
+xbuffer_public_test(test_evolution NEW_ONLY EXTENSIONS evolution)
+xbuffer_public_test(test_fixed NEW_ONLY EXTENSIONS fixed evolution)
+xbuffer_public_test(test_handshake NEW_ONLY EXTENSIONS handshake evolution)
 xbuffer_public_test(test_model)
 xbuffer_public_test(test_no_memory NEW_ONLY HEAP)
 xbuffer_public_test(test_operations)

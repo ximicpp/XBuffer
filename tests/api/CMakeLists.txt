@@ -54,6 +54,19 @@ set(refused
     "spare_in_list|it is a direct field of a record"
     "default_at_run_time|non-[^ ]*constexpr[^ ]* function|must be initialized by a constant expression|did not evaluate to a constant"
     "evolved_size|the new version has the size and alignment of the old one"
+    "evolved_itself|the new version is a type of its own"
+    "evolved_field_gone|this FIELD of the old version is not in NEW"
+    "evolved_field_moved|this FIELD of the old version is not in NEW"
+    "evolved_field_type|this FIELD of the old version is not in NEW"
+    "evolved_record_inside|this FIELD of the old version is not in NEW"
+    "evolved_other_line|this FIELD of the old version is not in NEW"
+    "evolved_from_padding|this FIELD of NEW is not in the old version"
+    "evolved_container|this new FIELD has a container"
+    "evolved_padding|in or behind this FIELD of NEW there is padding"
+    "evolved_padding_inside|in or behind this FIELD of NEW there is padding"
+    "fixed_container|constraints not satisfied|no matching function|constraints are not satisfied"
+    "fixed_no_message|this message has no XBUFFER_MESSAGE line"
+    "fixed_temporary|deleted"
     "copy_out|deleted"
     "copy_string|private"
     "copy_buffer|deleted"
@@ -85,3 +98,25 @@ foreach(entry IN LISTS refused)
         set_tests_properties(${name} PROPERTIES PASS_REGULAR_EXPRESSION "${error}")
     endif()
 endforeach()
+
+# An extension costs a program that does not use it nothing: the programs of bench/core have the same machine code with the
+# headers of all extensions in front. The core comes first in both, because the order of the headers alone moves code in GCC.
+find_program(XBUFFER_OBJDUMP objdump)
+find_package(Python3 COMPONENTS Interpreter)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64" AND XBUFFER_OBJDUMP AND Python3_FOUND
+   AND NOT CMAKE_CXX_FLAGS MATCHES "fsanitize|coverage")
+    set(programs ../../bench/core/operations.cpp ../../bench/core/characters.cpp ../../bench/core/small.cpp)
+    file(GLOB extension_headers RELATIVE ${PROJECT_SOURCE_DIR}/include CONFIGURE_DEPENDS
+         ${PROJECT_SOURCE_DIR}/include/xbuffer/ext/*.hpp)
+    foreach(name IN ITEMS api_core_alone api_core_extended)
+        add_library(${name} OBJECT ${programs})
+        target_link_libraries(${name} PRIVATE XBuffer::core)
+        target_compile_definitions(${name} PRIVATE BENCH_SUBJECT="subject_new.hpp" NDEBUG)
+        target_compile_options(${name} PRIVATE -O2 "SHELL:-include xbuffer/xbuffer.hpp")
+    endforeach()
+    foreach(header IN LISTS extension_headers)
+        target_compile_options(api_core_extended PRIVATE "SHELL:-include ${header}")
+    endforeach()
+    add_test(NAME api_same_code COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/same_code.py ${XBUFFER_OBJDUMP}
+             $<TARGET_OBJECTS:api_core_alone> $<TARGET_OBJECTS:api_core_extended> COMMAND_EXPAND_LISTS)
+endif()

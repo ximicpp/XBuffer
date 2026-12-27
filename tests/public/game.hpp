@@ -155,6 +155,8 @@ checker::Value content_of(const T& x) {
             result.parts.push_back(content_of(element));
         }
         return result;
+    } else if constexpr (requires { x.bytes.data(); }) {  // XSpare
+        return checker::text({reinterpret_cast<const char*>(x.bytes.data()), x.bytes.size()});
     } else {
         return std::apply([](const auto&... field) { return checker::parts({content_of(field)...}); }, fields(x));
     }

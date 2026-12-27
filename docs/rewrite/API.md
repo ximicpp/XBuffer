@@ -5,8 +5,8 @@ every call does in every state, what every code means, and the rules that hold a
 [FINGERPRINT.md](FINGERPRINT.md). Programs written against the interface are in [tests/api/samples](../../tests/api/samples).
 
 The library is being written on the branch `rewrite/core`. It shares neither the message format nor the interface with the
-headers in the root of the repository. The core works: everything that `<xbuffer/xbuffer.hpp>` includes. The hooks of `image.hpp`
-and the extensions are only declared so far, except the fingerprints.
+headers in the root of the repository. The core works: everything that `<xbuffer/xbuffer.hpp>` includes. So do the handshake,
+type evolution and fixed messages. The hooks of `image.hpp`, transactions and deltas are only declared so far.
 
 ## Headers and targets
 
@@ -268,28 +268,84 @@ The receiver trusts the sender, but writes nothing before the whole frame was ch
 
 ## Handshake
 
-Both ends send `handshake_hello<Messages...>()` first and pass what they get to `handshake_check<Messages...>()`. A message that
-only one end knows is not an error. The hello may come from anybody.
+Both ends send `handshake_hello<Messages...>()` first, with the messages they exchange on this connection in any order, and pass
+what they get to `handshake_check<Messages...>()`:
+
+| Code | Meaning |
+| --- | --- |
+| `ok` | every message that both ends know can be exchanged. One that only one end knows is not an error |
+| `wrong_type` | some cannot, and `different` receives their names. They have other fields, or versions of them do not follow each other, see [Evolution](#evolution); if the message format differs, it is all that both ends know |
+| `damaged` | this is not a hello |
+
+Both ends come to the same result. The hello may come from anybody. Checking one takes time in proportion to its size, which the
+program has to limit, as for everything that arrives. It has 8 bytes, and for each message 13 bytes, the name, and 8 bytes for
+each field that a later version added:
+
+| Bytes | What |
+| --- | --- |
+| 4 | `X`, `H`, the version of the hello (1), the version of the message format (1) |
+| 4 | the number of messages |
+| for each message: 1, n | the length of its name, and the name |
+| 8 | its fingerprint |
+| 4, 8 each | the number of fields that `XBUFFER_EVOLVES` brought into the message and the records in it, and a hash of each, ascending |
+
+All integers have their lowest byte first. The hash is that of [FINGERPRINT.md](FINGERPRINT.md) over the name, kind, offset and
+size of every field around the new one, from the message inwards, then its own, and what the fingerprint contains of its type.
 
 ## Evolution
 
-Version 1 of a record keeps an `XSpare<N>` and declares nothing. Version 2 takes its new fields from these bytes and says
-`XBUFFER_EVOLVES(PlayerV2, PlayerV1)`; version 3 says `XBUFFER_EVOLVES(PlayerV3, PlayerV2)`. All of them have the fingerprint of
-version 1. A message type also keeps its name. Checked at compile time:
+Version 1 of a record keeps an `XSpare<N>` and declares nothing. Version 2 takes its new fields from these bytes and says so:
 
-- size and alignment stay; the old fields keep their name and offset, and what the
-  [fingerprint](FINGERPRINT.md) contains of their type. A field may be a record that evolved itself;
-- new fields lie in the old `XSpare` and have no containers;
+```cpp
+struct PlayerV1 { std::uint64_t id; xbuffer::XString name; std::uint32_t level; xbuffer::XSpare<16> rest; };
+struct PlayerV2 { std::uint64_t id; xbuffer::XString name; std::uint32_t level; std::uint32_t guild; xbuffer::XSpare<12> rest; };
+XBUFFER_RECORD(PlayerV1, id, name, level, rest)
+XBUFFER_RECORD(PlayerV2, id, name, level, guild, rest)
+XBUFFER_EVOLVES(PlayerV2, PlayerV1)
+XBUFFER_MESSAGE(PlayerV2, "game.Player")
+```
+
+Version 3 says `XBUFFER_EVOLVES(PlayerV3, PlayerV2)`. All versions have the fingerprint of version 1, so they stay in the source
+even when no program runs with them any more. A message also keeps its name. Checked at compile time, with the name of the field
+in the error:
+
+- size and alignment stay; the old fields keep their name and offset, and what the [fingerprint](FINGERPRINT.md) contains of
+  their type. A field may contain a record that evolved itself; the line of that record comes first;
+- new fields lie in the old `XSpare` and have no containers except `XOptional`;
 - every byte of the old `XSpare` belongs to a new field or to the new `XSpare`: no padding.
 
-In a message from an older version the new fields are 0, not their C++ default. An older version does not look into its
-`XSpare`, so what a player sends through an old server can have any bytes there: a new `bool` or `XOptional` is then data to be
-checked by the program.
+An `XSpare` does not raise the alignment of its record: one with fields of 4 bytes cannot get a field of 8 bytes later.
+
+What the versions make of each other's messages:
+
+- In a message from an older version the new fields are 0, not their C++ default. Choose them so that 0 means "not set".
+- An older program keeps the new fields of a message that it changes and sends on. Where it writes a whole record, they are 0.
+- An older version does not look into its `XSpare`. A program that takes the message from an untrusted link checks the fields of
+  its own version; one that gets it over a trusted link from an older server checks nothing, and a new `bool` or `XOptional`
+  that a player has written can then have any bytes.
+
+**All versions of a record follow each other in one line, and bytes that were once a field are never given to another one.** Two
+versions that take different fields from the same `XSpare` have the same fingerprint, and each would read the other's as its own.
+The handshake finds this, and answers `wrong_type`. Nothing finds it in stored messages, or between programs that do not use the
+handshake.
 
 ## Fixed messages
 
-A record without containers (`XOptional` is allowed) can be sent with a header of 16 bytes: `write_fixed()` and
-`view_fixed<Link, T>()`. The message has exactly `fixed_size<T>` bytes and starts at a multiple of 8.
+A record without containers (`XOptional` is allowed) can be sent without a buffer. `write_fixed(out, value)` writes exactly
+`fixed_size<T>` bytes and returns their number, or returns 0 and writes nothing if `out` is smaller. `view_fixed<Link, T>(message)`
+returns the value where it lies in the message.
+
+| Bytes | What |
+| --- | --- |
+| 4 | `X`, `F`, the version of the message format (1), 0 |
+| 4 | the size of the record |
+| 8 | the fingerprint, with the lowest byte first |
+| the size of the record | the record as it is in memory, with zeros in its padding |
+
+`view_fixed()` returns null if the message does not have `fixed_size<T>` bytes, does not start at a multiple of 8, or has another
+header. On an untrusted link it also returns null if a `bool` is neither 0 nor 1, an `XOptional` without a value is not all 0, or
+there is something in the padding: it takes only what `write_fixed()` can write. Versions of a record read each other's messages
+by the rules of [Evolution](#evolution). There is no conversion for big-endian hosts; both functions do not compile there.
 
 ## Settings
 
@@ -307,15 +363,16 @@ The cases of [tests/api/refused.cpp](../../tests/api/refused.cpp) show it, each 
 `XBUFFER_RECORD` line that leaves out, repeats or reorders fields; records with base classes, bit-fields, packing or fields with
 their own `alignas`; records that contain themselves; `std::array<T, 0>`; padding in the records of a marked type; keys with
 padding or with fields that are no keys; an `XSpare` that is not a direct field of a record; default values that are not
-constants.
+constants; a version of a record that breaks a rule of [Evolution](#evolution); a fixed message with containers.
 
 ## Hooks
 
-What the core offers to extensions, in `image.hpp`, `type.hpp` and `format.hpp`, all in the namespace `xbuffer::image`:
+What the core offers to extensions, in `image.hpp`, `type.hpp`, `format.hpp` and `walk.hpp`, all in the namespace
+`xbuffer::image`:
 
 | Hook | Used by |
 | --- | --- |
-| `Type`, `Field`, `Message` and `type_of<T>()`: the description, a constant in C++ | reflection fills it; big endian, C#, fixed messages, debuggers read it |
+| `Type`, `Field`, `Message` and `type_of<T>()`: the description, a constant in C++ | reflection fills it; big endian, C#, fixed messages, the handshake, evolution, debuggers read it |
 | `make_table()`, `element_table()`: the same types at run time | C# |
 | `EVOLVES_FROM<T>`: which fields the fingerprint covers | evolution |
 | `buffer_of()`, `bytes_of()`, `lay_out()`, `open_image()`: the image, to read and to write | delta, big endian |
@@ -326,7 +383,8 @@ What the core offers to extensions, in `image.hpp`, `type.hpp` and `format.hpp`,
 | `place_of()`, `compact_size()` | transactions |
 | `insert()`, `erase()`, `reserve()`, `find_key()`, `set_string()`, `assign()`, `clear()` for content described by a table | C# |
 | `Head`, `State`, `Room`, `Header` in `format.hpp` | big endian |
-| `inspect()`, `inspect_value()` | C#, fixed messages |
+| `inspect()`, `inspect_value()` | C# |
+| `inspect_flag()`, `inspect_gap()` in `walk.hpp` | fixed messages |
 | `Edit`, `Transaction`, `DeltaSender`, `DeltaReceiver`: the calls without the type of the message | the headers themselves, C# |
 
 The containers have no hook that runs on a write.
