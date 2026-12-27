@@ -368,10 +368,18 @@ T* XVector<T>::insert(const T* at, const T& value) {
     using namespace image;
     if constexpr (is_plain() && std::is_trivially_copyable_v<T>) {
         const T copy = value;
-        Outgrown old;
-        std::byte* const place = open_gap<elements_of<XVector>()>(mHead, static_cast<std::uint32_t>(at - data()), 1, old);
-        std::memcpy(place, &copy, sizeof(T));
-        return object_at<T>(place);
+        const std::size_t index = static_cast<std::size_t>(at - data());
+        const std::uint32_t size = mHead.size;
+        const std::uint64_t word = mHead.word();
+        std::byte* elements = mHead.roomy_data(word);
+        if (!Head::has_room(word) || size >= room_at(elements)) [[unlikely]] {
+            elements = make_room_for_one(mHead, table(), word);
+        }
+        T* const place = object_at<T>(elements) + index;
+        std::memmove(place + 1, place, (size - index) * sizeof(T));
+        *place = copy;
+        mHead.size = size + 1;
+        return place;
     } else {
         const T* const values = &value;
         return insert(at, values, values + 1);
@@ -410,7 +418,15 @@ T* XVector<T>::erase(const T* first, const T* last) noexcept {
 }
 template <class T>
 T* XVector<T>::erase(const T* at) noexcept {
-    return erase(at, at + 1);
+    if constexpr (is_plain()) {
+        const std::size_t index = static_cast<std::size_t>(at - data());
+        T* const place = data() + index;
+        std::memmove(place, place + 1, (mHead.size - 1 - index) * sizeof(T));
+        pop_back();
+        return data() + index;
+    } else {
+        return erase(at, at + 1);
+    }
 }
 
 // Removes the elements for which the predicate is true and keeps the order of the others. Returns how many were removed.

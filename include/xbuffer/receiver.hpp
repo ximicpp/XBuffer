@@ -71,11 +71,39 @@ XErrc inspect(XBytes message, std::size_t limit) noexcept {
     }
 }
 
+using Inspect = XErrc (*)(XBytes message, std::size_t limit) noexcept;
+
+// The buffer takes over an image or a compact message, whose bytes can start anywhere.
+XBUFFER_NOINLINE XErrc load(Buffer& buffer, XBytes message, std::size_t limit, Inspect inspect) noexcept {
+    if (is_busy(buffer)) {
+        return XErrc::busy;
+    }
+    if constexpr (XBUFFER_DEBUG != 0) {
+        if (is_within(message.data(), buffer.data, buffer.room)) {
+            fail("load() gets bytes that lie in the buffer that it loads them into");
+        }
+    }
+    const XErrc result = inspect(message, limit);
+    return result == XErrc::ok ? replace_with_message(buffer, message) : result;
+}
+// The usual case: a message from a trusted link, and a buffer with room that no scope can be using. Its last step is to copy
+// the bytes, so nothing has to be kept in registers for later. False: nothing has happened.
+XBUFFER_INLINE bool load_in_place(Buffer& buffer, XBytes message, const Table& table, std::size_t limit) noexcept {
+    const bool clean = table.message->to_players;
+    if (XBUFFER_DEBUG != 0 || current_scope() != nullptr || message.size() > buffer.room || buffer.pieces != nullptr ||
+        !has_numbers() || inspect_header(message, table, limit) != XErrc::ok ||
+        (clean && ((flags_at(message.data()) & CLEAN) == 0 || message.size() < buffer.used))) [[unlikely]] {
+        return false;
+    }
+    write_message(buffer, message, clean ? CLEAN : std::uint8_t{0});
+    return true;
+}
+
 // The memory of XIncoming, without the type of the message. It is a buffer whose content is not to be trusted yet.
 struct Incoming {
     Buffer memory;
     std::uint32_t size = 0;                                            // that the message can have
-    XErrc (*inspect)(XBytes message, std::size_t limit) noexcept = nullptr;
+    Inspect inspect = nullptr;
 };
 
 XBUFFER_NOINLINE XErrc prepare(Incoming& incoming, Buffer& reuse, std::size_t bytes) noexcept {
@@ -191,16 +219,12 @@ template <XLink L>
 template <class T>
 XStatus XReceiver<L>::load(XBuffer<T>& target, XBytes message) const noexcept {
     image::Buffer& buffer = image::buffer_of(target);
-    if (image::is_busy(buffer)) [[unlikely]] {
-        return XErrc::busy;
-    }
-    if constexpr (XBUFFER_DEBUG != 0) {
-        if (image::is_within(message.data(), buffer.data, buffer.room)) {
-            image::fail("load() gets bytes that lie in the buffer that it loads them into");
+    if constexpr (L == XLink::trusted) {
+        if (image::load_in_place(buffer, message, image::MessageLayout<T>::TABLE, mLimit)) [[likely]] {
+            return XErrc::ok;
         }
     }
-    const XErrc result = image::inspect<L, T>(message, mLimit);
-    return result == XErrc::ok ? image::take_message_bytes(buffer, message, image::MessageLayout<T>::TABLE) : result;
+    return image::load(buffer, message, mLimit, &image::inspect<L, T>);
 }
 
 template <XLink L>

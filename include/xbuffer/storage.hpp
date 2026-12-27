@@ -45,12 +45,9 @@ XBUFFER_COLD std::uint64_t more_numbers() noexcept {
     }
     return change_counter.fetch_add(1, std::memory_order_relaxed) << NUMBERS_BITS;
 }
+XBUFFER_INLINE bool has_numbers() noexcept { return (last_change & ((1u << NUMBERS_BITS) - 1)) != 0; }
 XBUFFER_INLINE std::uint64_t next_change() noexcept {
-    std::uint64_t number = last_change;
-    if ((number & ((1u << NUMBERS_BITS) - 1)) == 0) [[unlikely]] {
-        number = more_numbers();
-    }
-    return last_change = number + 1;
+    return last_change = (has_numbers() ? last_change : more_numbers()) + 1;
 }
 
 // ---------------------------------------------------------------- the memory of a buffer
@@ -87,14 +84,19 @@ XBUFFER_NOINLINE void drop_memory(Buffer& buffer) noexcept {
     buffer.reserved = false;
 }
 
+XBUFFER_INLINE void set_used(Buffer& buffer, std::uint32_t used, const FreeBlocks& free) noexcept {
+    if (used > buffer.zeroed) {
+        buffer.zeroed = used;
+    }
+    buffer.used = used;
+    buffer.free = free;
+}
 // A message of this size was written over the old one, which ends at buffer.used.
 XBUFFER_INLINE void set_written(Buffer& buffer, std::uint32_t used, const FreeBlocks& free = {}) noexcept {
     if (used < buffer.used && buffer.clean) {
         std::memset(buffer.data + used, 0, buffer.used - used);
     }
-    buffer.zeroed = std::max(buffer.zeroed, used);
-    buffer.used = used;
-    buffer.free = free;
+    set_used(buffer, used, free);
 }
 
 inline Buffer::Buffer(const Table& type, std::size_t most) noexcept
@@ -295,7 +297,7 @@ XBUFFER_INLINE void open_scope(Scope& scope, Buffer& buffer) noexcept {
     scope.near = buffer.data;
     scope.reach = buffer.room;
     scope.used = buffer.used;
-    scope.other_free = false;
+    scope.free_changes = 0;
     scope.known = 0;
     scope.large = 0;
     scope.emptied = nullptr;
@@ -407,6 +409,7 @@ XBUFFER_NOINLINE bool join_pieces(Scope& scope) noexcept {
     joined.free.bytes = buffer.free.bytes;
     Scope blocks;
     blocks.buffer = &joined;
+    blocks.free_changes = 0;
     blocks.known = 0;
     take_all_free(scope, true, [&](std::byte* block, std::uint32_t bytes) {
         std::byte* const moved = place_at(address_of(block) + static_cast<std::uintptr_t>(part_of(buffer, to, block).moved));
@@ -464,7 +467,7 @@ XBUFFER_NOINLINE XErrc finish_scope(Scope& scope) noexcept {
 XBUFFER_INLINE XErrc close_plainly(Scope& scope) noexcept {
     current_scope() = scope.outer;
     const Buffer& buffer = *scope.buffer;
-    if (buffer.used == scope.used && !scope.other_free && buffer.pieces == nullptr && buffer.used <= buffer.limit) {
+    if (buffer.used == scope.used && scope.free_changes == 0 && buffer.pieces == nullptr && buffer.used <= buffer.limit) {
         return XErrc::ok;
     }
     return finish_scope(scope);
@@ -574,18 +577,23 @@ XBUFFER_INLINE void set_flags(Buffer& buffer, bool clean) noexcept {
     }
 }
 
-XBUFFER_INLINE void write_message(Buffer& buffer, XBytes message, const Table& table) noexcept {
-    const std::uint8_t flags = table.message->to_players ? CLEAN : std::uint8_t{0};
-    const Header header = load<Header>(message.data());
-    std::memcpy(buffer.data, message.data(), message.size());
-    if (header.flags != flags) {
-        buffer.header().flags = flags;
-    }
-    set_written(buffer, static_cast<std::uint32_t>(message.size()), free_blocks_of(header));
-    buffer.change = next_change();
+XBUFFER_NOINLINE void copy_and_set_flags(std::byte* to, XBytes message, std::uint8_t flags) noexcept {
+    std::memcpy(to, message.data(), message.size());
+    object_at<Header>(to)->flags = flags;
 }
+// The message replaces the content, of which nothing is left behind it that has to become 0. The bytes are copied last: so
+// nothing has to be kept in registers meanwhile.
+XBUFFER_INLINE void write_message(Buffer& buffer, XBytes message, std::uint8_t flags) noexcept {
+    set_used(buffer, static_cast<std::uint32_t>(message.size()), free_blocks_at(message.data()));
+    buffer.change = next_change();
+    if (flags_at(message.data()) != flags) {
+        return copy_and_set_flags(buffer.data, message, flags);
+    }
+    std::memcpy(buffer.data, message.data(), message.size());
+}
+// The checks are done.
 XBUFFER_NOINLINE XErrc replace_with_message(Buffer& buffer, XBytes message) noexcept {
-    if (buffer.clean && (load<Header>(message.data()).flags & CLEAN) == 0) [[unlikely]] {
+    if (buffer.clean && (flags_at(message.data()) & CLEAN) == 0) [[unlikely]] {
         // From a program without the mark: it can have removed content between the blocks.
         Piece* const piece = take_piece(message.size());
         if (piece == nullptr) {
@@ -600,17 +608,11 @@ XBUFFER_NOINLINE XErrc replace_with_message(Buffer& buffer, XBytes message) noex
     if (!provide(buffer, message.size())) {
         return XErrc::no_memory;
     }
-    write_message(buffer, message, *buffer.table);
-    return XErrc::ok;
-}
-// The buffer takes over an image or a compact message, whose bytes can start anywhere. The checks are done.
-XBUFFER_INLINE XErrc take_message_bytes(Buffer& buffer, XBytes message, const Table& table) noexcept {
-    if (message.size() <= buffer.room && buffer.pieces == nullptr &&
-        (!table.message->to_players || (load<Header>(message.data()).flags & CLEAN) != 0)) [[likely]] {
-        write_message(buffer, message, table);
-        return XErrc::ok;
+    if (message.size() < buffer.used && buffer.clean) {
+        std::memset(buffer.data + message.size(), 0, buffer.used - message.size());
     }
-    return replace_with_message(buffer, message);
+    write_message(buffer, message, buffer.clean ? CLEAN : std::uint8_t{0});
+    return XErrc::ok;
 }
 
 XBUFFER_NOINLINE XErrc copy(Buffer& target, const Buffer& source) noexcept {
