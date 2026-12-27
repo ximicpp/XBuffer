@@ -4,6 +4,7 @@
 
 #include <xbuffer/config.hpp>
 
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -56,10 +57,7 @@ XBUFFER_INLINE std::uint64_t last_bytes(std::uint64_t count) noexcept {
         return ~(~std::uint64_t{0} << half << half);
     }
 }
-// The last `padding` bytes of a block that ends at `end`: sets them to 0, or returns something else than 0 if they are not.
-XBUFFER_INLINE void clear_tail(std::byte* end, std::uint64_t padding) noexcept {
-    store(end - 8, load<std::uint64_t>(end - 8) & ~last_bytes(padding));
-}
+// The last `padding` bytes of a block that ends at `end`: something else than 0 if they are not 0.
 XBUFFER_INLINE std::uint64_t tail_of(const std::byte* end, std::uint64_t padding) noexcept {
     return load<std::uint64_t>(end - 8) & last_bytes(padding);
 }
@@ -85,6 +83,18 @@ inline constexpr std::uint8_t CLEAN = 1;
 
 constexpr Header make_header(std::uint64_t type, std::uint32_t used, bool clean) noexcept {
     return {{'X', 'B'}, FORMAT_VERSION, clean ? CLEAN : std::uint8_t{0}, used, type, 0, 0, 0};
+}
+// The same, written in whole words. Copying a Header that was just put together from bytes costs as much as packing a few
+// strings, because the processor has to wait for the bytes.
+XBUFFER_INLINE void write_header(std::byte* to, std::uint64_t type, std::uint32_t used, bool clean) noexcept {
+    using Start = std::array<std::uint8_t, 4>;
+    constexpr std::uint32_t CLEAN_START = std::bit_cast<std::uint32_t>(Start{'X', 'B', FORMAT_VERSION, CLEAN});
+    constexpr std::uint32_t OTHER_START = std::bit_cast<std::uint32_t>(Start{'X', 'B', FORMAT_VERSION, 0});
+    store(to, clean ? CLEAN_START : OTHER_START);
+    store(to + offsetof(Header, used), used);
+    store(to + offsetof(Header, type), type);
+    store(to + offsetof(Header, dead), std::uint64_t{0});   // and `free`
+    store(to + offsetof(Header, reserved), std::uint64_t{0});
 }
 
 // ---------------------------------------------------------------- the head of a container

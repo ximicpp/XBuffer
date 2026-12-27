@@ -33,7 +33,8 @@ XBUFFER_INLINE void copy_block(std::byte* to, const std::byte* from, std::uint64
         } else {
             std::memcpy(to, from, bytes);
         }
-        clear_tail(to + bytes, bytes - content);
+        // From the source: what was just copied to `to` may still be on its way there.
+        store(to + bytes - 8, load<std::uint64_t>(from + bytes - 8) & ~last_bytes(bytes - content));
     } else {
         store(to + bytes - 8, std::uint64_t{0});
         std::memcpy(to, from, content);
@@ -183,7 +184,7 @@ std::uint32_t pack_message(const std::byte* root, std::byte* out, const Table& t
     }
     const std::byte* const end = pack_below<FORM, COPIES>(root, to, 1, table, to + bytes);
     const std::uint32_t used = static_cast<std::uint32_t>(end - out);
-    store(out, make_header(table.fingerprint, used, clean));
+    write_header(out, table.fingerprint, used, clean);
     return used;
 }
 
