@@ -40,6 +40,9 @@
 #if SLG_WITH_XBUFFER
 #include "xbuffer_runner.hpp"
 #endif
+#if SLG_WITH_XBUFFER_NEW
+#include "xbuffer_new_runner.hpp"
+#endif
 #if SLG_WITH_COMPRESSION
 #include <lz4.h>
 #include <zstd.h>
@@ -57,6 +60,10 @@ std::unique_ptr<Runner> make_runner(const std::string& n) {
     // Diagnostic format (not in the default list): the model with wire_record_layout
     // declared, received with reload_verified.
     if (n == "xbuffer_optin") return std::make_unique<XBufferRunnerT<XoOptinModel>>();
+#endif
+#if SLG_WITH_XBUFFER_NEW
+    if (n == "xbuffer_new") return std::make_unique<XBufferNewRunner<ToPlayers::image>>();
+    if (n == "xbuffer_new_packed") return std::make_unique<XBufferNewRunner<ToPlayers::packed>>();
 #endif
 #if SLG_WITH_CEREAL
     if (n == "cereal") return std::make_unique<StdRunner<CerealFormat>>();

@@ -72,14 +72,23 @@ template <class P, class Touch = NoTouch> void self_edits(P& p, Rng& rng, int op
 
 // Append a copy of an army to a patch's list. A model whose patch holds the
 // same army type copies it whole (the std and cista containers' and XBuffer's
-// copy constructors); the others copy field by field. Every format takes the
-// same path for its own types.
+// copy constructors, or an assignment where records are not copied out of their
+// buffer); the others copy field by field. Every format takes the same path for
+// its own types.
 template <class L, class A> void append_army(L& list, const A& army) {
     using Dst = typename std::remove_cvref_t<L>::value_type;
     if constexpr (std::is_same_v<Dst, A> && requires { list.emplace_back(army); })
         list.emplace_back(army);
+    else if constexpr (std::is_same_v<Dst, A> && std::is_copy_assignable_v<A>)
+        list.emplace_back() = army;
     else
         copy_army(list.emplace_back(), army);
+}
+
+// The value of a key that is there. A const map has no operator[].
+template <class M, class K> const auto& value_at(M& map, const K& key) {
+    if constexpr (requires { map[key]; }) return map[key];
+    else return map.find(key)->second;
 }
 
 template <class M, class P> void fill_patch(M& m, P& p, const SelfDirty& d, int64_t seq) {
@@ -88,7 +97,7 @@ template <class M, class P> void fill_patch(M& m, P& p, const SelfDirty& d, int6
     m.army_index.reserve(d.armies.size()); m.armies.reserve(d.armies.size());
     for (int32_t a : d.armies) { m.army_index.emplace_back(a); append_army(m.armies, p.armies[std::size_t(a)]); }
     m.items.clear();
-    for (int32_t k : d.items) m.items[k] = p.items[k];
+    for (int32_t k : d.items) m.items[k] = value_at(p.items, k);
     m.city_changed = d.city ? 1 : 0;
     if (d.city) copy_city(m.city, p.city);
     else { m.city.city_id = 0; m.city.level = 0; m.city.buildings.clear(); m.city.resources.clear(); }
@@ -129,7 +138,7 @@ template <class P> uint64_t query_self(const P& p) {
 //   auto& server(int p)                    the server's player (mutable)
 //   std::size_t login_encode(int p)        encode the whole player into the login wire
 //   void login_recv(int p)                 the client receives it into its held player
-//   auto& held(int p)
+//   auto& held(int p)                      the object, or its buffer (look_at() and change() in generic.hpp)
 //   std::size_t patch_encode(auto fill)    fill(PlayerPatch&) then encode
 //   void patch_recv()                      the client receives it into the reused receive object
 //   const auto& patch()
@@ -165,6 +174,7 @@ template <class Ops> void run_login(Ops& ops, uint64_t seed, int cycle, int roun
     constexpr bool native = requires { ops.n_diff(0); };
     const int online = ops.online();
     if (seq.size() != std::size_t(online)) seq.assign(std::size_t(online), 0);
+    const auto query = [](const auto& player) { return query_self(player); };
     std::vector<int> logins;
     if (cycle == 0) for (int p = 0; p < online; ++p) logins.push_back(p);
     else {
@@ -182,10 +192,10 @@ template <class Ops> void run_login(Ops& ops, uint64_t seed, int cycle, int roun
         uint64_t q = 0;
         if (xport_on()) {   // W3: the transport model (runner.hpp)
             timed(st, "L.send+T", [&] { n = ops.login_send_x(p); });
-            timed(st, "L.recv+T", [&] { ops.login_recv_x(p); q = query_self(ops.held(p)); });
+            timed(st, "L.recv+T", [&] { ops.login_recv_x(p); q = look_at(ops.held(p), query); });
         } else {
             timed(st, "L.send", [&] { n = ops.login_encode(p); });
-            timed(st, "L.recv", [&] { ops.login_recv(p); q = query_self(ops.held(p)); });
+            timed(st, "L.recv", [&] { ops.login_recv(p); q = look_at(ops.held(p), query); });
         }
         st.report_sum += q;
         st.bytes["L.player"] += n;
@@ -217,13 +227,15 @@ template <class Ops> void run_login(Ops& ops, uint64_t seed, int cycle, int roun
             if constexpr (requires { ops.n_touch(0, 0); })
                 self_edits(ops.server(p), rng, 2, dirty, [&](const auto& o) { ops.n_touch(p, o); });
             else
-                self_edits(ops.server(p), rng, 2, dirty);
+                change(ops.server(p), [&](auto& player) { self_edits(player, rng, 2, dirty); });
             const int64_t sq = ++seq[std::size_t(p)];
             std::size_t n = 0;
-            timed(st, "LD.send", [&] { n = ops.patch_encode([&](auto& m) { fill_patch(m, ops.server(p), dirty, sq); }); });
+            timed(st, "LD.send", [&] {
+                n = ops.patch_encode([&](auto& m) { look_at(ops.server(p), [&](auto& player) { fill_patch(m, player, dirty, sq); }); });
+            });
             timed(st, "LD.recv", [&] { ops.patch_recv(); });
-            timed(st, "LD.apply", [&] { apply_patch(ops.held(p), ops.patch()); });
-            const uint64_t q = query_self(ops.held(p));
+            timed(st, "LD.apply", [&] { change(ops.held(p), [&](auto& player) { apply_patch(player, ops.patch()); }); });
+            const uint64_t q = look_at(ops.held(p), query);
             st.report_sum += q;
             st.bytes["LD.patch"] += n;
             st.bytes["LD.patches"] += 1;
@@ -277,11 +289,14 @@ template <class Ops> void run_login(Ops& ops, uint64_t seed, int cycle, int roun
     }
     for (int d = 0; d < nw_dev; ++d) {
         for (const std::string& w : wq[std::size_t(d)]) {
-            warm_sink = query_self(ops.held_w(d));
-            timed(st, "LDW.recv", [&] { ops.patch_recv_from(w); apply_patch(ops.held_w(d), ops.patch()); });
+            warm_sink = look_at(ops.held_w(d), query);
+            timed(st, "LDW.recv", [&] {
+                ops.patch_recv_from(w);
+                change(ops.held_w(d), [&](auto& player) { apply_patch(player, ops.patch()); });
+            });
             st.bytes["LDW.patches"] += 1;
         }
-        if (query_self(ops.held_w(d)) != query_self(ops.held(d))) throw std::runtime_error("warm player differs from the client's");
+        if (look_at(ops.held_w(d), query) != look_at(ops.held(d), query)) throw std::runtime_error("warm player differs from the client's");
         if constexpr (native) if (native_on()) {
             for (const std::string& w : nwq[std::size_t(d)]) {
                 warm_sink = query_self(ops.n_held_w(d));
@@ -304,12 +319,13 @@ template <class Ops> void run_dirty_save(Ops& ops, const std::vector<int>& who, 
     constexpr bool native = requires { ops.n_store_diff(0); };
     if constexpr (requires { ops.n_store_prime_all(); }) if (cycle == 0) ops.n_store_prime_all();
     for (int p : who) {
+        const auto fill = [&](auto& m) { look_at(ops.player(p), [&](auto& player) { fill_modules(m, player, cycle); }); };
         std::size_t n = 0;
         if (xport_on()) {   // W3: the transport model (runner.hpp)
-            timed(st, "SD.send+T", [&] { n = ops.modules_send_x([&](auto& m) { fill_modules(m, ops.player(p), cycle); }); });
+            timed(st, "SD.send+T", [&] { n = ops.modules_send_x(fill); });
             timed(st, "SD.recv+T", [&] { ops.modules_recv_x(); });
         } else {
-            timed(st, "SD.save_encode", [&] { n = ops.modules_encode([&](auto& m) { fill_modules(m, ops.player(p), cycle); }); });
+            timed(st, "SD.save_encode", [&] { n = ops.modules_encode(fill); });
             timed(st, "SD.store_recv", [&] { ops.modules_recv(); });
         }
         st.bytes["SD.modules"] += n;
