@@ -605,6 +605,11 @@ void changes(std::uint64_t seed, int steps) {
 
 // ---------------------------------------------------------------- messages from outside
 
+bool packs_to(const Buffer& buffer, const std::string& message) {
+    std::string packed(message.size(), '\0');
+    const xbuffer::XWire wire = pack_into(buffer, reinterpret_cast<std::byte*>(packed.data()), packed.size());
+    return wire && wire.size() == message.size() && packed == message;
+}
 void receiving(Random& random, int messages) {
     using Unit = game::Unit<game::Lib>;
     const checker::Message type = game::unit_type();
@@ -635,9 +640,7 @@ void receiving(Random& random, int messages) {
             std::memcpy(incoming.memory.data, bytes.data(), bytes.size());
             EXPECT(commit(incoming, c, bytes.size(), Care::content) == expected);
             if (expected == XErrc::ok) {
-                std::string packed;
-                EXPECT(pack_to(b, packed) == XErrc::ok && packed == damaged);
-                EXPECT(pack_to(c, packed) == XErrc::ok && packed == damaged);
+                EXPECT(packs_to(b, damaged) && packs_to(c, damaged));
             }
         }
     }
