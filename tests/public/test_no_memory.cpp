@@ -9,6 +9,7 @@
 #include <functional>
 #include <limits>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -305,7 +306,7 @@ void handler() {
         [](Message& unit) { unit.steps.reserve(500000); },
         [](Message& unit) { unit.steps.insert(unit.steps.begin(), unit.steps.begin(), unit.steps.end()); },
         [](Message& unit) { unit.steps.append(unit.steps); },
-        [](Message& unit) { unit.steps.push_back(1); unit.steps.reserve(1000000); },
+        [](Message& unit) { unit.steps.pop_back(); unit.steps.reserve(1000000); },
         [](Message& unit) { unit.name = std::string(200000, 'x'); },
         [](Message& unit) { unit.name.append(std::string(200000, 'x')); },
         [](Message& unit) { unit.lines.resize(100000); },
@@ -329,7 +330,7 @@ void handler() {
         EXPECT_THAT(thrown && gCalls == 1, "operation " + std::to_string(i));
         pair.model.level += 1;
         if (i == 4) {
-            pair.model.steps.push_back(1);
+            pair.model.steps.pop_back();   // it needs no memory
         }
         if (i == 9) {
             pair.model.title.emplace();
@@ -376,8 +377,9 @@ int main(int argc, char** argv) {
     const int scopes = static_cast<int>(test::argument(argc, argv, 2, 2000));
     using Unmarked = game::Unit<game::Lib>;
     using Marked = game::Unit<game::Marked>;
-    handler<Unmarked>();
-    handler<Marked>();
+    // Each in a thread of its own, which has no memory left from what ran before.
+    std::thread(handler<Unmarked>).join();
+    std::thread(handler<Marked>).join();
     every_allocation<Unmarked>();
     every_allocation<Marked>();
     random_outages<Unmarked>(seed, scopes);
