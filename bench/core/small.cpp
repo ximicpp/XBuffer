@@ -1,0 +1,235 @@
+// Single operations: small messages, one change per edit(), lookups and reads.
+#include "frame.hpp"
+
+#include <random>
+
+namespace model {
+struct Unit {
+    std::uint32_t id;
+    std::int32_t hp;
+    xbuffer::XString name;
+};
+struct World {
+    std::uint64_t tick;
+    xbuffer::XVector<Unit> units;
+    std::uint32_t reserved;  // no padding, as marked types need it
+};
+struct Table {
+    std::uint64_t id;
+    xbuffer::XVector<Unit> units;
+    xbuffer::XVector<std::uint32_t> log;
+    xbuffer::XMap<std::uint32_t, std::int32_t> numbers;
+    xbuffer::XMap<xbuffer::XString, std::int32_t> texts;
+    std::uint32_t reserved;
+};
+struct Padded {
+    std::uint64_t id;
+    std::uint32_t number;  // and four bytes of padding
+};
+struct PaddedList {
+    xbuffer::XVector<Padded> list;
+};
+}  // namespace model
+
+XBUFFER_RECORD(model::Unit, id, hp, name)
+XBUFFER_RECORD(model::World, tick, units, reserved)
+XBUFFER_RECORD(model::Table, id, units, log, numbers, texts, reserved)
+XBUFFER_RECORD(model::Padded, id, number)
+XBUFFER_RECORD(model::PaddedList, list)
+#if BENCH_MARKED
+BENCH_CLIENT_MESSAGE(model::World, "bench.World")
+BENCH_CLIENT_MESSAGE(model::Table, "bench.Table")
+#else
+BENCH_MESSAGE(model::World, "bench.World")
+BENCH_MESSAGE(model::Table, "bench.Table")
+#endif
+BENCH_MESSAGE(model::PaddedList, "bench.PaddedList")
+
+namespace {
+
+using bench::cell;
+using bench::keep;
+using bench::need;
+using bench::Object;
+using model::Table;
+using model::World;
+
+constexpr const char* NAME = "a name of some length";
+
+std::uint64_t gSum = 0;  // what the reads add up to
+
+void add_unit(xbuffer::XVector<model::Unit>& units, std::size_t id) {
+    model::Unit& unit = units.emplace_back();
+    unit.id = static_cast<std::uint32_t>(id);
+    unit.name = NAME;
+}
+
+void small() {
+    Object<World> object(4096), held(4096);
+    object.edit([](World& w) {
+        for (std::uint32_t i = 0; i != 20; ++i) {
+            model::Unit& unit = w.units.emplace_back();
+            unit.id = i;
+            unit.hp = 100;
+            unit.name = "Archer";
+        }
+    });
+    std::string message, out;
+    object.send(message);
+    bench::size("small.image", message.size());
+    cell("small.edit_scalar", [&](std::size_t i) {
+        object.edit([&](World& w) { w.tick += i; });
+        keep(&object);
+    });
+    cell("small.edit_push_pop", [&](std::size_t i) {
+        object.edit([&](World& w) {
+            w.units.emplace_back().id = static_cast<std::uint32_t>(i);
+            w.units.pop_back();
+        });
+        keep(&object);
+    });
+    cell("small.rename_long", [&](std::size_t i) {
+        object.edit([&](World& w) { w.units[i % 20].name = i & 32 ? "A much longer name for this unit" : "Archer"; });
+        keep(&object);
+    });
+    cell("small.send_recv", [&](std::size_t) {
+        object.send(out);
+        need(held.load(out), "load");
+        keep(&held);
+    });
+    cell("small.create", [&](std::size_t i) {
+        Object<World> fresh;
+        fresh.edit([&](World& w) {
+            w.tick = i;
+            model::Unit& unit = w.units.emplace_back();
+            unit.id = 1;
+            unit.name = "Archer";
+        });
+        keep(&fresh);
+    });
+    cell("small.load_new", [&](std::size_t) {
+        Object<World> fresh;
+        need(fresh.load(message), "load");
+        keep(&fresh);
+    });
+    cell("small.grow_100k", 100000, [&](std::size_t) {
+        Object<World> fresh;
+        fresh.edit([](World& w) {
+            for (std::uint32_t i = 0; i != 100000; ++i) {
+                w.units.emplace_back().id = i;
+            }
+        });
+        keep(&fresh);
+    });
+}
+
+// Lookups by key and reads, in tables of 16, 64 and 1,024 entries.
+void lookups(std::size_t count) {
+    const std::string suffix = "_" + std::to_string(count);
+    std::mt19937_64 random(5);
+    std::vector<std::uint32_t> keys(count);
+    std::vector<std::string> texts(count);
+    for (std::size_t i = 0; i != count; ++i) {
+        keys[i] = static_cast<std::uint32_t>(random());
+        texts[i] = "player_" + std::to_string(random());
+    }
+    Object<Table> object(256 * 1024);
+    object.edit([&](Table& t) {
+        for (std::size_t i = 0; i != count; ++i) {
+            t.numbers[keys[i]] = 1;
+            t.texts[texts[i]] = 1;
+            add_unit(t.units, i);
+            if (i % 2 == 0) {
+                t.units.back().name = "short";
+            }
+        }
+    });
+    std::vector<std::uint32_t> asked(4096);
+    for (std::uint32_t& i : asked) {
+        i = static_cast<std::uint32_t>(random() % count);
+    }
+    cell("keys.find" + suffix, [&](std::size_t i) {
+        gSum += object.read([&](const Table& t) { return t.numbers.find(keys[asked[i & 4095]])->second; });
+    });
+    cell("keys.find_text" + suffix, [&](std::size_t i) {
+        gSum += object.read([&](const Table& t) { return t.texts.find(std::string_view(texts[asked[i & 4095]]))->second; });
+    });
+    cell("keys.add" + suffix, [&](std::size_t i) {
+        object.edit([&](Table& t) { t.numbers[keys[asked[i & 4095]]] += 1; });
+    });
+    cell("read.numbers" + suffix, [&](std::size_t) {
+        gSum += object.read([](const Table& t) {
+            std::uint64_t sum = 0;
+            for (const model::Unit& unit : t.units) {
+                sum += static_cast<std::uint32_t>(unit.hp) + unit.id;
+            }
+            return sum;
+        });
+    });
+    cell("read.texts" + suffix, [&](std::size_t) {
+        gSum += object.read([](const Table& t) {
+            std::uint64_t sum = 0;
+            for (const model::Unit& unit : t.units) {
+                const std::string_view name = unit.name;
+                sum += name.size() + static_cast<unsigned char>(name.back());
+            }
+            return sum;
+        });
+    });
+    keep(&gSum);
+}
+
+// `count` edits with one change each, starting with an empty buffer; the time is that of one edit.
+template <class F>
+void one_per_edit(const std::string& name, std::size_t count, F change) {
+    cell(name, count, [&](std::size_t) {
+        Object<Table> object;
+        for (std::size_t i = 0; i != count; ++i) {
+            object.edit([&](Table& t) { change(t, i); });
+        }
+        keep(&object);
+    });
+}
+
+void padded() {
+    Object<model::PaddedList> object(16 * 1024);
+    object.edit([](model::PaddedList& p) {
+        p.list.reserve(512);
+        for (std::uint32_t i = 0; i != 512; ++i) {
+            p.list.push_back({i, i});
+        }
+    });
+    std::string out;
+    object.pack(out);
+    bench::size("padded.packed", out.size());
+    cell("padded.pack", [&](std::size_t) {
+        object.pack(out);
+        keep(out.data());
+    });
+}
+
+}  // namespace
+
+void cells() {
+    small();
+    for (const std::size_t count : {std::size_t{16}, std::size_t{64}, std::size_t{1024}}) {
+        lookups(count);
+    }
+    const auto number = [](Table& t, std::size_t i) { t.log.push_back(static_cast<std::uint32_t>(i)); };
+    const auto record = [](Table& t, std::size_t i) { add_unit(t.units, i); };
+    one_per_edit("one.numbers_1k", 1000, number);
+    one_per_edit("one.numbers_10k", 10000, number);
+    one_per_edit("one.records_1k", 1000, record);
+    one_per_edit("one.records_10k", 10000, record);
+    one_per_edit("one.keys_1k", 1000, [](Table& t, std::size_t i) {
+        t.numbers[static_cast<std::uint32_t>(i) * 2654435761u] = static_cast<std::int32_t>(i);
+    });
+    one_per_edit("one.up_down_1k", 20000, [](Table& t, std::size_t i) {
+        if (i % 2000 < 1000) {
+            add_unit(t.units, i);
+        } else {
+            t.units.pop_back();
+        }
+    });
+    padded();
+}

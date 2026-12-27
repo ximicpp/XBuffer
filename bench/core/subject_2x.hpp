@@ -1,0 +1,56 @@
+// What the programs measure against: XBuffer 2.x, from the root of a checkout of afee66e2.
+#pragma once
+
+#include "xbuffer.hpp"
+#include "xbuffer_receiver.hpp"
+
+#include <algorithm>
+#include <cstddef>
+#include <string>
+#include <utility>
+
+namespace bench {
+
+inline constexpr std::size_t LIMIT = std::size_t{1} << 28;
+
+template <class T>
+class Object {
+public:
+    // 1 KiB is a small slot of 2.x.
+    explicit Object(std::size_t bytes = 0)
+        : mBuffer(xbuffer::XBuffer<T>::create(std::max<std::size_t>(bytes, 1024), xbuffer::maximum_capacity(LIMIT))) {}
+
+    template <class F>
+    void edit(F&& f) {
+        if (!mBuffer.edit(std::forward<F>(f))) [[unlikely]] {
+            fail(mBuffer.error_message());
+        }
+    }
+    template <class F>
+    auto read(F&& f) const {
+        return mBuffer.read(std::forward<F>(f));
+    }
+    void clear() { mBuffer.reset(); }
+    std::size_t image_bytes() const { return mBuffer.raw().get_size(); }
+
+    void send(std::string& out) { mBuffer.save_verified_into(out); }
+    bool load(const std::string& message) {
+        static xbuffer::XReceiver<xbuffer::XLink::server_peer> receiver(xbuffer::maximum_capacity(LIMIT));
+        return bool(receiver.reload(mBuffer, message));
+    }
+    void pack(std::string& out) { mBuffer.save_compact_into(out, xbuffer::XCompactOptions{.slack_div = 0}); }
+    bool load_checked(const std::string& message) {
+        mBuffer.raw().template reload_verified<T>(message);
+        return mBuffer.ok();
+    }
+
+private:
+    xbuffer::XBuffer<T> mBuffer;
+};
+
+}  // namespace bench
+
+#define BENCH_MESSAGE XBUFFER_REGISTER_SCHEMA_NAME
+#define BENCH_CLIENT_MESSAGE(T, NAME) \
+    XBUFFER_REGISTER_SCHEMA_NAME(T, NAME) \
+    XBUFFER_CLIENT_VISIBLE(T)

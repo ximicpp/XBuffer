@@ -7,10 +7,33 @@
 | `reloc/` | Container operations against `std` containers, one by one |
 | `formal/` | The life of one snapshot: load, query, mutate, emit, reload, destroy |
 | `ir/` | Small programs for paths that the others do not reach; instruction counts only |
+| `core/` | The new library in `include/xbuffer` against 2.x, operation by operation, with the limits of the rewrite |
 | `perf/` | `ANCHOR` and `ledger.json` of the instruction-count gate |
 
 The gate ([PERF_GATE.md](../docs/PERF_GATE.md)) runs `slg`, `formal`, `reloc` and `ir` on every change of the library.
 Compression is never inside a timed region.
+
+## core
+
+```sh
+git worktree add ../xbuffer-2x afee66e2                       # the 2.x that limits.toml names
+bench/core/compare.py ../xbuffer-2x time 'flat.*'             # --cxx g++ for one compiler, --cores 3 for three cells at a time
+bench/core/compare.py ../xbuffer-2x time --marked             # messages exchanged with players, against XBUFFER_SCRUB=1
+bench/core/compare.py ../xbuffer-2x count                     # instructions, with valgrind
+```
+
+`characters.cpp` has whole messages, `small.cpp` single operations. Both are compiled twice, with `subject_new.hpp` and
+`subject_2x.hpp`, so that both libraries run the same source. `new` is what `limits.toml` holds against 2.x; the script ends
+with an error when a cell is over its limit. It needs Python 3.11.
+
+- `time` runs 9 processes per cell and library in turns, each pair with another place on the heap, and compares the medians.
+  Where the quartiles are more than 10% of the median apart it runs up to 18 more; a cell that stays unsteady is never a
+  verdict. Use as many cores as the machine has to itself, less one.
+- `count` switches `rep movsb` off, which callgrind would count as one instruction per byte.
+- The cells `one.*` make one change per `edit()`. For them glibc keeps the heap it has: a program that has nothing else on
+  its heap otherwise measures the page faults of returning its end to the system.
+- `rich.hop` receives, changes and sends images of characters that have come through eight servers, `*.new_fill_send` starts
+  with a buffer that does not know how large it gets.
 
 ## cppcon2024
 
