@@ -1,6 +1,6 @@
 // Receiving: load(), view(), prepare() and commit() over both links, the order of the checks in docs/rewrite/API.md, and what
 // is left in the target when a message is refused. That every damaged message is refused is in test_damaged_messages.cpp.
-#include "failing_memory.hpp"
+#include "heap.hpp"
 #include "verify.hpp"
 
 #include <cstring>
@@ -279,7 +279,7 @@ void rolling_upgrade() {
     EXPECT(receiver.load(back, image_of(loaded)));
     EXPECT(lib::XReceiver<XLink::untrusted>(test::LARGE_LIMIT).load(back, test::packed(loaded)));
 
-#if TEST_FAILING_MEMORY
+#if TEST_HEAP && !TEST_ON_2X
     // Without memory to lay it out again the message is refused and the target stays.
     lib::XBuffer<Marked> target;
     Model target_model{};
@@ -350,7 +350,7 @@ void prepared_memory() {
     const lib::XReceiver<XLink::untrusted> strict(1000);
     EXPECT(strict.prepare(target, 1001).status().code() == XErrc::over_limit);
     test::verify(target, model);
-#if TEST_FAILING_MEMORY
+#if TEST_HEAP && !TEST_ON_2X
     {
         const test::NoMemory no_memory;
         EXPECT(receiver.prepare(target, 1 << 20).status().code() == XErrc::no_memory);

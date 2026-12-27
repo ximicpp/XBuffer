@@ -2,7 +2,7 @@
 // lost, every call returns what docs/rewrite/API.md says, and everything works again once there is memory.
 //
 //   test_no_memory [SEED [SCOPES]]
-#include "failing_memory.hpp"
+#include "heap.hpp"
 #include "random_change.hpp"
 #include "verify.hpp"
 
@@ -371,7 +371,7 @@ void handler() {
 }  // namespace
 
 int main(int argc, char** argv) {
-#if TEST_FAILING_MEMORY
+#if TEST_HEAP && !TEST_ON_2X
     const std::uint64_t seed = test::argument(argc, argv, 1, 1);
     const int scopes = static_cast<int>(test::argument(argc, argv, 2, 2000));
     using Unmarked = game::Unit<game::Lib>;
