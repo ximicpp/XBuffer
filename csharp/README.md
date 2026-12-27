@@ -19,6 +19,10 @@ A view is `{control block, place, version}`. The control block (`XCtl`) is share
 view of a disposed buffer still finds it. Each change of a buffer raises the version; inside an `Edit` views keep the version
 with which it began, and the native library writes down which places have ended if `XChecks` is on.
 
+An `Edit` that only writes values makes no native call, and neither does `Borrow` after it. The native library says in the
+control block when that is possible (`look_at_state()` in `xbuffer_core.cpp`, which has to follow `finish_scope()` and `borrow()`
+of the core), and hears of the `Edit` with the next call (`told()`), in the middle of it or later.
+
 ## Tests
 
 ```sh

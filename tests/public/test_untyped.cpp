@@ -11,6 +11,7 @@
 #include <xbuffer/ext/untyped_content.hpp>
 
 #include <algorithm>
+#include <bit>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -647,6 +648,34 @@ void receiving(Random& random, int messages) {
     EXPECT(refused > messages);
 }
 
+// An image from a program without XBUFFER_CLIENT_MESSAGE: there are bytes in it that no player may get.
+[[maybe_unused]] void receiving_unmarked(Random& random, int messages) {
+    using Unit = game::Unit<game::Marked>;
+    const checker::Message type = game::unit_type();
+    const Table& table = made_message<Unit>();
+    const xbuffer::XReceiver<xbuffer::XLink::trusted> trusted(std::size_t{1} << 26);
+    XBuffer<Unit> a;
+    Buffer b(table, MAX_USED);
+    for (int i = 0; i != messages && test::gFailures == 0; ++i) {
+        test::gWhere = "unmarked message " + std::to_string(i);
+        const std::string message = checker::pack(type, table.fingerprint, checker::random_value(*type.root, random, 5));
+        std::string image = message + std::string(8, 'x');   // a block that is not in use
+        Header header = load<Header>(bytes_at(image.data()));
+        header.flags = 0;
+        header.used += 8;
+        header.dead = 8;
+        store(bytes_at(image.data()), header);
+        const XBytes bytes(bytes_at(image.data()), image.size());
+        EXPECT(bool(trusted.load(a, bytes)));
+        EXPECT(load(b, bytes, i % 2 != 0 ? Care::header : Care::sound, trusted.limit()) == XErrc::ok);
+        const auto text_of = [](XBytes all) { return std::string(reinterpret_cast<const char*>(all.data()), all.size()); };
+        const std::string loaded = text_of(bytes_of(b));
+        EXPECT(loaded == text_of(bytes_of(buffer_of(a))));
+        EXPECT(loaded.find(std::string(8, 'x')) == std::string::npos && flags_at(bytes_of(b).data()) == CLEAN);
+        EXPECT(packs_to(b, message));
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -663,6 +692,9 @@ int main(int argc, char** argv) {
         changes<sample::All<1>>(random(), 400);
     }
     receiving(random, 4 * rounds);
+    if constexpr (std::endian::native == std::endian::little) {   // image::load() for a table does not convert a message
+        receiving_unmarked(random, 4 * rounds);
+    }
     static_assert(sizeof(sample::All<0>) % 8 != 0);   // there are bytes between the root and the first block
     return test::finish("test_untyped");
 }
