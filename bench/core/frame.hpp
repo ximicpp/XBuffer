@@ -6,7 +6,8 @@
 //   PROGRAM CELL              the median time of one operation in ns, and the fastest
 //   PROGRAM CELL --count      a fixed number of operations for callgrind; prints how many
 //
-// HEAP_SHIFT=n moves everything that is allocated afterwards by 16 * n bytes.
+// PLACE=n puts the data at other addresses. A bare memmove of 2 KB takes 22 ns, but 30 where its last bytes cross the border
+// of a page, and the two libraries have their data at different ones. compare.py takes the median of many places for both.
 #pragma once
 
 #include <algorithm>
@@ -15,6 +16,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <random>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -51,6 +53,14 @@ inline void keep(const void* p) {
 enum class Mode { list, sizes, time, count };
 inline Mode gMode = Mode::list;
 inline std::string_view gCell;
+
+inline std::minstd_rand gPlaces;
+inline bool gPlaced = false;
+
+// A multiple of `step` up to a page; 0 without PLACE.
+inline std::size_t distance(std::size_t step) { return gPlaced ? gPlaces() % (4096 / step) * step : 0; }
+// Moves what is allocated on the heap afterwards.
+inline void move_heap() { keep(std::malloc(distance(16) + 8)); }
 
 inline void size(const std::string& name, std::size_t bytes) {
     if (gMode == Mode::sizes) {
@@ -116,9 +126,11 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "usage: %s --list | --sizes | CELL [--count]\n", argv[0]);
         return 2;
     }
-    if (const char* shift = std::getenv("HEAP_SHIFT")) {
-        keep(std::malloc(static_cast<std::size_t>(std::atoi(shift)) * 16 + 8));
+    if (const char* place = std::getenv("PLACE")) {
+        gPlaced = true;
+        gPlaces.seed(static_cast<unsigned>(std::atoi(place)));
     }
+    move_heap();
     gCell = argv[1];
     gMode = gCell == "--list" ? Mode::list : gCell == "--sizes" ? Mode::sizes : argc > 2 ? Mode::count : Mode::time;
     cells();

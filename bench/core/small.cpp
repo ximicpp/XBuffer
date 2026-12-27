@@ -1,6 +1,7 @@
 // Single operations: small messages, one change per edit(), lookups and reads.
 #include "frame.hpp"
 
+#include <array>
 #include <random>
 
 namespace model {
@@ -63,8 +64,21 @@ void add_unit(xbuffer::XVector<model::Unit>& units, std::size_t id) {
     unit.name = NAME;
 }
 
+Object<World> at_another_place() {
+    bench::move_heap();
+    return Object<World>(4096);
+}
+
+// Half of the time that a short message needs depends on where it, its copy and the received one lie in their cache lines.
+// So a process has eight of each, and works on one for a while before it takes the next: buffers of 2.x begin with a page
+// and would drive each other out of the first cache.
+struct Link {
+    Object<World> sender = at_another_place(), receiver = at_another_place();
+    std::string message;
+};
+
 void small() {
-    Object<World> object(4096), held(4096);
+    Object<World> object(4096);
     object.edit([](World& w) {
         for (std::uint32_t i = 0; i != 20; ++i) {
             model::Unit& unit = w.units.emplace_back();
@@ -73,9 +87,13 @@ void small() {
             unit.name = "Archer";
         }
     });
-    std::string message, out;
+    std::string message;
     object.send(message);
     bench::size("small.image", message.size());
+    std::array<Link, 8> links;
+    for (Link& link : links) {
+        link.sender.copy_from(object);
+    }
     cell("small.edit_scalar", [&](std::size_t i) {
         object.edit([&](World& w) { w.tick += i; });
         keep(&object);
@@ -91,10 +109,11 @@ void small() {
         object.edit([&](World& w) { w.units[i % 20].name = i & 32 ? "A much longer name for this unit" : "Archer"; });
         keep(&object);
     });
-    cell("small.send_recv", [&](std::size_t) {
-        object.send(out);
-        need(held.load(out), "load");
-        keep(&held);
+    cell("small.send_recv", [&](std::size_t i) {
+        Link& link = links[i / 1024 % links.size()];
+        link.sender.send(link.message);
+        need(link.receiver.load(link.message), "load");
+        keep(&link);
     });
     cell("small.create", [&](std::size_t i) {
         Object<World> fresh;

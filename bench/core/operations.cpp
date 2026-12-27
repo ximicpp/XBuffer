@@ -19,6 +19,7 @@ struct Squad {
 };
 struct Army {
     std::uint64_t id;
+    xbuffer::XString lead;                         // moves the rest: a buffer of 2.x begins with a page
     xbuffer::XVector<Unit> units;                  // 100
     xbuffer::XVector<std::uint32_t> log;           // 1,000
     xbuffer::XMap<std::uint32_t, std::int32_t> numbers;  // 1,000
@@ -32,7 +33,7 @@ struct Army {
 
 XBUFFER_RECORD(model::Unit, id, hp, name)
 XBUFFER_RECORD(model::Squad, id, members, units)
-XBUFFER_RECORD(model::Army, id, units, log, numbers, bag, texts, squads, text, reserved)
+XBUFFER_RECORD(model::Army, id, lead, units, log, numbers, bag, texts, squads, text, reserved)
 #if BENCH_MARKED
 BENCH_CLIENT_MESSAGE(model::Army, "bench.Army")
 #else
@@ -156,7 +157,10 @@ void maps(Object<Army>& object) {
         unit.name = NAME;
     });
     edit(object, "map.change_record", [](Army& a, std::uint32_t i) { a.bag.find(scattered(i % 100))->second.hp -= 1; });
-    read(object, "map.contains", [](const Army& a, std::uint32_t i) { return std::uint64_t{a.numbers.contains(i)}; });
+    // Half of the keys are there, in no order: a search whose branches can be guessed tells nothing.
+    read(object, "map.contains", [](const Army& a, std::uint32_t i) {
+        return std::uint64_t{a.numbers.contains(scattered(i * 7919u % 2000))};
+    });
     read(object, "map.walk", [](const Army& a, std::uint32_t) {
         std::uint64_t sum = 0;
         for (const auto& [key, value] : a.numbers) {
@@ -257,7 +261,12 @@ void whole_messages(Object<Army>& object) {
 void cells() {
     for (void (*group)(Object<Army>&) : {&vectors, &maps, &strings, &whole_messages}) {
         Object<Army> object;
-        object.edit([](Army& a) { fill(a); });
+        object.edit([&](Army& a) {
+            if (group != &whole_messages) {  // these are all of one size
+                a.lead = std::string(bench::distance(8), 'x');
+            }
+            fill(a);
+        });
         group(object);
     }
 }
