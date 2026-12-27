@@ -57,16 +57,16 @@ XBUFFER_INLINE void copy_block(std::byte* to, const std::byte* from, std::uint64
         if (bytes <= COPY_SLACK) [[likely]] {
             std::memcpy(to, from, COPY_SLACK);
         } else {
-            std::memcpy(to, from, bytes);
+            std::memcpy(to, from, static_cast<std::size_t>(bytes));
         }
         // From the source: what was just copied to `to` may still be on its way there.
         store(to + bytes - 8, load<std::uint64_t>(from + bytes - 8) & ~last_bytes(bytes - content));
     } else {
         store(to + bytes - 8, std::uint64_t{0});
         if (content <= SHORT_COPY) [[likely]] {
-            copy_short(to, from, content);
+            copy_short(to, from, static_cast<std::size_t>(content));
         } else {
-            std::memcpy(to, from, content);
+            std::memcpy(to, from, static_cast<std::size_t>(content));
         }
     }
 }
@@ -168,7 +168,7 @@ std::byte* pack_below(const std::byte* from, std::byte* to, std::uint32_t count,
             out = block + bytes;
             if (capacity != 0) {
                 const std::uint64_t room = round_up(std::uint64_t{capacity} * slot->stride);
-                std::memset(out, 0, room - bytes);
+                std::memset(out, 0, static_cast<std::size_t>(room - bytes));
                 out = block + room;
                 set_room(block, capacity);
             }
