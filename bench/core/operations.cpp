@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <numeric>
+#include <random>
 
 namespace model {
 struct Unit {
@@ -106,6 +107,32 @@ void read(const Object<Message>& object, const std::string& name, F look) {
     keep(&gSum);
 }
 
+// Every record of the map goes and comes again, in no order, as in the course of time in a server. After a single edit() on an
+// empty buffer the records lie in the order of their keys, in whichever order they came.
+template <class Message, class Map>
+void exchange_all(Object<Message>& object, Map Message::*map) {
+    std::vector<std::uint32_t> keys;
+    object.read([&](const Message& m) {
+        for (const auto& [key, unit] : m.*map) {
+            keys.push_back(key);
+        }
+        return 0;
+    });
+    std::shuffle(keys.begin(), keys.end(), std::mt19937(1));
+    for (const std::uint32_t key : keys) {
+        object.edit([&](Message& m) {
+            const Unit& old = (m.*map).find(key)->second;
+            const std::uint32_t id = old.id;
+            const std::string name = old.name.c_str();
+            (m.*map).erase(key);
+            Unit& unit = (m.*map)[key];
+            unit.id = id;
+            unit.hp = 100;
+            unit.name = name;
+        });
+    }
+}
+
 void vectors(Object<Army>& object) {
     edit(object, "vector.set", [](Army& a, std::uint32_t i) { a.log[i % 1000] = i; });
     edit(object, "vector.insert_number", [](Army& a, std::uint32_t i) {
@@ -174,6 +201,9 @@ void maps(Object<Army>& object) {
         }
         return sum;
     });
+    if (bench::measures({"map.walk_records"})) {
+        exchange_all(object, &Army::bag);
+    }
     read(object, "map.walk_records", [](const Army& a, std::uint32_t) {
         std::uint64_t sum = 0;
         for (const auto& [key, unit] : a.bag) {
@@ -243,6 +273,9 @@ void rosters(std::uint32_t count) {
     };
     Object<Roster> changed;
     fill(changed);
+    if (bench::measures({"records.find" + size, "records.walk" + size, "records.change" + size, "records.erase_add" + size})) {
+        exchange_all(changed, &Roster::units);
+    }
     read(changed, "records.find" + size, find);
     read(changed, "records.walk" + size, walk);
     edit(changed, "records.change" + size, [&](Roster& r, std::uint32_t i) { r.units.find(any(i))->second.hp -= 1; });
