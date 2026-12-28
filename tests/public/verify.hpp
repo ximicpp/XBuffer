@@ -5,6 +5,7 @@
 // both for the message that most tests use.
 #pragma once
 
+#include "../format/any_image.hpp"
 #include "../format/checker.hpp"
 #include "byte_order.hpp"
 #include "game.hpp"
@@ -100,6 +101,18 @@ template <class T, class Model>
 void verify(lib::XBuffer<T>& buffer, const Model& model) {
     verify_content(buffer, content_of(model));
 }
+#if !TEST_ON_2X
+// An image of this content as no program of ours writes it, on a trusted link: checker::AnyImage.
+template <class T>
+void take_any_image(lib::XBuffer<T>& buffer, const checker::Value& content, Random& random) {
+    static const checker::Message TYPE = describe(static_cast<const T*>(nullptr));
+    const bool clean = IS_MARKED<T> && random() % 2 != 0;
+    const std::string image = checker::AnyImage(TYPE, lib::fingerprint<T>(), random, clean).write(content);
+    const checker::Image seen = checker::check_image(TYPE, lib::fingerprint<T>(), image, clean);
+    REQUIRE(seen.faults.empty() && seen.content == content);
+    EXPECT(lib::XReceiver<lib::XLink::trusted>(LARGE_LIMIT).load(buffer, from_wire<T>(image)));
+}
+#endif
 // For content that no model has: all ways to read and send it agree.
 template <class T>
 void verify_itself(lib::XBuffer<T>& buffer) {

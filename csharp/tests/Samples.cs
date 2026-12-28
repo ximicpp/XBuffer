@@ -21,7 +21,7 @@ internal static class Samples {
         Compact<Player2>("player2");
         Compact<Player3>("player3");
         Compact<Town>("town");
-        foreach (string image in new[] { "town.image", "town.marked" }) {
+        foreach (string image in new[] { "town.image", "town.marked", "town.foreign" }) {
             Image<Town>(image);
             Image<TownForPlayers>(image);
         }

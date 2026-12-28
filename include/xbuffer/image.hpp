@@ -235,6 +235,7 @@ XBUFFER_NOINLINE XErrc end(Scope& scope, EndReport* reported = nullptr) noexcept
 XBUFFER_NOINLINE void give_up(Scope& scope) noexcept {
     Buffer& buffer = *scope.buffer;
     use_poisoned_again(scope);
+    take_all_free(scope, false, [](std::byte*, std::uint32_t) {});   // or addresses of the heap stay behind the message
     if (buffer.pieces != nullptr) {
         forget_pieces(buffer);
     }

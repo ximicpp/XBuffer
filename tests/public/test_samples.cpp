@@ -208,6 +208,35 @@ void image(const std::string& name) {
     test::gWhere.clear();
 }
 
+// An image with the same content as another library could write it: any order, any room, short texts in blocks of their own, and
+// anything in the bytes that say nothing.
+void foreign_image() {
+    using T = Town<Lib>;
+    const std::string name = "town.foreign";
+    test::gWhere = name;
+    Town<Std> model{};
+    for (std::uint32_t step = 0; step != TOWN_STEPS; ++step) {
+        change(model, step);
+    }
+    const checker::Message type = describe(NO_OBJECT<T>);
+    const checker::Value content = test::content_of(model);
+    if (gWriting) {
+        test::Random random(1);
+        write(name, checker::AnyImage(type, checker::fingerprint(type), random, false).write(content));
+    }
+    const std::string sample = contents(name);
+    const checker::Image seen = checker::check_image(type, checker::fingerprint(type), sample, false);
+    EXPECT_THAT(seen.faults.empty(), seen.faults.empty() ? "" : seen.faults[0]);
+    EXPECT(seen.content == content && !seen.free.empty() && seen.signposts_in_use != 0);
+    const std::string received = test::from_wire<T>(sample);
+    const std::string packed = test::from_wire<T>(contents("town.packed"));
+    receive<Town<Lib>, XLink::trusted>(received, content, packed);
+    receive<Town<Marked>, XLink::trusted>(received, content, packed);
+    go_on<Town<Lib>>(received, model);
+    go_on<Town<Marked>>(received, model);
+    test::gWhere.clear();
+}
+
 void images() {
     Town<Std> model{};
     lib::XBuffer<Town<Lib>> buffer;
@@ -215,6 +244,7 @@ void images() {
     compact<Town>("town", test::to_wire<Town<Lib>>(test::packed(buffer)), model);
     image<Lib>("town.image");
     image<Marked>("town.marked");
+    foreign_image();
 }
 
 // ---------------------------------------------------------------- versions of a type

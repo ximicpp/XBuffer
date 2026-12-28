@@ -214,6 +214,10 @@ XBUFFER_NOINLINE std::size_t compact_size(const Buffer& buffer) noexcept {
 // The most that the growing form of so many live bytes can take: 1/8 of room, a Room and rounding for each block of 64 bytes
 // or more.
 constexpr std::uint64_t growing_bound(std::uint64_t live) noexcept { return round_up(live + live / 8 * 3 + 64); }
+// Compact if room could take the message over 2 GiB.
+constexpr Form form_that_fits(Form wanted, std::uint64_t live) noexcept {
+    return growing_bound(live) <= MAX_USED ? wanted : Form::compact;
+}
 
 // The room of a buffer that has just grown to this size. The first time a sixteenth more, because many objects grow once. After
 // that at least a quarter, because this one keeps growing, and up to a size that heaps hand out, {4, 5, 6, 7} * 2^n.
@@ -236,21 +240,22 @@ XBUFFER_INLINE std::uint32_t least_room(const Buffer& buffer, std::uint64_t live
     return std::max(least, static_cast<std::uint32_t>(std::min<std::uint64_t>(round_up(buffer.room / 4 * 5ull), MAX_USED)));
 }
 
-XBUFFER_INLINE std::uint32_t pack_content(const Buffer& buffer, std::byte* out, Form form) noexcept {
-    return form == Form::growing ? pack_message<Form::growing>(root_of(buffer), out, *buffer.table, buffer.clean)
-                                 : pack_message<Form::compact>(root_of(buffer), out, *buffer.table, buffer.clean);
+XBUFFER_INLINE std::uint32_t pack_content(const std::byte* root, std::byte* out, const Buffer& buffer, Form form) noexcept {
+    return form == Form::growing ? pack_message<Form::growing>(root, out, *buffer.table, buffer.clean)
+                                 : pack_message<Form::compact>(root, out, *buffer.table, buffer.clean);
 }
 
 // Packs the content into a new block of its own. False: there is no memory, and nothing has changed.
 XBUFFER_NOINLINE bool move_content(Buffer& buffer, Form form, std::uint32_t least = 0) noexcept {
     const std::uint64_t live = live_bytes(buffer);
     least = std::max(least, least_room(buffer, live));
+    form = form_that_fits(form, live);
     const std::uint64_t bound = std::max<std::uint64_t>(form == Form::growing ? growing_bound(live) : live, least);
     std::byte* data = take_message(bound);
     if (data == nullptr) [[unlikely]] {
         return false;
     }
-    const std::uint32_t used = pack_content(buffer, data, form);
+    const std::uint32_t used = pack_content(root_of(buffer), data, buffer, form);
     std::uint64_t room = std::max(room_after_growth(used, buffer.grown), least);
     if (room >= bound || !shorten_message(data, room)) {
         room = bound;
@@ -279,7 +284,7 @@ XBUFFER_NOINLINE bool tidy(Buffer& buffer, Form form, bool reduce) noexcept {
         }
     }
     std::byte* const out = piece->memory();
-    const std::uint32_t used = pack_content(buffer, out, form);
+    const std::uint32_t used = pack_content(root_of(buffer), out, buffer, form);
     std::memcpy(buffer.data, out, used);
     set_written(buffer, used);
     drop_piece(piece);
@@ -576,10 +581,14 @@ XBUFFER_INLINE bool provide(Buffer& buffer, std::uint64_t bytes) noexcept {
 
 // Packs content that lies somewhere else, with COPY_SLACK bytes behind it, into the buffer.
 XBUFFER_NOINLINE XErrc take_packed(Buffer& buffer, const std::byte* root, std::uint64_t live) noexcept {
-    if (!provide(buffer, growing_bound(live))) {
+    const Form form = form_that_fits(Form::growing, live);
+    if (!provide(buffer, form == Form::growing ? growing_bound(live) : live)) {
         return XErrc::no_memory;
     }
-    const std::uint32_t used = pack_message<Form::growing>(root, buffer.data, *buffer.table, buffer.clean);
+    const std::uint32_t used = pack_content(root, buffer.data, buffer, form);
+    if (buffer.clean) {   // the copy writes so much behind the end, and a block that comes there next has to be 0
+        std::memset(buffer.data + used, 0, COPY_SLACK);
+    }
     set_written(buffer, used);
     buffer.change = next_change();
     return XErrc::ok;
@@ -672,7 +681,7 @@ XBUFFER_NOINLINE XErrc lay_out(Buffer& buffer) noexcept {
         if (tidy(buffer, Form::growing, true)) {
             buffer.unclean = false;
             buffer.change = next_change();
-        } else if (buffer.pieces != nullptr) {
+        } else if (buffer.pieces != nullptr || buffer.unclean) {
             return XErrc::no_memory;
         }
     }

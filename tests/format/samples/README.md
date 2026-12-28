@@ -12,6 +12,7 @@ the content with a model and with what [checker.hpp](../checker.hpp) finds, whic
 | `*.fixed` | fixed messages | reads them, and writes the same bytes for the same content |
 | `program.hello` | the hello of a program with four messages | writes the same bytes |
 | `town.image`, `town.marked` | images, as `borrow()` gives them | reads them, and packs them to `town.packed` |
+| `town.foreign` | an image with this content that this library would not write | the same |
 | `town1.delta` to `town9.delta` | the frames for one receiver, in this order | reads them; the image after frame N packs to `townN.packed` |
 | `*.txt` | the type in the first line and the content in the second; in `program.txt` the four types | |
 
@@ -22,7 +23,8 @@ the content with a model and with what [checker.hpp](../checker.hpp) finds, whic
   all three.
 - `town`: a message after 60 changes. Its images have free blocks in chains, blocks with room, three maps whose signposts are in
   use, and one with place for signposts that it does not need yet. `town.marked` comes from a program whose type is marked for
-  players, so what is not in use is 0.
+  players, so what is not in use is 0. `town.foreign` was written by [any_image.hpp](../any_image.hpp) later, on 2026-12-27: blocks
+  and entries of maps in any order, short texts in blocks of their own, and random bytes wherever the format says nothing.
 - `hit`, `move1`, `move2`: fixed messages, the last two from two versions of one record.
 - `program.hello`: the types of `player3`, `town`, `move2` and `hit`. The first and the third have added fields.
 - The frames: the whole content; numbers in place; a larger message in which many distances change their sign, and another one, so
