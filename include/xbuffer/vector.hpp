@@ -368,15 +368,16 @@ T* XVector<T>::insert(const T* at, const T& value) {
     using namespace image;
     if constexpr (is_plain() && std::is_trivially_copyable_v<T>) {
         const T copy = value;
-        const std::size_t index = static_cast<std::size_t>(at - data());
         const std::uint32_t size = mHead.size;
         const std::uint64_t word = mHead.word();
         std::byte* elements = mHead.roomy_data(word);
+        T* place = const_cast<T*>(at);
         if (!Head::has_room(word) || size >= room_at(elements)) [[unlikely]] {
+            const std::ptrdiff_t index = at - data();
             elements = make_room_for_one(mHead, table(), word);
+            place = object_at<T>(elements) + index;
         }
-        T* const place = object_at<T>(elements) + index;
-        std::memmove(place + 1, place, (size - index) * sizeof(T));
+        std::memmove(place + 1, place, size * sizeof(T) - static_cast<std::size_t>(bytes_at(place) - elements));
         *place = copy;
         mHead.size = size + 1;
         return place;

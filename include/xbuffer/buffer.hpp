@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <ranges>
 #include <span>
 #include <string>
@@ -27,40 +28,97 @@ class XBuffer;
 
 namespace image {
 
-// One edit(): opened before the program's function runs and closed after it, also when the function throws. Inside another
-// edit() of the same buffer it does nothing. The scope is an object of its own, because containers know its address: so the
-// compiler keeps in a register whether it is open.
-class Edit {
-public:
-    XBUFFER_INLINE Edit(Buffer& buffer, Scope& scope) noexcept : mScope(is_busy(buffer) ? nullptr : &scope) {
-        if (mScope != nullptr) [[likely]] {
-            buffer.change = next_change();
-            open_scope(scope, buffer);
+// The scopes of edit() are not on the stack: compilers guard a function that has one there, which takes longer than a small
+// change. Each thread keeps memory for some inside each other, from its first edit() on. As thread_local objects they would be
+// too large: a system has little room for those of a library that is loaded while the program runs.
+constexpr std::size_t KEPT = 4;
+XBUFFER_THREAD Scope* kept_scopes = nullptr;
+
+struct ScopeKeeper {
+    ~ScopeKeeper() {
+        spare_piece.ended = true;
+        if (current_scope() == nullptr) {   // it is not if the program calls exit() inside an edit()
+            release_message(std::exchange(kept_scopes, nullptr));
         }
     }
+};
+// For the first edit() of a thread and for one inside an edit() of another buffer. Null: there is no memory.
+XBUFFER_NOINLINE Scope* other_scope() noexcept {
+    Scope* const kept = kept_scopes;
+    std::size_t used = kept != nullptr ? 0 : KEPT;
+    for (const Scope* open = current_scope(); open != nullptr && used == 0; open = open->outer) {
+        if (is_within(open, bytes_at(kept), KEPT * sizeof(Scope))) {
+            used = static_cast<std::size_t>(open - kept) + 1;
+        }
+    }
+    if (used != KEPT) {
+        return kept + used;
+    }
+    std::byte* const memory = take_message(KEPT * sizeof(Scope));
+    if (memory == nullptr) {
+        return nullptr;
+    }
+    Scope* const scopes = object_at<Scope>(memory);
+    std::uninitialized_default_construct_n(scopes, KEPT);
+    scopes->temporary = kept != nullptr || spare_piece.ended || MAX_SPARE == 0;
+    if (!scopes->temporary) {
+        static thread_local ScopeKeeper keeper;
+        static_cast<void>(&keeper);
+        kept_scopes = scopes;
+    }
+    return scopes;
+}
+
+// Null: there is no memory, or this is inside another edit() of the buffer or in its transaction.
+template <const Table& TABLE>
+XBUFFER_NOINLINE Scope* open_slowly(Buffer& buffer) noexcept {
+    if ((buffer.data == nullptr && !take_first_block(buffer, TABLE, first_room(TABLE))) || is_busy(buffer)) {
+        return nullptr;
+    }
+    Scope* const scope = other_scope();
+    if (scope != nullptr) {
+        buffer.change = next_change();
+        open_scope(*scope, buffer);
+        scope->free_changes += scope->temporary;   // then finish_scope() runs, which gives it back
+    }
+    return scope;
+}
+// Most often this is the only edit() of the thread. The compiler sees no call here: so it saves no registers.
+template <const Table& TABLE>
+XBUFFER_INLINE Scope* open_edit(Buffer& buffer) {
+    Scope* const scope = kept_scopes;
+    if (XBUFFER_DEBUG != 0 || scope == nullptr || current_scope() != nullptr || !has_numbers() || buffer.data == nullptr ||
+        buffer.pieces != nullptr) [[unlikely]] {
+        return open_slowly<TABLE>(buffer);
+    }
+    buffer.change = ++last_change;
+    open_scope(*scope, buffer);
+    return scope;
+}
+
+// One edit(): opened before the program's function runs and closed after it, also when the function throws. Inside another
+// edit() of the same buffer it does nothing: it has no scope.
+struct Edit {
+    XBUFFER_INLINE explicit Edit(Scope* opened) noexcept : scope(opened) {}
     Edit(const Edit&) = delete;
     Edit& operator=(const Edit&) = delete;
-    XBUFFER_INLINE ~Edit() {
-        if (mScope != nullptr) {
-            static_cast<void>(close_scope(*mScope));
-        }
-    }
-
-    XBUFFER_INLINE bool is_part_of_another() const noexcept { return mScope == nullptr; }
-
+    XBUFFER_INLINE ~Edit() { static_cast<void>(close()); }
     XBUFFER_INLINE XErrc close() noexcept {
-        Scope* const scope = std::exchange(mScope, nullptr);
-        return scope != nullptr ? close_scope(*scope) : XErrc::ok;
+        Scope* const open = std::exchange(scope, nullptr);
+        return open != nullptr ? close_scope(*open) : XErrc::ok;
     }
 
-private:
-    Scope* mScope;
+    Scope* scope;
 };
 
+struct Inside {
+    template <class Whole>
+    static auto& of(Whole& whole) noexcept { return whole.mBuffer; }
+};
 template <class T>
-Buffer& buffer_of(XBuffer<T>& buffer) noexcept;
+Buffer& buffer_of(XBuffer<T>& buffer) noexcept { return Inside::of(buffer); }
 template <class T>
-const Buffer& buffer_of(const XBuffer<T>& buffer) noexcept;
+const Buffer& buffer_of(const XBuffer<T>& buffer) noexcept { return Inside::of(buffer); }
 
 }  // namespace image
 
@@ -79,14 +137,11 @@ public:
     XStatus edit(F&& f) {
         static_assert(std::is_void_v<std::invoke_result_t<F, T&>>,
                       "edit(): the function returns nothing; to give up a change use transact()");
-        if (mBuffer.data == nullptr && !image::take_first_block(mBuffer, TABLE, image::first_room(TABLE))) [[unlikely]] {
-            return XErrc::no_memory;
+        image::Scope* const opened = image::open_edit<TABLE>(mBuffer);
+        if (opened == nullptr && (mBuffer.held || !image::is_open(mBuffer))) [[unlikely]] {
+            return mBuffer.held ? XErrc::busy : XErrc::no_memory;   // a transaction cannot have edit() in it
         }
-        image::Scope memory;
-        image::Edit scope(mBuffer, memory);
-        if (scope.is_part_of_another() && mBuffer.held) [[unlikely]] {   // a transaction cannot have edit() in it
-            return XErrc::busy;
-        }
+        image::Edit scope(opened);
         std::forward<F>(f)(*image::object_at<T>(mBuffer.data + sizeof(image::Header)));
         return XStatus(scope.close(), true);
     }
@@ -98,12 +153,9 @@ public:
         static_assert(!std::is_reference_v<R> && !std::is_pointer_v<R> && !std::ranges::borrowed_range<R> &&
                           !std::input_or_output_iterator<R>,
                       "read(): the result would point into the buffer; return a value");
-        if constexpr (XBUFFER_DEBUG != 0) {
-            const image::Reading reading(mBuffer);
-            return std::forward<F>(f)(root());
-        } else {
-            return std::forward<F>(f)(root());
-        }
+        using Noted = std::conditional_t<XBUFFER_DEBUG != 0, const image::Reading, const image::Buffer&>;
+        [[maybe_unused]] Noted reading(mBuffer);
+        return std::forward<F>(f)(root());
     }
 
     // The image, without a copy: for the same machine, and for a peer that goes on changing the message. Only trusted peers
@@ -134,34 +186,20 @@ public:
     std::size_t memory_bytes() const noexcept { return image::memory_bytes(mBuffer); }  // room for a message of this size
 
 private:
-    template <class U>
-    friend image::Buffer& image::buffer_of(XBuffer<U>& buffer) noexcept;
-    template <class U>
-    friend const image::Buffer& image::buffer_of(const XBuffer<U>& buffer) noexcept;
+    friend struct image::Inside;
 
     static constexpr const image::Table& TABLE = image::MessageLayout<T>::TABLE;
 
+    // A call, or GCC chooses one of two addresses without a branch, and each read() has to wait for both.
+    XBUFFER_COLD static const T& empty_root() noexcept { return image::MessageLayout<T>::EMPTY.root; }
     XBUFFER_INLINE const T& root() const noexcept {
         if (mBuffer.data == nullptr) [[unlikely]] {
-            return image::MessageLayout<T>::EMPTY.root;
+            return empty_root();
         }
         return *image::object_at<T>(static_cast<const std::byte*>(mBuffer.data) + sizeof(image::Header));
     }
 
     image::Buffer mBuffer;
 };
-
-namespace image {
-
-template <class T>
-Buffer& buffer_of(XBuffer<T>& buffer) noexcept {
-    return buffer.mBuffer;
-}
-template <class T>
-const Buffer& buffer_of(const XBuffer<T>& buffer) noexcept {
-    return buffer.mBuffer;
-}
-
-}  // namespace image
 
 }  // namespace xbuffer

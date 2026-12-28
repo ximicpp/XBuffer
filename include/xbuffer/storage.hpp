@@ -103,11 +103,6 @@ XBUFFER_INLINE void set_written(Buffer& buffer, std::uint32_t used, const FreeBl
 
 inline Buffer::Buffer(const Table& type, std::size_t most) noexcept
     : limit(static_cast<std::uint32_t>(std::min<std::size_t>(most, MAX_USED))), clean(type.message->to_players), careful(clean || XBUFFER_POISON), table(&type) {}
-XBUFFER_COLD void scope_follows(const Buffer& from, Buffer& to) noexcept {
-    if (Scope* const scope = scope_of_buffer(from)) {
-        scope->buffer = &to;
-    }
-}
 XBUFFER_INLINE void take_content(Buffer& from, Buffer& to) noexcept {
     to.data = std::exchange(from.data, nullptr);
     to.release = from.release;
@@ -122,7 +117,9 @@ XBUFFER_INLINE void take_content(Buffer& from, Buffer& to) noexcept {
     to.reserved = std::exchange(from.reserved, false);
     to.unclean = std::exchange(from.unclean, false);
     if (current_scope() != nullptr) [[unlikely]] {
-        scope_follows(from, to);
+        if (Scope* const scope = scope_of_buffer(from)) {
+            scope->buffer = &to;
+        }
         to.set_held(from.held);
         from.set_held(false);
     }
@@ -145,9 +142,7 @@ inline Buffer::~Buffer() {
     if (data != nullptr) {
         release(data);
     }
-    if (pieces != nullptr) [[unlikely]] {
-        drop_pieces(pieces);
-    }
+    drop_pieces(pieces);
 }
 
 // The content becomes T{}. The first block is written with sizes that the compiler knows if the caller's table is a constant.
@@ -169,37 +164,17 @@ constexpr std::uint32_t first_room(const Table& table) noexcept { return std::ma
 
 // ---------------------------------------------------------------- sizes
 
-// The bytes that are in use. The compact form is never larger.
-XBUFFER_INLINE std::uint64_t live_bytes(const Buffer& buffer) noexcept {
-    std::uint64_t bytes = std::uint64_t{buffer.used} - buffer.free.bytes;
-    if (buffer.pieces != nullptr) [[unlikely]] {
-        bytes += buffer.room;
-        for (Piece* piece = buffer.pieces->before; piece != nullptr; piece = piece->before) {
-            bytes += piece->bytes;
-        }
-    }
-    return bytes;
-}
 // Of the image, or if there is none a size that it cannot exceed.
 XBUFFER_NOINLINE std::size_t size_bytes(const Buffer& buffer) noexcept {
     if (buffer.data == nullptr) {
         return root_end(*buffer.table);
     }
-    if (buffer.pieces == nullptr) {
-        return buffer.used;
-    }
-    std::uint64_t bytes = buffer.room;
-    for (Piece* piece = buffer.pieces; piece != nullptr; piece = piece->before) {
-        bytes += piece->bytes;
-    }
-    return static_cast<std::size_t>(bytes);
+    return buffer.pieces == nullptr ? buffer.used : memory_bytes(buffer);
 }
-XBUFFER_NOINLINE std::size_t memory_bytes(const Buffer& buffer) noexcept {
-    std::uint64_t bytes = buffer.room;
-    for (Piece* piece = buffer.pieces; piece != nullptr; piece = piece->before) {
-        bytes += piece->bytes;
-    }
-    return static_cast<std::size_t>(bytes);
+// The bytes that are in use. The compact form is never larger.
+XBUFFER_INLINE std::uint64_t live_bytes(const Buffer& buffer) noexcept {
+    const std::uint64_t bytes = std::uint64_t{buffer.used} - buffer.free.bytes;
+    return buffer.pieces == nullptr ? bytes : bytes + memory_bytes(buffer) - buffer.pieces->bytes;
 }
 XBUFFER_INLINE const std::byte* root_of(const Buffer& buffer) noexcept {
     return (buffer.data != nullptr ? buffer.data : bytes_at(buffer.table->empty)) + sizeof(Header);
@@ -293,36 +268,20 @@ XBUFFER_NOINLINE bool tidy(Buffer& buffer, Form form, bool reduce) noexcept {
 
 // ---------------------------------------------------------------- the end of a scope
 
-// GCC warns if the program's function never returns, for then the scope is never closed.
-#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdangling-pointer"
-#endif
 XBUFFER_INLINE void open_scope(Scope& scope, Buffer& buffer) noexcept {
     scope.outer = current_scope();
+    scope.emptied = nullptr;
     scope.buffer = &buffer;
     scope.start = buffer.pieces == nullptr ? buffer.data : buffer.pieces->memory();
     scope.near = buffer.data;
     scope.reach = buffer.room;
     scope.used = buffer.used;
-    scope.free_changes = 0;
+    scope.free_changes = buffer.pieces != nullptr;   // then its end tries again to join them
     scope.known = 0;
     scope.large = 0;
-    scope.emptied = nullptr;
     current_scope() = &scope;
 }
-#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
-#pragma GCC diagnostic pop
-#endif
 
-#if XBUFFER_DEBUG
-// A coroutine that goes on in another thread, or longjmp() out of an edit(), leaves the list of open scopes in disorder.
-XBUFFER_NOINLINE void require_last(const Scope& scope) noexcept {
-    if (current_scope() != &scope) {
-        fail("an edit() ends in another order than it began: its function was left with longjmp(), or a coroutine went on elsewhere");
-    }
-}
-#endif
 // What refers to the content from before the end of the scope, refers to nothing now. So that AddressSanitizer sees it, the
 // message moves to other memory.
 XBUFFER_NOINLINE void leave_memory([[maybe_unused]] Buffer& buffer) noexcept {
@@ -464,28 +423,35 @@ XBUFFER_NOINLINE XErrc settle(Scope& scope) noexcept {
 }
 XBUFFER_NOINLINE XErrc finish_scope(Scope& scope) noexcept {
     const Buffer& buffer = *scope.buffer;
+    XErrc result = XErrc::ok;
     if (buffer.pieces != nullptr || scope.large != 0 || buffer.used > buffer.limit ||
         is_mostly_free(buffer.used, buffer.free.bytes)) [[unlikely]] {
-        return settle(scope);
+        result = settle(scope);
+    } else {
+        write_state(scope);
     }
-    write_state(scope);
-    return XErrc::ok;
+    if (scope.temporary) [[unlikely]] {
+        release_message(&scope);
+    }
+    return result;
 }
 // Most scopes only change values, and then there is nothing to do. Not even the header has to be read.
 XBUFFER_INLINE XErrc close_plainly(Scope& scope) noexcept {
     current_scope() = scope.outer;
     const Buffer& buffer = *scope.buffer;
-    if (buffer.used == scope.used && scope.free_changes == 0 && buffer.pieces == nullptr && buffer.used <= buffer.limit) {
+    if (buffer.used == scope.used && scope.free_changes == 0 && buffer.used <= buffer.limit) [[likely]] {
         return XErrc::ok;
     }
     return finish_scope(scope);
 }
 #if XBUFFER_DEBUG
 XBUFFER_NOINLINE XErrc close_scope(Scope& scope) noexcept {
-    require_last(scope);
+    if (current_scope() != &scope) {   // the list of the open scopes is in disorder
+        fail("an edit() ends in another order than it began: its function was left with longjmp(), or a coroutine went on elsewhere");
+    }
     use_poisoned_again(scope);
-    const XErrc result = close_plainly(scope);
     Buffer& buffer = *scope.buffer;
+    const XErrc result = close_plainly(scope);
     const Header& header = buffer.header();
     if (buffer.pieces == nullptr &&
         (header.used != buffer.used || header.dead != buffer.free.bytes || header.free != buffer.free.first)) {
@@ -509,13 +475,12 @@ XBUFFER_NOINLINE XErrc clear(Buffer& buffer) noexcept {
     if (is_busy(buffer)) {
         return XErrc::busy;
     }
-    if (buffer.data == nullptr) {
-        return XErrc::ok;
+    if (buffer.data != nullptr) {
+        if (buffer.pieces != nullptr) {
+            forget_pieces(buffer);
+        }
+        write_empty(buffer, *buffer.table);
     }
-    if (buffer.pieces != nullptr) {
-        forget_pieces(buffer);
-    }
-    write_empty(buffer, *buffer.table);
     return XErrc::ok;
 }
 // The same if the compiler knows the type. For the small object of a message that is sent again and again, a call would cost
@@ -538,13 +503,8 @@ XBUFFER_NOINLINE XErrc reserve(Buffer& buffer, std::size_t bytes) noexcept {
         return XErrc::over_limit;
     }
     const std::uint32_t room = std::max(static_cast<std::uint32_t>(round_up(bytes)), root_end(*buffer.table));
-    if (buffer.data == nullptr) {
-        if (!take_first_block(buffer, *buffer.table, room)) {
-            return XErrc::no_memory;
-        }
-        buffer.change = next_change();
-    } else if (buffer.pieces != nullptr) {
-        if (!move_content(buffer, Form::growing, room)) {
+    if (buffer.data == nullptr || buffer.pieces != nullptr) {
+        if (buffer.data == nullptr ? !take_first_block(buffer, *buffer.table, room) : !move_content(buffer, Form::growing, room)) {
             return XErrc::no_memory;
         }
         buffer.change = next_change();

@@ -76,8 +76,8 @@ other end nothing changes. Fixed messages do not compile there.
 
 - **MSVC**: do not use `[[no_unique_address]]` in shared types; MSVC ignores it.
 - **MinGW-w64 GCC before 16** frees the `thread_local` variables of a thread before it runs their destructors
-  ([GCC bug 80816](https://gcc.gnu.org/bugzilla/show_bug.cgi?id=80816)): clear such a buffer before its thread ends. A MinGW
-  library meets an MSVC program only through a C interface.
+  ([GCC bug 80816](https://gcc.gnu.org/bugzilla/show_bug.cgi?id=80816)): clear such a buffer before its thread ends. Each
+  `edit()` takes memory from the heap there. A MinGW library meets an MSVC program only through a C interface.
 - **Reflection**: `-std=c++26 -freflection` with GCC 16. CMake makes the target `XBuffer::reflection` when the compiler has it.
   The messages are the same as with `XBUFFER_RECORD` lines, so each end of a link chooses for itself.
 - **Shared libraries**: an `edit()` in one library may call code of another that grows containers, if both share the list of open
