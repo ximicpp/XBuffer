@@ -1,5 +1,5 @@
-# Toolchain for the CppCon 2024 comparison rerun (bench/cppcon2024/run.sh builds it).
-# Compiler: the same GCC 16.2 image the 4.0 scorecard uses (tools/perf_gate/repro_scorecard.sh).
+# Toolchain for the CppCon 2024 comparison (run.sh and run_complexity.sh build it).
+# Compiler: GCC 16.2.
 FROM mirror.gcr.io/library/gcc@sha256:27470de79376e1033091a1f2cbfa805a10d790dcbd980389a07c4d6dc3606240
 # Rivals from Debian 13 (trixie): protobuf 3.21.12, Cap'n Proto 1.1.0,
 # FlatBuffers 23.5.26, msgpack-cxx 7.0.0, zstd 1.5.7 (bytes only).

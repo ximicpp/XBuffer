@@ -1,11 +1,12 @@
 #pragma once
 
-#include "xbuffer.hpp"
+#include <xbuffer/xbuffer.hpp>
 #include "common.hpp"
 
 #include <array>
 #include <cstring>
 #include <span>
+#include <string>
 #include <type_traits>
 
 namespace xo {
@@ -24,11 +25,10 @@ XBUFFER_RECORD(xo::Item, id, number, uuid, timestamp)
 XBUFFER_RECORD(xo::Position, x, y, z)
 XBUFFER_RECORD(xo::Equip, id, number, uuid, timestamp, level, attributes)
 XBUFFER_RECORD(xo::Character, id, name, level, healthpoint, manapoint, speed, pos, items, path, attributes, equips, skills)
-XBUFFER_REGISTER_SCHEMA_NAME(xo::Character, "bench.cppcon2024.Character")
+XBUFFER_MESSAGE(xo::Character, "bench.cppcon2024.Character")
 
 namespace xo {
-// Most equipment has at most eight attributes. Larger equipment keeps
-// the same semantics through the arena-backed overflow vector.
+// Most equipment has at most eight attributes. Larger equipment keeps them in the overflow vector.
 struct InlineAttributes {
     std::array<float, 8> values{};
     XVector<float> overflow;
@@ -36,8 +36,7 @@ struct InlineAttributes {
 
     void assign(std::span<const float> attrs) {
         if (attrs.size() > values.size()) {
-            overflow.assign_range(attrs);
-            if (overflow.size() != attrs.size()) return; // a fail-soft allocation failed
+            overflow.assign(attrs);
             values.fill(0);
         } else {
             if (!attrs.empty()) std::memmove(values.data(), attrs.data(), attrs.size_bytes());
@@ -82,7 +81,7 @@ XBUFFER_RECORD(xo::InlineAttributes, values, overflow, count)
 XBUFFER_RECORD(xo::InlineEquip, id, number, uuid, timestamp, level, attributes)
 XBUFFER_RECORD(xo::CharacterInline, id, name, level, healthpoint, manapoint, speed,
                pos, items, path, attributes, equips, skills)
-XBUFFER_REGISTER_SCHEMA_NAME(xo::CharacterInline, "bench.cppcon2024.CharacterInlineSorted")
+XBUFFER_MESSAGE(xo::CharacterInline, "bench.cppcon2024.CharacterInline")
 
 namespace xo {
 template<class C>
@@ -103,4 +102,31 @@ inline void fill(C& r, const cc24::stdm::Character& c) {
   }
   for (const auto& s : c.skills) r.skills.push_back(xo::Skill{s.id, s.level});
 }
+
+// ---- send and receive ----
+// Between servers a message goes as it lies in its buffer (borrow), and the receiver trusts the server that sent it. For
+// everybody else it goes in its compact form (pack), and a receiver that does not trust the sender checks all of it.
+inline constexpr std::size_t LIMIT = std::size_t(1) << 24;   // of a buffer and of a message
+inline constexpr XReceiver<XLink::trusted> TRUSTED{LIMIT};
+inline constexpr XReceiver<XLink::untrusted> UNTRUSTED{LIMIT};
+
+[[noreturn, gnu::noinline, gnu::cold]] inline void fail(const char* what) {
+  throw std::runtime_error(std::string("xbuffer: ") + what);
+}
+inline void need(bool ok, const char* what) {
+  if (!ok) [[unlikely]] fail(what);
+}
+
+// The bytes are copied out, as by every other format.
+template<class T> void send_image(XBuffer<T>& message, std::string& out) {
+  const XWire wire = message.borrow();
+  need(bool(wire), "borrow");
+  out.assign(reinterpret_cast<const char*>(wire.data()), wire.size());
+}
+template<class T> void send_compact(const XBuffer<T>& message, std::string& out) { need(bool(message.pack(out)), "pack"); }
+template<class T> void receive(XBuffer<T>& target, std::string_view bytes) { need(bool(TRUSTED.load(target, bytes)), "load"); }
+template<class T> void receive_checked(XBuffer<T>& target, std::string_view bytes) {
+  need(bool(UNTRUSTED.load(target, bytes)), "checked load");
+}
+template<class T, class F> void edit(XBuffer<T>& object, F&& f) { need(bool(object.edit(f)), "edit"); }
 }  // namespace xo
