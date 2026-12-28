@@ -31,9 +31,6 @@ constexpr std::uint32_t KEPT_TEXT = 512;   // room that a string never gives bac
 // Writes up to SHORT_TEXT characters into the block of a string, with zeros up to a multiple of 8. The text can be a part of
 // this very string: all of it is read before any of it is written.
 XBUFFER_INLINE void write_short_text(std::byte* to, const char* text, std::uint32_t size) noexcept {
-    struct Pair {
-        std::uint64_t first, second;
-    };
     const std::byte* const from = reinterpret_cast<const std::byte*>(text);
     std::byte* const last = to + (size & ~7u);   // the word with the final zero
     if (size > 32) {

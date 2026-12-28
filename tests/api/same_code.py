@@ -18,6 +18,7 @@ TARGET = re.compile(r"\b[0-9a-f]+ (<.+>)")              # an address, and what o
 DISTANCE = re.compile(r"-?0x[0-9a-f]+\(%rip\)")         # the same as a distance
 SECTION = re.compile(r"\s\.\S+$")                      # a place in the data, or in the cold part of a function
 FILL = re.compile(r"^(data16|cs |xchg\s+%ax,%ax|nop|int3|udf)")
+ALIGN = re.compile(r"^((data16|cs) )*(nop|xchg\s+%ax,%ax)")   # in front of a loop: how long depends on where the function stands
 # GCC numbers the variants of a function, and calls the start of the program after the first function in the file.
 NAME = [(re.compile(r"\.(constprop|isra|part|lto_priv)\.\d+"), r".\1"), (re.compile(r"_GLOBAL__sub_I_[^<>+]*"), "_GLOBAL__sub_I")]
 
@@ -37,7 +38,7 @@ def functions(objdump, path):
         if match := FUNCTION.match(line):
             code = []
             result[plain(match[1])].append(code)
-        elif match := LINE.match(line):
+        elif (match := LINE.match(line)) and not ALIGN.match(match[1]):
             if match[1].startswith("R_"):  # the linker writes the target into the instruction before
                 code[-1] = re.sub(r"<.*", "", code[-1])
                 code.append(plain(SECTION.sub(" data", match[1])))

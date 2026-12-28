@@ -223,6 +223,57 @@ private:
     int mRefused = 0;
 };
 
+// More edit() inside each other than a thread has memory for, each of another buffer. All change their content before and after
+// the ones inside; `throwing` leaves all of them at once.
+template <class Message>
+void many_inside(std::vector<lib::XBuffer<Message>>& buffers, std::vector<Model>& models, std::size_t i, bool throwing) {
+    if (i == buffers.size()) {
+        if (throwing) {
+            throw Thrown{};
+        }
+        return;
+    }
+    const auto fill = [i](auto& unit, const char* text) {
+        unit.level += 1;
+        unit.lines.emplace_back() = text + std::to_string(i);
+        unit.bag[static_cast<std::uint32_t>(unit.bag.size())].name = text;
+    };
+    EXPECT(buffers[i].edit([&](Message& unit) {
+        fill(unit, "a line of text before the others: ");
+        fill(models[i], "a line of text before the others: ");
+        many_inside(buffers, models, i + 1, throwing);
+        fill(unit, "after");
+        fill(models[i], "after");
+        // This one is open again, and the memory of the one inside is free.
+        if (i + 1 != buffers.size()) {
+            EXPECT(buffers[i + 1].edit([&](Message& other) { fill(other, "and once more"); }));
+            fill(models[i + 1], "and once more");
+        }
+        EXPECT(buffers[i].edit([&](Message& same) { fill(same, "the same buffer"); }));
+        fill(models[i], "the same buffer");
+    }));
+}
+template <class Message>
+void many_scopes() {
+    std::vector<Model> models(10);
+    std::vector<lib::XBuffer<Message>> buffers;
+    while (buffers.size() != models.size()) {
+        buffers.emplace_back(test::LARGE_LIMIT);
+    }
+    for (int round = 0; round != 9; ++round) {
+        bool thrown = false;
+        try {
+            many_inside(buffers, models, 0, round % 3 == 1);
+        } catch (const Thrown&) {
+            thrown = true;
+        }
+        EXPECT(thrown == (round % 3 == 1));
+        for (std::size_t i = 0; i != buffers.size(); ++i) {
+            test::verify(buffers[i], models[i]);
+        }
+    }
+}
+
 // The program's own function throws in the middle of an operation.
 template <class Message>
 void exceptions() {
@@ -387,6 +438,8 @@ int main(int argc, char** argv) {
     using Marked = game::Unit<game::Marked>;
     Nested<Unmarked>(seed).run(rounds);
     Nested<Marked>(seed).run(rounds);
+    many_scopes<Unmarked>();
+    many_scopes<Marked>();
     exceptions<Unmarked>();
     exceptions<Marked>();
     rewriting<Unmarked>();

@@ -52,22 +52,16 @@ namespace image {
 // that take it from an untrusted link.
 template <XLink L, class T, bool ONLY_READ = false>
 XErrc inspect(XBytes message, std::size_t limit) noexcept {
-    const XErrc header = inspect_header(message, MessageLayout<T>::TABLE, limit);
-    if constexpr (L == XLink::untrusted) {
-        if (header != XErrc::ok) {
-            return header;
-        }
-        if constexpr (ONLY_READ) {
-            return inspect_reach<MessageLayout<T>::TABLE>(message);
-        } else {
-            return inspect_content<MessageLayout<T>::TABLE>(message);
-        }
+    constexpr const Table& TABLE = MessageLayout<T>::TABLE;
+    if (const XErrc error = inspect_header(message, TABLE, limit); error != XErrc::ok) {
+        return error;
+    }
+    if constexpr (L == XLink::trusted) {   // but not every program that writes images is finished
+        return XBUFFER_DEBUG != 0 && !is_sound(message, TABLE) ? XErrc::damaged : XErrc::ok;
+    } else if constexpr (ONLY_READ) {
+        return inspect_reach<TABLE>(message);
     } else {
-        if constexpr (XBUFFER_DEBUG != 0) {
-            // The peer is trusted, but not every program that writes images is finished.
-            return header == XErrc::ok && !is_sound(message, MessageLayout<T>::TABLE) ? XErrc::damaged : header;
-        }
-        return header;
+        return inspect_content<TABLE>(message);
     }
 }
 

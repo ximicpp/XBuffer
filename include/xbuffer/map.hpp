@@ -184,7 +184,7 @@ private:
 
 template <class K, class V>
 XBUFFER_INLINE bool XMap<K, V>::has_signs() const noexcept {
-    return signpost() != 0 && mHead.has_room() && image::has_signs_at(mHead.data());
+    return signpost() != 0 && image::Head::has_room(mHead.word()) && image::has_signs_at(mHead.data());
 }
 template <class K, class V>
 XBUFFER_INLINE auto XMap<K, V>::at(std::uint32_t index) const noexcept -> iterator {
@@ -281,15 +281,19 @@ XBUFFER_INLINE auto XMap<K, V>::search(key_argument key) const noexcept -> Place
         return {at, last == 0, last < 0};
     } else {
         const K wanted = key;
-        at.mPlace = last_not_above(at.mPlace, size, at.stride(), [&](const std::byte* stored) { return load<K>(stored) <= wanted; });
+        const auto not_above = [&](const std::byte* stored) { return load<K>(stored) <= wanted; };
+        if (at.at_sign()) {   // twice, because with a constant distance the start takes less time
+            at.mPlace = last_not_above(at.mPlace, size, -std::ptrdiff_t{signpost()}, not_above);
+        } else {
+            at.mPlace = last_not_above(at.mPlace, size, std::ptrdiff_t{sizeof(Entry)}, not_above);
+        }
         const K last = load<K>(at.mPlace);
         return {at, last == wanted, last < wanted};
     }
 }
 template <class K, class V>
 inline auto XMap<K, V>::find(key_argument key) const noexcept -> const_iterator {
-    const Place place = search(key);
-    return place.found ? place.at : end();
+    return const_cast<XMap*>(this)->find(key);
 }
 template <class K, class V>
 inline auto XMap<K, V>::find(key_argument key) noexcept -> iterator {

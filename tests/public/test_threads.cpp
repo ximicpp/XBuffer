@@ -117,8 +117,12 @@ public:
             return;   // with MSVC every thread has all thread_local objects of the program, also those it does not use
         }
         std::string message;
-        const lib::XStatus status = mBuffer.edit([](T& unit) { fill(unit, 300); });
-        const bool ok = status && mBuffer.pack(message) && mBuffer.borrow() && message.size() > 10000 &&
+        lib::XStatus inside;
+        const lib::XStatus status = mBuffer.edit([&](T& unit) {
+            inside = edit_inside(5);
+            fill(unit, 300);
+        });
+        const bool ok = status && inside && mBuffer.pack(message) && mBuffer.borrow() && message.size() > 10000 &&
                         mBuffer.read([](const T& unit) { return unit.items.size() == 300 && unit.level == 7; });
         if (!ok) {
             std::fputs("test_threads: a buffer that is changed at the end is wrong\n", stderr);
@@ -134,6 +138,19 @@ public:
     }
 
 private:
+    // Buffers whose edit() is inside that of another one.
+    static lib::XStatus edit_inside(int count) {
+        lib::XBuffer<T> buffer;
+        lib::XStatus inside;
+        const lib::XStatus status = buffer.edit([&](T& unit) {
+            unit.level = 1;
+            if (count != 1) {
+                inside = edit_inside(count - 1);
+            }
+        });
+        return status ? inside : status;
+    }
+
     lib::XBuffer<T> mBuffer{test::LARGE_LIMIT};
     bool mStarted = false;
 };

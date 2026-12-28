@@ -98,14 +98,14 @@ XBUFFER_NOINLINE void slide(std::byte* elements, std::uint32_t count, std::uint3
 void release_below(Scope& scope, std::byte* elements, std::uint32_t count, const Table& table) noexcept;
 
 // The same for one container that has a block, and for the one element that goes when a program removes a single one.
-XBUFFER_NOINLINE void release_container_slowly(Head& head, const Slot& slot) noexcept {
-    Scope& scope = scope_of(&head);
+XBUFFER_INLINE void release_container_in(Scope& scope, Head& head, const Slot& slot) noexcept {
     if (slot.element->slot_count != 0) {
         release_below(scope, head.data(), head.size, *slot.element);
     }
     const Extent block = extent_of(head, slot.stride, slot.text);
     release(scope, block.start, block.bytes);
 }
+XBUFFER_NOINLINE void release_container_slowly(Head& head, const Slot& slot) noexcept { release_container_in(scope_of(&head), head, slot); }
 XBUFFER_NOINLINE void release_container(Head& head, const Slot& slot) noexcept {
     // Often the last block goes, which was the last one to come. Calls nothing, so no registers have to be saved.
     Scope* const scope = near_scope(&head);
@@ -141,11 +141,7 @@ XBUFFER_NOINLINE void release_below(Scope& scope, std::byte* elements, std::uint
         for (const Slot *slot = table.slots, *const end = slot + table.slot_count; slot != end; ++slot) {
             Head& head = *object_at<Head>(elements + slot->offset);
             if (head.in_block()) {
-                if (slot->element->slot_count != 0) {
-                    release_below(scope, head.data(), head.size, *slot->element);
-                }
-                const Extent block = extent_of(head, slot->stride, slot->text);
-                release(scope, block.start, block.bytes);
+                release_container_in(scope, head, *slot);
             }
         }
     }

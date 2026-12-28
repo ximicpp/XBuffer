@@ -41,7 +41,7 @@ Where this page says that a call **ends the program**, it writes one line to `st
 | | `transact()` | what was there before |
 | | `load()`, `view()`, `commit()`, `prepare()`, `apply()`: the message is over the receiver's limit | what was there before |
 | | `reserve()`: more than the limit of the buffer | what was there before |
-| `no_memory` | `edit()`, only when an empty buffer gets no memory at all; the function did not run | what was there before |
+| `no_memory` | `edit()`, only when an empty buffer, the first `edit()` of a thread, or one inside those of four other buffers gets no memory at all; the function did not run | what was there before |
 | | `transact()`, `borrow()`, receiving, `copy_from()`, `reserve()`, `next()` | what was there before |
 | `busy` | see [States](#states) | what was there before |
 | `refused` | `transact()`: the function returned `false` | what was there before |
@@ -186,14 +186,16 @@ that has grown gets a little more than it needs; `reserve(bytes)` gives a messag
 a small block, and one that is full gets no extra room when the content is laid out again.
 
 The first `edit()` of an empty buffer takes about 1 KB, or what the record needs if that is more. A program with very many
-smaller objects calls `reserve()` before it, with their usual size.
+smaller objects calls `reserve()` before it, with their usual size. The first `edit()` of a thread also takes 3 KB for the state
+of the open ones, for up to four inside each other; the thread keeps them until it ends.
 
 In the image each list that an `edit()` made has 8 bytes in front of it, for the number of elements that it has room for. An
 object with many small lists that is sent often as an image is smaller after `pack()` and `load()`, once, when it is complete.
 
 Only containers that grow inside the function of an `edit()` or `transact()`, and what `XWriter` saves, ask the handler. All
-other calls report `no_memory`: the first block of an empty buffer, before the function runs; `borrow()`, `next()`, receiving,
-`copy_from()`, `reserve()`. An `edit()` that gets no memory at its end leaves the content in pieces and returns `ok`.
+other calls report `no_memory`: the first block of an empty buffer and the state of an `edit()`, before the function runs;
+`borrow()`, `next()`, receiving, `copy_from()`, `reserve()`. An `edit()` that gets no memory at its end leaves the content in
+pieces and returns `ok`.
 
 ### Messages exchanged with players
 

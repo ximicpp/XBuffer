@@ -27,6 +27,7 @@ enum class Copies { wide, tight };
 
 // 1 to SHORT_COPY bytes. The places can overlap: all is read before any of it is written.
 constexpr std::uint32_t SHORT_COPY = 64;
+using Pair = std::array<std::uint64_t, 2>;   // GCC guards the stack of a function that copies larger ones
 template <class Part>
 XBUFFER_INLINE void copy_both_ends(std::byte* to, const std::byte* from, std::size_t size) noexcept {
     const Part a = load<Part>(from);
@@ -36,9 +37,13 @@ XBUFFER_INLINE void copy_both_ends(std::byte* to, const std::byte* from, std::si
 }
 XBUFFER_INLINE void copy_short(std::byte* to, const std::byte* from, std::size_t size) noexcept {
     if (size > 32) {
-        copy_both_ends<std::array<std::uint64_t, 4>>(to, from, size);
+        const Pair b = load<Pair>(from + 16);
+        const Pair c = load<Pair>(from + size - 32);
+        copy_both_ends<Pair>(to, from, size);
+        store(to + 16, b);
+        store(to + size - 32, c);
     } else if (size > 16) {
-        copy_both_ends<std::array<std::uint64_t, 2>>(to, from, size);
+        copy_both_ends<Pair>(to, from, size);
     } else if (size >= 8) {
         copy_both_ends<std::uint64_t>(to, from, size);
     } else if (size >= 4) {
