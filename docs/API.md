@@ -1,14 +1,8 @@
-# The interface of the rewritten XBuffer
+# The interface
 
-The headers in [include/xbuffer](../../include/xbuffer) are the interface; this page has what a declaration cannot say: what
-every call does in every state, what every code means, and the rules that hold across types. The bytes of messages, frames and
-hellos are in [FORMAT.md](FORMAT.md), the fingerprint in [FINGERPRINT.md](FINGERPRINT.md). Programs written against the
-interface are in [tests/api/samples](../../tests/api/samples).
-
-The library is being written on the branch `rewrite/core`. It shares neither the message format nor the interface with the
-headers in the root of the repository. The core works: everything that `<xbuffer/xbuffer.hpp>` includes. So do transactions,
-deltas, the handshake, type evolution, fixed messages, messages without a C++ type, big-endian hosts and the
-[C# library](../CSHARP.md).
+The headers in [include/xbuffer](../include/xbuffer) are the interface; this page has what a declaration cannot say: what every
+call does in every state, what every code means, and the rules that hold across types. [GUIDE.md](GUIDE.md) shows how to use it.
+The bytes of messages, frames and hellos are in [FORMAT.md](FORMAT.md), the fingerprint in [FINGERPRINT.md](FINGERPRINT.md).
 
 ## Headers and targets
 
@@ -24,7 +18,7 @@ A program includes `<xbuffer/xbuffer.hpp>` and, for each extension it uses, one 
 | `xbuffer/ext/evolution.hpp` | `XBuffer::evolution` | `XBUFFER_EVOLVES` | core |
 | `xbuffer/ext/fixed.hpp` | `XBuffer::fixed` | `write_fixed()`, `view_fixed()` | core |
 | `xbuffer/ext/big_endian.hpp` | `XBuffer::big_endian` | `to_little_endian()`, `to_host_order()` for [hosts with the highest byte first](#big-endian-hosts) | core |
-| `xbuffer/ext/csharp.hpp` | `XBuffer::csharp` | for a small program of the build: it writes the C# code of the messages ([C#](../CSHARP.md)) | core |
+| `xbuffer/ext/csharp.hpp` | `XBuffer::csharp` | for a small program of the build: it writes the C# code of the messages ([C#](CSHARP.md)) | core |
 | `xbuffer/ext/untyped.hpp`, `xbuffer/ext/untyped_content.hpp` | `XBuffer::untyped` | nothing for a program: C# is built on it | core |
 | `xbuffer/ext/reflection.hpp` | `XBuffer::reflection` | records without `XBUFFER_RECORD` lines | core, C++26 |
 
@@ -401,22 +395,6 @@ if (status) {
   changed. A frame after which a block would not be inside the message is `damaged`.
 - Fingerprints and the [handshake](#handshake) are the same on all hosts. [Fixed messages](#fixed-messages) are not converted.
 
-## Platforms
-
-GCC 13, Clang 18, Apple clang 21 and MSVC 19.44 or newer, clang-cl, MinGW-w64 GCC and the NDK's Clang, as C++20 or later; 64-bit
-and 32-bit hosts with the lowest byte first, and [others](#big-endian-hosts) with GCC or Clang (tested on s390x); with or
-without exceptions and RTTI. `pack()` writes the same bytes on all of them, there after the conversion, and each takes what
-`borrow()` sends on any other.
-
-- 32-bit x86 on Linux needs `-malign-double`; `-msse2 -mfpmath=sse` keeps the results of floating-point sums the same as
-  elsewhere.
-- MSVC needs `/Zc:preprocessor`. The CMake targets set it.
-- C++26 reflection needs GCC 16 with `-std=c++26 -freflection`, or the P2996 Clang. The target `XBuffer::reflection` exists in
-  builds with `XBUFFER_CXX_STANDARD=26`. The description, the fingerprint and the messages are those of the `XBUFFER_RECORD`
-  lines, so the two ends of a link choose for themselves.
-- MinGW-w64 GCC before 16 frees the `thread_local` variables of a thread before it runs their destructors
-  ([GCC bug 80816](https://gcc.gnu.org/bugzilla/show_bug.cgi?id=80816)): clear such a buffer before its thread ends.
-
 ## Settings
 
 | Macro | Values | |
@@ -446,7 +424,7 @@ container gave up, to entries of a map after a key has come or gone, and all ref
 
 ## What does not compile
 
-The cases of [tests/api/refused.cpp](../../tests/api/refused.cpp) show it, each with the error it gives. For a message type: an
+The cases of [tests/api/refused.cpp](../tests/api/refused.cpp) show it, each with the error it gives. For a message type: an
 `XBUFFER_RECORD` line that leaves out, repeats or reorders fields; records with base classes, bit-fields, packing or fields with
 their own `alignas`; records that contain themselves; `std::array<T, 0>`; padding in the records of a marked type; keys with
 padding or with fields that are no keys; an `XSpare` that is not a direct field of a record; default values that are not

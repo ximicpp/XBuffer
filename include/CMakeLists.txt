@@ -1,5 +1,5 @@
 # The targets of the headers in include/xbuffer/: XBuffer::core for a program that uses the core alone, and one target for
-# each extension in include/xbuffer/ext/, which brings the core along. docs/rewrite/API.md lists them.
+# each extension in include/xbuffer/ext/, which brings the core along. docs/API.md lists them.
 set(XBUFFER_TARGETS "")
 function(xbuffer_header_target name)
     string(TOUPPER ${name} suffix)

@@ -1,5 +1,5 @@
 // Settings of the library, and what it expects of the platform.
-// docs/rewrite/API.md, "Settings", has the meaning of every switch.
+// docs/API.md, "Settings", has the meaning of every switch.
 #pragma once
 
 #include <bit>

@@ -1,6 +1,6 @@
 // Byte deltas: XDeltaSender sends the bytes of an image that changed since its last frame, XDeltaReceiver applies them.
 // For trusted links, such as a server and its players' clients; what a client sends goes through pack().
-// docs/rewrite/API.md, "Deltas".
+// docs/API.md, "Deltas".
 #pragma once
 
 #include <xbuffer/ext/big_endian.hpp>

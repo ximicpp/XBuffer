@@ -1,6 +1,6 @@
 // Receiving: XReceiver reads a message where it lies, copies it into a buffer, or provides the memory it arrives in.
 // On an untrusted link load() and commit() take only what pack() writes, and view() what can be read without reaching out of the
-// message. docs/rewrite/API.md, "Receiving".
+// message. docs/API.md, "Receiving".
 #pragma once
 
 #include <xbuffer/buffer.hpp>
@@ -48,7 +48,7 @@ private:
 
 namespace image {
 
-// Steps 2 to 7 of the table in docs/rewrite/API.md, "Receiving". The code that walks through a type exists only in programs
+// Steps 2 to 7 of the table in docs/API.md, "Receiving". The code that walks through a type exists only in programs
 // that take it from an untrusted link.
 template <XLink L, class T, bool ONLY_READ = false>
 XErrc inspect(XBytes message, std::size_t limit) noexcept {

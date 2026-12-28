@@ -415,7 +415,7 @@ internal sealed class Layout {
 }
 
 // Describes a type to the library from a text like "sample.Hero {name string, bag [{id u32, count u16}], spare spare8}", with
-// the layout that docs/rewrite/FORMAT.md defines.
+// the layout that docs/FORMAT.md defines.
 internal sealed class Parser {
     readonly string text;
     int at;

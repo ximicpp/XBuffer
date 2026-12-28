@@ -1,5 +1,5 @@
 // XVector: a list inside a buffer. Positions are pointers, and the rules for them are those of std::vector.
-// docs/rewrite/API.md, "Containers", has the rules that all four containers share.
+// docs/API.md, "Containers", has the rules that all four containers share.
 #pragma once
 
 #include <xbuffer/content.hpp>

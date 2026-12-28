@@ -1,6 +1,6 @@
 // What a call reports, and the bytes it takes and gives: XErrc, XStatus, XBytes, XWire.
 // The core and the extensions share one list of codes. The library itself never throws.
-// docs/rewrite/API.md says which call returns which code, and what is in the buffer then.
+// docs/API.md says which call returns which code, and what is in the buffer then.
 #pragma once
 
 #include <cstddef>

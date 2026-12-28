@@ -2,7 +2,7 @@
 
 A message carries a 64-bit number that says which record it holds. Two programs exchange a message if their fingerprints are
 equal, whichever compiler, language or C++ version computed them. `xbuffer::fingerprint<T>()` in
-[type.hpp](../../include/xbuffer/type.hpp) computes it at compile time.
+[type.hpp](../include/xbuffer/type.hpp) computes it at compile time.
 
 It is the 64-bit FNV-1a hash of the bytes described here:
 
@@ -77,9 +77,9 @@ A record has at least one field and is a plain struct with the natural layout of
 
 ## Examples
 
-[fingerprints.cpp](../../tests/format/fingerprints.cpp) has 20 records, and
-[fingerprints.inc](../../tests/format/fingerprints.inc) their sizes and fingerprints.
-[fingerprints.py](../../tests/format/fingerprints.py) computes them from this page alone, without a compiler; an implementation in
+[fingerprints.cpp](../tests/format/fingerprints.cpp) has 20 records, and
+[fingerprints.inc](../tests/format/fingerprints.inc) their sizes and fingerprints.
+[fingerprints.py](../tests/format/fingerprints.py) computes them from this page alone, without a compiler; an implementation in
 another language can use it to compare, with `--bytes NAME` byte by byte. The build compares its results with those of the compiler.
 
 One of them in full, the record `struct Spare3 { std::uint64_t id; std::int32_t level; std::uint16_t wins; std::uint16_t losses;

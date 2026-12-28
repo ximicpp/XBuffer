@@ -4,8 +4,8 @@
 //   game.Unit {id u64, pos {x f32, y f32}, names [string], items <u32 i32>, march ?{target u64}, rgb 3*u16, rest spare16}
 //
 // Padding inside the records of a program is not looked at; pack() writes zeros there, the library copies what it finds.
-// fingerprint() is that of docs/rewrite/FINGERPRINT.md, the rest is docs/rewrite/FORMAT.md: check_compact() decides what the
-// untrusted link of docs/rewrite/API.md takes, check_image() finds what is wrong with the memory of a buffer, both read the
+// fingerprint() is that of docs/FINGERPRINT.md, the rest is docs/FORMAT.md: check_compact() decides what the
+// untrusted link of docs/API.md takes, check_image() finds what is wrong with the memory of a buffer, both read the
 // content, and pack() writes the compact form of a content. frames.hpp has fixed messages, the hello and the frames of deltas.
 #pragma once
 
@@ -268,7 +268,7 @@ inline Message parse(std::string_view text) { return Parser(text).message(); }
 
 inline const Type& first_version(const Type& record) { return record.older ? first_version(*record.older) : record; }
 
-// The bytes that describe types, in the words of docs/rewrite/FINGERPRINT.md.
+// The bytes that describe types, in the words of docs/FINGERPRINT.md.
 struct Description {
     std::string bytes;
 

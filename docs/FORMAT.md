@@ -5,7 +5,7 @@ messages, the hello of the handshake, the frames of deltas, and the [fingerprint
 implementation in another language can be written from these two pages. What the library does with the bytes, and which code it
 returns, is in [API.md](API.md).
 
-The version of the message format is **1**. With the messages in [tests/format/samples](../../tests/format/samples) it is
+The version of the message format is **1**. With the messages in [tests/format/samples](../tests/format/samples) it is
 frozen: see [Changes](#changes) for what may still change without another version. The rules have names such as **C4**, so that
 a test or a report can say which one it means.
 
@@ -421,5 +421,5 @@ The flags and the 8 bytes that are reserved get a meaning only with a new versio
 does not know, and never tries to read it.
 
 The compact message of a content is part of the format. A program that packs the same content into other bytes is wrong, even if
-every receiver can read them. In [tests/format/samples](../../tests/format/samples) are messages, images, frames and hellos that
+every receiver can read them. In [tests/format/samples](../tests/format/samples) are messages, images, frames and hellos that
 every later version of the library has to read, and compact messages that it has to write again byte for byte.

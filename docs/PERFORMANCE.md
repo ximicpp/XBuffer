@@ -1,96 +1,76 @@
 # Performance
 
-Published numbers, how they were measured, and their limits. In a ratio of XBuffer to a rival, below 1 means XBuffer
-is faster. Compression is never timed; "zstd" sizes are after zstd level 3.
+Published numbers, how they were measured, and their limits. Compression is never timed; "zstd" is the size after zstd at level 3.
 
-## 1. A realistic character
+## A character
 
-[`bench/cppcon2024`](../bench/README.md#cppcon2024) (`complexity_bench.cpp`): `RichCharacter`, about 12 KB, 4 levels deep,
-373 strings and containers, 16 different shapes. Cloud Xeon (Skylake, 2.19 GHz), GCC 16.2 `-O3`, one core, medians of 9
-processes in random library order. Times in ns:
+[`bench/cppcon2024`](../bench/README.md#cppcon2024): `RichCharacter`, the character of a role-playing game with 4 levels of
+containers, 373 containers and strings, and 12 KB of content, in 16 different shapes. Cloud Xeon (2.6 GHz), GCC 16.2 `-O3`, one
+core, medians of 9 processes in random library order. Times in ns:
 
-| Library | Send + receive, trusted | New object each time, trusted | Receive, edit, send | Every receiver checks: reused / new | Read and write in place | Wire, raw / zstd (B) |
+| Library | Send + receive, trusted | New object each time, trusted | Receive, change, send, trusted | Every receiver checks: reused / new | Read and write in place | Message, raw / zstd (B) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| XBuffer | **1,027** | **1,328** | **1,818** | **3,201** / **3,418** | **509** | 17,224 / 10,969 |
-| XBuffer, exactly reserved | 942 | 1,157 | 6,325 | 4,668 / 4,715 | 509 | 16,256 / 10,850 |
-| XBuffer, grown without `reserve` | 1,559 | 1,642 | 2,227 | 5,369 / 5,419 | 509 | 20,872 / 11,407 |
-| cista offset | 11,250 | 11,223 | 13,451 | 46,404 / 44,202 | 836 | 18,450 / 11,218 |
-| cista raw | 12,045 | 11,610 | 13,790 | 41,808 / 38,627 | 721 | 18,450 / 11,190 |
-| zpp::bits | 14,143 | 36,971 | 15,429 | 14,143 / 36,971 | 657\* | 11,860 / 9,834 |
-| Cap'n Proto | 33,191 | 62,310 | 35,113 | 33,191 / 62,310 | 657\* | 16,384 / 10,777 |
-| FlatBuffers | 36,135 | 57,780 | 37,633 | 45,277 / 66,847 | 657\* | 16,416 / 11,544 |
-| MessagePack | 55,891 | 76,421 | 60,636 | 55,891 / 76,421 | 657\* | 12,515 / 11,036 |
-| Protocol Buffers | 108,441 | 150,721 | 103,785 | 108,441 / 150,721 | 606 | 13,889 / 12,247 |
+| XBuffer | **477** | **503** | **602** | **2,502** / **2,767** | **140** | 18,984 / 11,306 |
+| cista offset | 6,340 | 6,491 | 7,685 | 23,889 / 22,095 | 394 | 18,450 / 11,211 |
+| cista raw | 6,651 | 6,784 | 7,824 | 22,596 / 20,840 | 349 | 18,450 / 11,199 |
+| zpp::bits | 6,935 | 20,407 | 7,855 | 6,935 / 20,407 | 345\* | 11,860 / 9,834 |
+| Cap'n Proto | 19,824 | 35,291 | 20,882 | 19,824 / 35,291 | 345\* | 16,384 / 10,777 |
+| FlatBuffers | 20,725 | 31,537 | 21,399 | 24,719 / 35,312 | 345\* | 16,416 / 11,544 |
+| MessagePack | 29,021 | 40,233 | 29,786 | 29,021 / 40,233 | 345\* | 12,515 / 11,036 |
+| Protocol Buffers | 61,676 | 84,003 | 60,835 | 61,676 / 84,003 | 331 | 13,889 / 12,236 |
 
-\* Measured on `std` containers, which these libraries decode into. The first XBuffer row is the layout that
-`save_compact()` and `relayout()` write.
+\* On `std` containers, which these libraries decode into.
 
-- **Read-only `view`**: 249 ns trusted, 1,591 ns with the bounds check; Cap'n Proto, cista and FlatBuffers 10,017 to
-  43,395 ns.
-- **Time follows bytes, not objects.** From a flat to a nested object of the same size (about 3 KB) XBuffer goes from
-  124 to 165 ns and zpp::bits from 5.8 to 12 times XBuffer's time.
+On the trusted link XBuffer sends its image, the memory of a character that has been changed before. Where every receiver checks
+it sends the compact form, 16,248 bytes (10,849 after zstd). That form over the trusted link takes 1,675 ns.
 
-The flat `Character` of the CppCon 2024 talk (about 3 KB, same host):
+- **A character that was only filled** leaves no room for more. Its first insertion after receiving moves the content once:
+  receiving, changing and sending it takes 3,747 ns, and 602 after that.
+- **Read only**, with a `view()`: 124 ns trusted, 2,167 ns with `pack()` and the bounds check, against 5,768 to 21,424 ns for
+  Cap'n Proto, cista and FlatBuffers.
+- **Time follows bytes, not objects.** The same 3 KB of content as a flat character takes XBuffer 75 ns, and with 107 containers
+  106 ns. zpp::bits goes from 444 to 1,095 ns, FlatBuffers from 767 to 4,376.
 
-| Library | Send + receive, reused / new (ns) | Read and write, 2024 / tuned (ns) | Wire, raw / zstd (B) |
+`Character`, the flat one of the CppCon 2024 talk, about 3 KB, on the same machine:
+
+| Library | Send + receive, reused / new (ns) | Read and write / the same tuned (ns) | Message, raw / zstd (B) |
 | --- | ---: | ---: | ---: |
-| XBuffer | **121** / **231** | **310** / **123** | 3,160 / 3,023 |
-| zpp::bits | 775 / 2,166 | 675\* / 171\* | 2,916 / 2,926 |
-| FlatBuffers | 1,311 / 2,518 | 675\* / — | 3,680 / 3,128 |
-| cista offset | 1,377 / 1,647 | 597 / 136 | 3,216 / 2,992 |
-| cista raw | 1,392 / 1,672 | 541 / 122 | 3,216 / 2,992 |
-| Cap'n Proto | 5,202 / 6,007 | 675\* / — | 3,656 / 3,131 |
-| MessagePack | 12,335 / 13,374 | 675\* / — | 3,542 / 3,391 |
-| Protocol Buffers | 18,840 / 29,132 | 1,100 / 697 | 4,095 / 3,805 |
+| XBuffer | **59** / **107** | **174** / 104 | 3,056 / 2,972 |
+| zpp::bits | 433 / 1,265 | 380\* / 96\* | 2,916 / 2,926 |
+| FlatBuffers | 748 / 1,393 | 380\* / — | 3,680 / 3,128 |
+| cista offset | 759 / 970 | 318 / 82 | 3,216 / 2,992 |
+| cista raw | 808 / 961 | 276 / **72** | 3,216 / 2,992 |
+| Cap'n Proto | 2,825 / 3,375 | 380\* / — | 3,656 / 3,131 |
+| MessagePack | 6,538 / 7,251 | 380\* / — | 3,542 / 3,391 |
+| Protocol Buffers | 9,753 / 16,504 | 614 / 100 | 4,095 / 3,802 |
 
-With the full check XBuffer takes 386 ns reused and 508 ns new. All tables:
-[summary](../bench/cppcon2024/results/2026-11-26-realistic/summary.md),
-[classic summary](../bench/cppcon2024/results/2026-11-26-realistic/classic_summary.md).
+In the compact form with the full check XBuffer takes 172 ns reused and 249 ns new. "Tuned" keeps short lists inside the record
+and adds in bulk; there cista and zpp::bits are faster. All tables: [RichCharacter](../bench/cppcon2024/results/rich.md),
+[Character](../bench/cppcon2024/results/flat.md).
 
-## 2. Message size and long use
+## A strategy game server
 
-Send plus receive of `Character` with its container counts scaled, as a ratio to the fastest of zpp::bits, cista,
-FlatBuffers, Protocol Buffers and cereal
-([method and data](https://github.com/ximicpp/XBuffer/tree/v2.5.0/bench/premises)):
-
-| zpp::bits bytes | 68 | 100 | 276 | 780 | 2,916 | 11,460 | 45,636 | 729,156 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Trusted | 0.74 | 0.39 | 0.26 | 0.19 | 0.21 | 0.16 | 0.44 | 0.57 |
-| Full check | **1.07** | 0.72 | 0.55 | 0.42 | 0.57 | 0.47 | 0.67 | 0.81 |
-| Trusted, sender after 100,000 random edits | | | | 0.46 | 0.43 | 0.35 | 0.59 | |
-| Full check, sender after 100,000 random edits | | | | 0.71 | 0.63 | 0.57 | 0.75 | |
-
-- The lead is largest from 1 to 12 KB, where everything fits the L1 cache. Only the full check of messages below
-  about 78 bytes is slower.
-- A buffer edited for a long time is sent as its compact wire, which takes about twice as long as sending a clean one;
-  `relayout()` gets the time back.
-- The wire is larger than that of zpp::bits: 1.1 to 1.45 times raw, 1.00 to 1.12 times after zstd from 780 bytes on.
-
-## 3. Strategy game server
-
-[`bench/slg`](../bench/README.md#slg): login state, deltas per client, client orders and players that move between servers. XBuffer on its trusted links against the strongest of zpp::bits and unchecked cista per cell; a win is below
-0.95, a loss above 1.05. **15 cells: 15 wins, 0 ties, 0 losses** (internal build 4.3.0, the last before 2.0.0; the release
-check of 2.1.0 gave 15 wins too):
+[`bench/slg`](../bench/README.md#slg): battles and players that move between servers, saving, logins, what changes in the view of
+each client, and orders of clients. The table has the time of XBuffer divided by that of the fastest rival, zpp::bits or cista
+without its check, in each cell. Cloud Xeon, GCC 13 `-O3`:
 
 | Group | Ratios |
 | --- | --- |
-| Server to server | Battle 0.396, player migration 0.272, save 0.251, save of changes 0.270 |
-| Server sends | Login 0.353, map browsing 0.607, own changes 0.504, view changes 0.752 (peace) and 0.477 (battle) |
-| Client receives | The same: 0.369, 0.782, 0.658, 0.913 and 0.715 |
-| Server receives orders, bounds check | 0.842 |
+| Between servers | Battle 0.42, a player moves to another server 0.19, save 0.19, save of changes 0.23 |
+| The server sends | Login 0.35, moving over the map 0.63, own changes 0.52, changes in the view 0.83 (peace) and 0.53 (battle) |
+| The client receives | The same: 0.31, 0.74, 0.59, 0.99 and 0.64 |
+| The server receives orders, with the bounds check | 0.89 |
 
-`tools/perf_gate/repro_scorecard.sh` repeats it ([RELEASING.md](RELEASING.md) section 2a).
+XBuffer is faster in 14 of 15 cells. When a client applies what changed in its view in peace, a few numbers in a large object, it
+is as fast as cista.
 
-**Memory**: the whole run as one process takes 538 MiB, 0.92 times the most frugal rival (Protocol Buffers), with page
-tables at 0.42% of that.
+**Memory**: the whole run as one process takes 567 MiB, 1.01 times as much as with the most frugal library, Protocol Buffers.
 
-**Phone**: on an iPhone 15 Pro Max four cells of the same benchmark against FlatBuffers gave 0.305, 0.179, 0.252 and
-0.858 (2026-10, an internal build).
+## Limits of these numbers
 
-## 4. Limits of these numbers
-
-- Two game workloads, with one adapter per rival. Another workload or adapter changes them.
-- Times come from cloud machines that are not quiet, and ns differ between CPUs. Compare within one table only.
-- `bench/slg` and section 2 reuse buffers with warm caches. Nothing here models a working set of many gigabytes.
-- They were measured from 2026-10 to 2026-12 on builds up to 2.1.0. Every release since is compared with the one
-  before by instruction counts ([PERF_GATE.md](PERF_GATE.md)).
+- **Messages are larger** than those of zpp::bits: the character 1.6 times as an image and 1.4 times in the compact form, 1.15 and
+  1.10 times after zstd.
+- Two workloads, with one adapter for each rival. Another workload or adapter changes the numbers.
+- The machines are in the cloud, where neighbors disturb, and times differ between processors. Compare within one table only.
+- The benchmarks keep buffers and objects, and most of their data is in the caches. A server that visits each object seldom waits
+  for memory first, with any library.

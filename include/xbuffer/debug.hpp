@@ -1,4 +1,4 @@
-// What builds with XBUFFER_DEBUG look at in addition. docs/rewrite/API.md, "Settings", has the list.
+// What builds with XBUFFER_DEBUG look at in addition. docs/API.md, "Settings", has the list.
 #pragma once
 
 #include <xbuffer/format.hpp>

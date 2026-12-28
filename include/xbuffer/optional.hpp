@@ -1,5 +1,5 @@
 // XOptional: a value that may be missing, stored in place. A missing value is all zeros.
-// docs/rewrite/API.md, "Containers", has the rules that all four containers share.
+// docs/API.md, "Containers", has the rules that all four containers share.
 #pragma once
 
 #include <xbuffer/content.hpp>

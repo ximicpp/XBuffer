@@ -5,32 +5,80 @@ Open a pull request into `main`. For a security problem follow [SECURITY.md](SEC
 ## Build and test
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DXBUFFER_CXX_STANDARD=20
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --parallel
-ctest --test-dir build -C Release --output-on-failure      # one test: -R test_containers
+ctest --test-dir build -C Release --output-on-failure      # one test: -R test_maps
+python3 tools/check_repo.py                                # rules for text, links and versions
 ```
 
-This needs only a C++20 compiler ([docs/BUILD_AND_PLATFORMS.md](docs/BUILD_AND_PLATFORMS.md)). The C++26 reflection build
-(`-DXBUFFER_CXX_STANDARD=26`) needs GCC 16 or the P2996 Clang and CMake 3.30;
-`git submodule update --init external/typelayout` adds the test that compares its layout rules with TypeLayout.
-`tools/local_validate.sh` runs what a change needs before it is merged ([docs/PERF_GATE.md](docs/PERF_GATE.md)).
+This needs a C++20 compiler and nothing else. GitHub runs it for every pull request on the platforms that
+[docs/BUILD.md](docs/BUILD.md#what-is-checked) names. Run after a change what the change can affect, once:
+
+| A change of | Also |
+| --- | --- |
+| Growing, keys, layout or alignment | `tools/native_targets.sh linux-i386` and one of the Windows targets |
+| What happens at run time in the core or an extension | [`bench/core`](bench/README.md#core) for the operations concerned, with GCC and Clang |
+| `include/xbuffer/ext/untyped*.hpp`, `csharp/` | the C# tests ([csharp/README.md](csharp/README.md)) |
+| Receiving | the same tests with `-DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS=-fsanitize=address,undefined` |
+
+`tools/native_targets.sh TARGET` builds the tests for one target and runs them, with wine, qemu or a simulator where needed.
+The first lines of each file in [cmake/toolchains](cmake/toolchains) name the tools that it takes.
 
 ## Tests
 
-- Every `tests/test_*.cpp` is a program whose `main()` returns 0 or 1. If it has no `try` or `catch` of its own, add its
-  name to the list "Without exceptions" in `tests/CMakeLists.txt`.
-- What must not compile is a case in `tests/refused/`, with its error in `tests/CMakeLists.txt`.
-- Changes to the wire format, the schema or receive code need tests with malformed input, and a fuzz run
-  ([docs/RELEASING.md](docs/RELEASING.md) section 3.1).
+| Directory | What it holds |
+| --- | --- |
+| `tests/api` | headers that compile alone, and what must not compile: `refused.cpp` has each case with its error |
+| `tests/public` | everything a program can do, through the interface alone. Many tests compare the library with a model of `std` containers over random changes |
+| `tests/format` | a reader of the [format](docs/FORMAT.md) that shares no code with the library, and the frozen messages |
+| `tests/package`, `tests/debugger` | the installed package, and the scripts for debuggers |
+
+- What a call returns and what is in the buffer afterwards is written in [docs/API.md](docs/API.md): a change there comes with a
+  test, and the other way round.
+- Code that receives needs a test with damaged messages.
+- With `-DXBUFFER_TEST_2X=ON` the same tests also run on 2.x, taken from the history of the repository. Where the two are meant
+  to differ is in [INTENDED_DIFFERENCES.md](tests/public/INTENDED_DIFFERENCES.md).
 
 ## Code
 
-- PascalCase classes, snake_case functions, `mPascalCase` members, UPPER_SNAKE_CASE constants, namespace `xbuffer`.
-- A new experimental add-on goes into `experimental/`. No header in the root includes `experimental/` or `contrib/`.
-- English only, in code, comments and documents, with no CJK characters in text files.
-- A file header says in at most 10 lines what the header provides and which document has the details. Usage examples belong
-  in the documents.
-- A comment says what the code is and why it has this shape, not what it used to be. Labels that documents define stay, such as
-  the T, M, P and R entries of the [threat model](docs/V2_THREAT_MODEL.md).
-- Keep comments that explain a performance shape, with the reason and the measurement: nothing else stops a later cleanup from
-  undoing it.
+- Classes in PascalCase, functions in snake_case, `mPascalCase` members, constants in UPPER_SNAKE_CASE, namespace `xbuffer`.
+- The core includes no extension. An extension uses only the [hooks](docs/API.md#hooks) of the core.
+- The core has at most 7,000 lines, and a file at most 800. What few programs need is an extension.
+- **The bytes of format version 1 do not change** ([docs/FORMAT.md](docs/FORMAT.md)), and neither do the files in
+  `tests/format/samples`.
+- English only, in code, comments and documents.
+- A comment says what the code is and why it has this shape, not what it used to be. Keep comments that explain a shape by its
+  speed, with the reason: nothing else stops a later cleanup from undoing it.
+- Each fact is in one document. Numbers that were measured are in [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
+
+## Speed
+
+[`bench/core/limits.toml`](bench/core/limits.toml) says how long each operation may take, relative to 2.x. A change stays within
+the limits, with GCC and with Clang; only the maintainer changes one.
+
+## Versions
+
+`XBUFFER_VERSION` is `MAJOR.MINOR.PATCH`, plus `-(alpha|beta|preview|rc).N` for a prerelease.
+
+- **Major**: the only releases that may change the format of messages, frames and hellos, or break programs that use what
+  [docs/API.md](docs/API.md) describes, without its section "Hooks".
+- **Minor**: additions and speed. Programs with different minor versions talk to each other and read each other's files.
+- **Patch**: fixes. One may refuse a damaged message that should always have been refused.
+- **Not covered**: C#, speed, the texts of messages, and the oldest compilers and platforms, which a minor release may raise.
+
+A prerelease promises nothing.
+
+## A release
+
+Releases are cut from `main`. The maintainer decides on them and pushes the tags.
+
+1. Run the tests once on every platform that [docs/BUILD.md](docs/BUILD.md#what-is-checked) lists for a release, let targets
+   read each other's messages (`tools/native_targets.sh --write` and `--read`), and run `.github/workflows/native.yml` by hand.
+   After a fix run again only what it affects.
+2. Compare the speed with the limits once: `bench/core/compare.py` and `bench/core/server.py`, with GCC and Clang.
+3. In a pull request of its own set the version in `XBUFFER_VERSION`, `include/xbuffer/version.hpp` and
+   `csharp/XBuffer/Native.cs`, and give the first section of [CHANGELOG.md](CHANGELOG.md) its number: what to do when upgrading
+   first, then what changed.
+4. Tag the merged commit: `git tag -a vX.Y.Z <commit> -m "XBuffer vX.Y.Z"`, push the tag, and make the GitHub release with that
+   section as its text and the C# package, the artifact `package` of `native.yml`, attached.
+5. Update the recipes ([packaging](packaging/README.md)).

@@ -1,4 +1,4 @@
-// What every call does in every state of a buffer: the table "States" of docs/rewrite/API.md, one case for each cell. Then the
+// What every call does in every state of a buffer: the table "States" of docs/API.md, one case for each cell. Then the
 // limits, moving, and the sizes a buffer tells. What ends the program is in test_ends_program.cpp.
 // The row and the column about transact() are there with TEST_WITH_TRANSACT; without it the program needs only the core.
 #include "heap.hpp"
