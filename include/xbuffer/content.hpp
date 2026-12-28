@@ -309,14 +309,16 @@ XBUFFER_INLINE std::byte* try_first_block(Head& head, std::uint64_t bytes, std::
     head.point(block + sizeof(Room), State::roomy);
     return block + sizeof(Room);
 }
+// The same for elements. False also if it has a block.
+XBUFFER_INLINE bool try_first_room(Head& head, const Table& element, std::uint64_t count) noexcept {
+    return !head.in_block() && count <= MAX_BLOCK &&
+           try_first_block(head, round_up(count * element.size) + sizeof(Room), static_cast<std::uint32_t>(count)) != nullptr;
+}
 // Room for `needed` elements, where nothing that the caller still needs lies in the old block.
 XBUFFER_NOINLINE void make_room(Head& head, const Table& element, std::uint64_t needed) {
-    if (!head.in_block() && needed <= MAX_BLOCK) [[likely]] {
-        if (try_first_block(head, round_up(needed * element.size) + sizeof(Room), static_cast<std::uint32_t>(needed)) != nullptr) {
-            return;
-        }
+    if (!try_first_room(head, element, needed)) {
+        make_room_slowly(head, element, needed);
     }
-    make_room_slowly(head, element, needed);
 }
 // Elements without containers below them, which can lie in this container.
 XBUFFER_NOINLINE void append_elsewhere(Head& head, const Table& element, const void* from, std::uint64_t count) {
@@ -343,10 +345,12 @@ XBUFFER_NOINLINE void grow_exactly(Head& head, const Table& element, std::size_t
     static_cast<void>(grow(head, element, count, head.size, old, Need::exact));
 }
 XBUFFER_NOINLINE void reserve(Head& head, const Table& element, std::size_t count) {
-    if (!head.in_block()) {
-        return count != 0 ? make_room(head, element, count) : void();
+    if (count == 0 || try_first_room(head, element, count)) {
+        return;
     }
-    if (count > capacity_of(head, head.data())) {
+    if (!head.in_block()) {
+        make_room_slowly(head, element, count);
+    } else if (count > capacity_of(head, head.data())) {
         grow_exactly(head, element, count);
     }
 }

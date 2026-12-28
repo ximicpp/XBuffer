@@ -112,13 +112,14 @@ struct Scope {
     Held* held;                // only if Buffer::held
     // The list that was emptied last, and the bytes it had. It gets as many again when it is filled.
     std::uint32_t emptied_bytes;
+    std::uint32_t large;       // see `larger`; it is here because every scope sets it, like all others up to `known`
     const void* emptied;
     // Blocks that can be used again. Offsets from the message, divided by 8: such a chain can stay in the message. chains[i]
     // is the first block of 8 * (i + 1) bytes if both Buffer::free.sizes and `known` have the bit.
     std::uint64_t known;       // the bits up to some size: chains of larger blocks are still in the message
     std::int64_t chains[CHAINS];
-    // Larger ones by powers of two. They hold addresses, and only this scope knows them.
-    std::uint32_t large;       // bit i: there is a block of 2^(i + 9) bytes or more, and larger[i] is the first one
+    // Larger ones by powers of two. They hold addresses, and only this scope knows them. Bit i of `large`: there is a block of
+    // 2^(i + 9) bytes or more, and larger[i] is the first one.
     std::byte* larger[LARGE_SIZES];
 #if XBUFFER_POISON
     Noted poisoned;            // what was given up: nobody may touch it before the scope ends

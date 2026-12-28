@@ -43,8 +43,7 @@ template <ToPlayers Form> class XBufferRunner final : public Runner {
     template <class T> static std::size_t send(XBuffer<T>& message, std::string& out) {
         const XWire wire = message.borrow();
         need(bool(wire), "borrow");
-        out.resize(wire.size());
-        std::memcpy(out.data(), wire.data(), wire.size());
+        out.assign(reinterpret_cast<const char*>(wire.data()), wire.size());   // resize() would write zeros first
         return out.size();
     }
     template <class T> static std::size_t send_to_player(XBuffer<T>& message, std::string& out) {
