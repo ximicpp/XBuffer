@@ -5,6 +5,7 @@
 //   - Rich-12KB : Commercial nested Character (~11.9 KB zpp, 373 containers, depth 4)
 // Compares trusted_reuse, varied_reuse (16 shapes, fits in L2), checked_reuse, fresh, send/recv split, and view.
 
+#include <type_traits>  // msgpack uses it without including it, which libc++ minds
 #define MSGPACK_NO_BOOST 1
 #include <msgpack.hpp>
 #include "zpp_bits.h"

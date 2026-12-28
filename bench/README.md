@@ -45,7 +45,7 @@ with an error when a cell is over its limit. It needs Python 3.11.
   wants a win in all 15 cells, a ratio below 0.95 to the faster of zpp::bits and unchecked cista, and at most 1.05 of 2.x.
   That is built with `XBUFFER_SCRUB=1`, as a server that sends players its buffers needs it, except for the cells A and B,
   whose messages stay between servers. One batch can be off by a half, so the medians of nine count; that takes three
-  minutes. Players get marked messages as they lie in their buffer; the format `xbuffer_packed` packs them. `memory`
+  minutes. macOS cannot pin a process to a core: use `--cores 1 --cxx clang++` there. Players get marked messages as they lie in their buffer; the format `xbuffer_packed` packs them. `memory`
   runs the whole server as one process, which may take 1.10 of the most frugal library.
 - `rich.hop` receives, changes and sends images of characters that have come through eight servers, `*.new_fill_send` starts
   with a buffer that does not know how large it gets.
@@ -56,17 +56,19 @@ with an error when a cell is over its limit. It needs Python 3.11.
 bench/cppcon2024/run.sh OUT               # about 10 minutes; QUICK=1 only checks that everything works
 ```
 
-It needs git, docker and python3. It builds an image with GCC 16.2 and the rivals (`Dockerfile`), runs `RUNS` processes pinned to
-core `CPU`, and writes the medians to `OUT/rich.md`, for `RichCharacter`, the realistic character (`complexity_bench.cpp`), and
+It needs git, python3 and docker: it builds an image with GCC 16.2 and the rivals (`Dockerfile`) and runs pinned to core `CPU`. On
+macOS, or with `NATIVE=1`, it builds the same versions of the rivals from source instead, with cmake and `clang++`. It runs `RUNS`
+processes and writes the medians to `OUT/rich.md`, for `RichCharacter`, the realistic character (`complexity_bench.cpp`), and
 `OUT/flat.md`, for `Character`, the flat one of the CppCon 2024 talk (`cppcon2024_bench.cpp`). The published tables are in
-`results/`.
+`results/`, with the machine and the compiler.
 
 The rules, the same for every library:
 
 - **Send** is live state to bytes that another process can use, **receive** is bytes to state that the receiver can read
-  and change. Encoders and decoders of plain objects (zpp::bits, MessagePack, FlatBuffers, Cap'n Proto) work on `std`
-  containers. cista copies the message into its own buffer and deserializes in place. Protocol Buffers keeps its messages
-  as the state.
+  and change. Filling the state is not timed. The state of XBuffer is its message, so it sends by copying the bytes. Encoders and
+  decoders of plain objects (zpp::bits, MessagePack, FlatBuffers, Cap'n Proto) work on `std` containers. cista encodes from its
+  own containers and receives by copying the message, which it then uses in place. Protocol Buffers keeps its messages as the
+  state. Everyone writes into one buffer and receives from it into another.
 - "Trusted" uses no check where a library lets one leave it out; "checked" runs its check: `XLink::untrusted` of XBuffer with the
   compact form that it takes, the Verifier of FlatBuffers, cista's checked mode. zpp::bits, MessagePack, Cap'n Proto and Protocol
   Buffers always check.

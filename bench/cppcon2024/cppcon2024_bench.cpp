@@ -11,6 +11,7 @@
 //   - bytes: raw and zstd level 3 (zstd not timed); the wire format is not tuned for size.
 // Two send+recv modes: "reuse" (sender and receiver keep their buffers and objects, the
 // steady state of a server loop) and "fresh" (new buffers and objects per message, as 2024).
+#include <type_traits>  // msgpack uses it without including it, which libc++ minds
 #define MSGPACK_NO_BOOST 1
 #include <msgpack.hpp>
 #include "zpp_bits.h"

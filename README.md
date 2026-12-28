@@ -44,27 +44,29 @@ int main() {
 
 ## Performance
 
-A realistic character of a role-playing game (`RichCharacter`, 12 KB, 4 levels deep, 373 containers and strings), Linux x86-64,
-GCC 16.2 `-O3`, medians of 9 processes ([method](bench/README.md#cppcon2024), [all numbers](docs/PERFORMANCE.md)):
+A realistic character of a role-playing game (`RichCharacter`, 12 KB, 4 levels deep, 373 containers and strings) on an Apple M4,
+Apple clang 21 `-O3`, medians of 9 processes ([method](bench/README.md#cppcon2024), [all numbers](docs/PERFORMANCE.md)):
 
 | Library | Send + receive, trusted (ns) | Receive, change, send (ns) | Every receiver checks: reused / new (ns) | Read and write in place (ns) |
 | --- | ---: | ---: | ---: | ---: |
-| **XBuffer** | **477** | **602** | **2,502** / **2,767** | **140** |
-| cista offset | 6,340 *(13x)* | 7,685 *(13x)* | 23,889 / 22,095 *(9.5x / 8.0x)* | 394 |
-| cista raw | 6,651 *(14x)* | 7,824 *(13x)* | 22,596 / 20,840 *(9.0x / 7.5x)* | 349 |
-| zpp::bits | 6,935 *(15x)* | 7,855 *(13x)* | 6,935 / 20,407 *(2.8x / 7.4x)* | 345\* |
-| Cap'n Proto | 19,824 *(42x)* | 20,882 *(35x)* | 19,824 / 35,291 *(7.9x / 13x)* | 345\* |
-| FlatBuffers | 20,725 *(43x)* | 21,399 *(36x)* | 24,719 / 35,312 *(9.9x / 13x)* | 345\* |
-| MessagePack | 29,021 *(61x)* | 29,786 *(49x)* | 29,021 / 40,233 *(12x / 15x)* | 345\* |
-| Protocol Buffers | 61,676 *(129x)* | 60,835 *(101x)* | 61,676 / 84,003 *(25x / 30x)* | 331 |
+| **XBuffer** | **441** | **522** | **2,211** / **2,403** | **77** |
+| cista offset | 4,424 *(10x)* | 5,076 *(9.7x)* | 13,986 / 13,429 *(6.3x / 5.6x)* | 380 |
+| cista raw | 4,754 *(11x)* | 5,272 *(10x)* | 13,525 / 13,021 *(6.1x / 5.4x)* | 302 |
+| zpp::bits | 6,684 *(15x)* | 5,426 *(10x)* | 6,684 / 8,824 *(3.0x / 3.7x)* | 257\* |
+| Cap'n Proto | 8,500 *(19x)* | 8,800 *(17x)* | 8,500 / 13,122 *(3.8x / 5.5x)* | 257\* |
+| FlatBuffers | 11,321 *(26x)* | 11,686 *(22x)* | 12,969 / 16,494 *(5.9x / 6.9x)* | 257\* |
+| MessagePack | 19,359 *(44x)* | 19,713 *(38x)* | 19,359 / 24,139 *(8.8x / 10x)* | 257\* |
+| Protocol Buffers | 29,997 *(68x)* | 29,866 *(57x)* | 29,997 / 36,221 *(14x / 15x)* | 261 |
 
 \* On `std` containers, which these libraries decode into.
 
-**Why the gap grows:** the time of XBuffer follows the bytes, that of the others the objects. The same 3 KB as a flat struct takes
-XBuffer 75 ns, and in 107 containers 106 ns; zpp::bits goes from 444 to 1,095 ns, FlatBuffers from 767 to 4,376.
+**What is timed, and where the gap comes from:** sending goes from the object that a program reads and changes to bytes, receiving
+from the bytes to such an object. The object of XBuffer is its message, so both only copy bytes. cista, the closest, receives in the
+same way and a little faster, 262 ns against 310, but it has to encode its object before sending: 4,111 ns against 257. The others
+encode and decode.
 
 - **Strategy game server** (battles, migrations, logins, what changes in the view of each client): faster than zpp::bits and cista
-  in 14 of 15 cells, as fast in the other one, with as much memory as Protocol Buffers.
+  in all 15 cells, with 1.01 to 1.07 times the memory of Protocol Buffers, the most frugal one.
 - **What it costs**: messages are larger, 1.4 to 1.6 times those of zpp::bits for this character, 1.1 to 1.15 times after zstd.
 
 ## Use it
