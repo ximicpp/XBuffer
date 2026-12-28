@@ -29,7 +29,7 @@ CASES = [
      'size=2 ... first : "one" ... second : size=1 ... first : "two" ... second : size=2'),
     (1, 'w.extra.numbers', 'XMap of size 2 = {[1] = 1.5, [3] = 3.5}',
      'size=2 {\n  [0] = (first = 1, second = 1.5)\n  [1] = (first = 3, second = 3.5)\n}',
-     'size=2 ... [0] : [1] = 1.5 ... [1] : [3] = 3.5'),
+     'size=2 ... [0] : [0x1] = 1.5 ... [1] : [0x3] = 3.5'),
     (1, 'w.extra.present', 'XOptional = {value = "here"}', '{\n  value = "here"\n}', '"here"'),
     (1, 'w.extra.absent', 'XOptional, empty', 'empty', 'empty'),
     (1, 'w.extra.inline_text', '"ten bytes!"', '"ten bytes!"', '"ten bytes!"'),
