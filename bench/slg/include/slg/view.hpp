@@ -481,7 +481,8 @@ template <class V> void fill_view(V& v, const MapWorld& w, const ViewRect& r, co
 // The client reads every tile, unit and march of the view it holds (what a
 // renderer touches); order-independent, and the result must match across
 // formats. Zeroed (free) unit and march slots add nothing.
-template <class V> uint64_t query_view(const V& v) {
+// Not inline: these loops are most of the time to receive a view, and must be the same code wherever they are used.
+template <class V> [[gnu::noinline]] uint64_t query_view(const V& v) {
     uint64_t h = uint64_t(v.request_id) * 31u + uint64_t(v.tick) + uint64_t(v.x0) * 7u + uint64_t(v.y1);
     for (const auto& u : v.units) h += query_unit(u);
     for (const auto& m : v.marches)
