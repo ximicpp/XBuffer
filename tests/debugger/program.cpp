@@ -1,6 +1,7 @@
-// What a debugger shows (contrib/debugger): stops in stop(), where the test
-// prints the values and compares the text (tests/debugger/check.py).
-#include "xbuffer.hpp"
+// What a debugger shows (contrib/debugger): stops in stop(), where the test prints the values and compares the text
+// (tests/debugger/check.py).
+#include <xbuffer/xbuffer.hpp>
+
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -8,87 +9,79 @@
 using namespace xbuffer;
 
 struct Item {
-    std::int32_t id{};
+    std::int32_t id = 0;
     XString name;
 };
 struct Extra {
-    XSet<std::int32_t> set;
-    XMap<XString, XVector<std::int32_t>> by_name;
+    XMap<XString, XVector<std::int32_t>> by_name;   // with signposts: its entries are not in order
+    XMap<std::uint16_t, float> numbers;             // without
     XOptional<XString> present, absent;
     XString inline_text, long_text, no_text;
     XVector<std::int32_t> many;
-    std::int32_t array[3]{};
 };
 struct World {
-    std::int32_t id{};
+    std::int32_t id = 0;
     XString name;
     XVector<Item> items;
     XMap<std::int32_t, Item> units;
     Extra extra;
 };
 XBUFFER_RECORD(Item, id, name)
-XBUFFER_RECORD(Extra, set, by_name, present, absent, inline_text, long_text, no_text, many, array)
+XBUFFER_RECORD(Extra, by_name, numbers, present, absent, inline_text, long_text, no_text, many)
 XBUFFER_RECORD(World, id, name, items, units, extra)
+XBUFFER_MESSAGE(World, "test.debugger.World")
 
 #if defined(_MSC_VER)
 __declspec(noinline)
 #else
 [[gnu::noinline]]
 #endif
-void stop(int step) { std::printf("step %d\n", step); }
+void stop(int step) {
+    std::printf("step %d\n", step);
+}
+
+// A head as a damaged image could hold it: a printer must refuse it, or it leads to memory that is not there.
+struct Head {
+    std::uint32_t low, high, size;
+};
 
 int main() {
-    auto buffer = XBuffer<World>::create(4096);
-    XBuffer<World> none;
-    (void)buffer.edit([](World& w) {
+    XBuffer<World> buffer(1 << 20), none(1 << 20);
+    const XStatus done = buffer.edit([](World& w) {
         w.id = 1;
         w.name = "a name that is long enough";
-        auto& sword = w.items.emplace_back();
+        Item& sword = w.items.emplace_back();
         sword.id = 10;
         sword.name = "sword";
         w.items.emplace_back().name = "a shield with a longer name";
-        w.units[7].name = "seven";
         w.units[9].id = 90;
+        w.units[7].name = "seven";
+        w.units[8].id = 80;
         Extra& e = w.extra;
-        e.set.insert(3);
-        e.set.insert(1);
-        e.by_name["one"].push_back(11);
         e.by_name["two"].push_back(21);
         e.by_name["two"].push_back(22);
+        e.by_name["one"].push_back(11);
+        e.numbers[3] = 3.5f;
+        e.numbers[1] = 1.5f;
         e.present = "here";
         e.inline_text = "ten bytes!";
         e.long_text = std::string(1000, 'x');
         for (int i = 0; i < 1000; ++i) e.many.push_back(i);
-        e.array[1] = 5;
     });
-    XRef<World> root = buffer.root();
-    auto field = root.name();
-    auto element = root.items()[1];
-    auto element_name = root.items()[1].name();
-    auto missing = root.items()[5];
-    auto keyed = root.units().find(7);
-    // Heads as a damaged image could hold them: sizes and offsets that a
-    // printer must refuse or that lead to memory that is not there.
-    struct Heads {
-        std::int32_t offset;
-        std::uint32_t size, capacity;
-    };
-    Heads bad_size{64, 1000, 10}, bad_offset{0, 4, 8}, bad_inline{0, 0, 0xFF000000u};
-    Heads huge{64, 0x7FFFFFF0u, 0x7FFFFFF0u}, nowhere{0x7FFFFFF0, 100, 100};
-    const XString& s_size = reinterpret_cast<const XString&>(bad_size);
-    const XString& s_offset = reinterpret_cast<const XString&>(bad_offset);
-    const XString& s_inline = reinterpret_cast<const XString&>(bad_inline);
-    const XString& s_nowhere = reinterpret_cast<const XString&>(nowhere);
-    const XVector<Item>& v_size = reinterpret_cast<const XVector<Item>&>(bad_size);
-    const XVector<Item>& v_huge = reinterpret_cast<const XVector<Item>&>(huge);
-    const XVector<Item>& v_nowhere = reinterpret_cast<const XVector<Item>&>(nowhere);
-    const World& w = buffer.plain_root();
+    const Head bad_word{4, 0, 1000}, bad_size{65, 0, 0x7ffffff0}, bad_inline{2 + 4 * 11, 0, 0};
+    const Head nowhere{0x7ffffff1, 0x1000, 100}, inline_vector{6, 0, 0};
+    [[maybe_unused]] const auto& s_word = reinterpret_cast<const XString&>(bad_word);
+    [[maybe_unused]] const auto& s_inline = reinterpret_cast<const XString&>(bad_inline);
+    [[maybe_unused]] const auto& s_nowhere = reinterpret_cast<const XString&>(nowhere);
+    [[maybe_unused]] const auto& v_size = reinterpret_cast<const XVector<Item>&>(bad_size);
+    [[maybe_unused]] const auto& v_inline = reinterpret_cast<const XVector<Item>&>(inline_vector);
+    [[maybe_unused]] const auto& v_nowhere = reinterpret_cast<const XVector<Item>&>(nowhere);
+    const World* root = nullptr;
+    buffer.read([&](const World& world) { root = &world; });
+    const World& w = *root;
     stop(1);
-    (void)buffer.edit([](World&) { XVector<std::int32_t>().push_back(1); });   // outside a buffer: fails
+    const bool used = w.id == 1 && none.size_bytes() != 0;
+    static_cast<void>(buffer.clear());
     stop(2);
-    buffer.reset();
-    stop(3);
-    return w.id == 0 && !field.valid() && !element.valid() && !element_name.valid() && !missing.valid() &&
-                   !keyed.valid() && !none.has_root() && &s_size && &s_offset && &s_inline && &s_nowhere && &v_size &&
-                   &v_huge && &v_nowhere ? 0 : 1;
+    return done && used ? 0 : 1;
 }
