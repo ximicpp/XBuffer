@@ -1,4 +1,4 @@
-// The examples of docs/rewrite/FINGERPRINT.md: the compiler's fingerprints against those of fingerprints.py. Compiled only.
+// The examples of docs/FINGERPRINT.md: the compiler's fingerprints against those of fingerprints.py. Compiled only.
 #include <xbuffer/ext/evolution.hpp>
 #include <xbuffer/xbuffer.hpp>
 

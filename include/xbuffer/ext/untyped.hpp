@@ -1,6 +1,6 @@
 // Messages whose C++ type the program does not have: C# describes its types at run time. This makes from the description the
 // tables that the compiler makes from a C++ type; the core then packs, copies and compares such messages as all others.
-// Changes of the content are in untyped_content.hpp. No application includes this; docs/rewrite/API.md, "Hooks".
+// Changes of the content are in untyped_content.hpp. No application includes this; docs/API.md, "Hooks".
 #pragma once
 
 #include <xbuffer/debug.hpp>
@@ -232,7 +232,7 @@ XBUFFER_NOINLINE Inspected inspect_elements(const std::byte* message, Inspected 
     }
     return inspect_elements_as<true>(message, before, element, count, list);
 }
-// inspect_content() of walk.hpp: steps 6 and 7 of the table in docs/rewrite/API.md, "Receiving".
+// inspect_content() of walk.hpp: steps 6 and 7 of the table in docs/API.md, "Receiving".
 inline XErrc inspect_content(XBytes bytes, const Table& table) noexcept {
     const std::byte* const message = bytes.data();
     const std::uint64_t flags = flags_at(message);

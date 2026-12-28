@@ -475,6 +475,9 @@ void use(XBuffer<Unit>& unit, const XBuffer<Unit>& constant, const XReceiver<XLi
 #ifdef CASE_read_pointer
     (void)unit.read([](const Unit& u) { return u.heroes.begin(); });
 #endif
+#ifdef CASE_read_iterator
+    (void)unit.read([](const Unit& u) { return u.items.begin(); });
+#endif
 #ifdef CASE_read_reference
     (void)unit.read([](const Unit& u) -> const Hero& { return u.heroes[0]; });
 #endif

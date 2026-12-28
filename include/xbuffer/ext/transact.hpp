@@ -1,6 +1,6 @@
 // transact(): a change that is kept whole or not at all. The function reads the content and names every place it writes;
 // only these places are saved, so the cost does not depend on the size of the message.
-// docs/rewrite/API.md, "Transactions".
+// docs/API.md, "Transactions".
 #pragma once
 
 #include <xbuffer/image.hpp>

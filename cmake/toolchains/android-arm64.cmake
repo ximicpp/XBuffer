@@ -1,7 +1,6 @@
-# Android arm64-v8a with the NDK's Clang and libc++, C++20 or C++23.
+# Android arm64-v8a with the NDK's Clang and libc++.
 #
-#   cmake -S . -B build/android -G Ninja -DXBUFFER_CXX_STANDARD=20 \
-#         -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/android-arm64.cmake -DANDROID_NDK=<ndk>
+#   cmake -S . -B build/android -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/android-arm64.cmake -DANDROID_NDK=<ndk>
 #
 # ANDROID_NDK (cache or environment, also ANDROID_NDK_ROOT and ANDROID_NDK_HOME) is the root of an NDK, r26 or newer.
 # libc++ is part of each program.

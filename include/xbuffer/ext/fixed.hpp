@@ -1,5 +1,5 @@
 // Fixed messages: a record without containers and a header of 16 bytes, written and read without a buffer.
-// docs/rewrite/API.md, "Fixed messages".
+// docs/API.md, "Fixed messages".
 #pragma once
 
 #include <xbuffer/format.hpp>

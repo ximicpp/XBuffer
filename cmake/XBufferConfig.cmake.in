@@ -1,17 +1,3 @@
 @PACKAGE_INIT@
-include(CMakeFindDependencyMacro)
-find_dependency(Threads)
-set(XBuffer_CXX_STANDARD "@XBUFFER_CXX_STANDARD@")
-set(XBuffer_FOUND TRUE)
-set(XBuffer_full_FOUND TRUE)   # the only component
-if(XBuffer_CXX_STANDARD STREQUAL "26" AND
-   (CMAKE_VERSION VERSION_LESS 3.30 OR NOT CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$" OR
-    CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 16))
-    set(XBuffer_FOUND FALSE)
-    set(XBuffer_NOT_FOUND_MESSAGE
-        "This XBuffer was installed for C++26 reflection: it needs CMake 3.30 and GCC 16 or a P2996 Clang.")
-endif()
+include("${CMAKE_CURRENT_LIST_DIR}/XBufferTargets.cmake")
 check_required_components(XBuffer)
-if(XBuffer_FOUND)
-    include("${CMAKE_CURRENT_LIST_DIR}/XBufferTargets.cmake")
-endif()

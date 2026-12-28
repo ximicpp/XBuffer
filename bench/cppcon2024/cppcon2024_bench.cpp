@@ -1,4 +1,4 @@
-// CppCon 2024 comparison, rerun on XBuffer 4.0.
+// The comparison of the CppCon 2024 talk, with the libraries of today.
 //
 // The 2024 talk (tag v1.0.0, benchmark/xbenchmark3.cpp) compared eight libraries on one
 // game Character: send+recv time, the read/write loop, and wire size. This program keeps
@@ -6,14 +6,12 @@
 //   - timed: only data read/write and send/receive (no RNG, no setup, no compression);
 //   - send = state -> bytes another process can use; recv = bytes -> state the receiver can
 //     read AND modify (the 2024 claim); every decoded state is checked once, untimed;
-//   - XBuffer receives on its trusted tier (XReceiver<server_peer>), rivals without verify
-//     (FlatBuffers no Verifier, cista UNCHECKED/CAST); XBuffer's full check is report-only;
+//   - XBuffer receives on a trusted link, rivals without verify (FlatBuffers no Verifier, cista
+//     UNCHECKED/CAST); XBuffer's compact form with the full check is report-only;
 //   - bytes: raw and zstd level 3 (zstd not timed); the wire format is not tuned for size.
 // Two send+recv modes: "reuse" (sender and receiver keep their buffers and objects, the
 // steady state of a server loop) and "fresh" (new buffers and objects per message, as 2024).
-#include "xbuffer.hpp"
-#include "xbuffer_receiver.hpp"
-
+#include <type_traits>  // msgpack uses it without including it, which libc++ minds
 #define MSGPACK_NO_BOOST 1
 #include <msgpack.hpp>
 #include "zpp_bits.h"
@@ -42,7 +40,7 @@
 
 using namespace cc24;
 
-// ============================ XBuffer 4.0 model ============================
+// ============================ XBuffer model ============================
 #include "character.hpp"
 
 // ============================ cista models (raw and offset) ============================
@@ -145,43 +143,32 @@ static void bench_std_rw() {
   expect("std inline rw", checksum(t), g_rw_sum);
 }
 
-// ============================ XBuffer 4.0 ============================
-// Same Character and mutations as rw_once, using typed range assignment and
-// reducing the number of independently checked path and attribute operations.
-template<class C>
+// ============================ XBuffer ============================
+// The same logical operations as rw_once with the bulk calls of the containers. C = xo::Character (the 2024 layout) or
+// xo::CharacterInline (the tuned layout).
+template <class C>
 static void rw_xbuffer_bulk(C& r, const OpSet& o) {
   r.level += 1; r.healthpoint += 1; r.manapoint += 1; r.speed += 1;
   r.pos = {o.pos[0], o.pos[1], o.pos[2]};
   if (kEquipPart) for (const auto& eo : o.equip) {
     auto& e = r.equips.emplace_back();
     e.id = eo.id; e.uuid = eo.uuid; e.number = eo.number; e.timestamp = eo.timestamp; e.level = eo.level;
-    if constexpr (std::is_same_v<C, xo::Character>)
-      e.attributes.assign_range(eo.attr);
-    else
-      e.attributes.assign(eo.attr);
+    e.attributes.assign(eo.attr);
     observe(e);
     r.equips.pop_back();
   }
   const auto old_path_size = r.path.size();
   if (kPathPart) {
-    if constexpr (std::is_same_v<C, xo::Character>) {
-      r.path.resize(old_path_size + std::size(o.path));
-      auto* tail = r.path.data() + old_path_size;
-      for (const auto& p : o.path) *tail++ = {p[0], p[1], p[2]};
-    } else {
-      std::array<xo::Position, std::size(OpSet{}.path)> tail;
-      for (size_t i = 0; i < tail.size(); ++i)
-        tail[i] = {o.path[i][0], o.path[i][1], o.path[i][2]};
-      r.path.append_range(tail);
-    }
+    std::array<xo::Position, std::size(OpSet{}.path)> tail;
+    for (size_t i = 0; i < tail.size(); ++i) tail[i] = {o.path[i][0], o.path[i][1], o.path[i][2]};
+    r.path.append(tail);
     r.attributes.push_back(o.attribute);
   }
   if (kItemPart) {
     const xo::Item item{o.item_id, o.item_number, o.item_uuid, o.item_timestamp};
-    auto [it, inserted] = r.items.try_emplace(o.key, item);
-    if (!inserted) it->second = item;
+    r.items[o.key] = item;
     observe(r);
-    r.items.erase_at(it);
+    r.items.erase(o.key);
   } else {
     observe(r);
   }
@@ -192,147 +179,71 @@ static void rw_xbuffer_bulk(C& r, const OpSet& o) {
   r.speed -= 1; r.manapoint -= 1; r.healthpoint -= 1; r.level -= 1;
 }
 
-static void bench_xbuffer() {
-  using namespace xbuffer;
-  using C = xo::Character;
-  const auto cap = XUntypedBuffer::maximum_capacity(1 << 24);
-  auto make = [&] {
-    auto b = XBuffer<C>::create(16 * 1024, cap);
-    (void)b.edit([&](C& r) { xo::fill(r, g_char); });
-    if (!b.ok()) throw std::runtime_error("xbuffer fill failed");
-    return b;
-  };
-  auto src = make();
-  const std::string w0 = src.save_verified();
-  put_bytes("xbuffer 4.0", w0.data(), w0.size());
-  XReceiver<XLink::server_peer> rx(cap);
-  {  // decoded state check, both tiers
-    auto t = rx.load_untyped<C>(w0); if (!t) throw std::runtime_error("trusted load rejected");
-    expect("xbuffer trusted", checksum(t->root<C>()), g_sum);
-    auto v = XBuffer<C>::load(w0, cap); expect("xbuffer full", checksum(v.plain_root()), g_sum);
-  }
-  // reuse: save into the sender's string; trusted reload into the receiver's buffer
-  std::string w; auto held = XBuffer<C>::load(w0, cap);
-  put("xbuffer 4.0", "sr_reuse", time_sr([&](size_t) {
-    src.save_verified_into(w);
-    if (!rx.reload(held, w)) throw std::runtime_error("trusted reload rejected");
-    return held.plain_root().id; }));
-  // fresh: a new wire string and a new receiving buffer per message
-  put("xbuffer 4.0", "sr_fresh", time_sr([&](size_t) {
-    std::string wf = src.save_verified();
-    auto r = rx.load_untyped<C>(wf); if (!r) throw std::runtime_error("trusted load rejected");
-    return r->root<C>().id; }));
-  // report-only: the full check (what an untrusted link uses)
-  put("xbuffer 4.0 full", "sr_reuse", time_sr([&](size_t) {
-    src.save_verified_into(w);
-    held.raw().reload_verified<C>(w);
-    if (!held.ok()) throw std::runtime_error("full reload rejected");
-    return held.plain_root().id; }));
-  put("xbuffer 4.0 full", "sr_fresh", time_sr([&](size_t) {
-    std::string wf = src.save_verified(); auto r = XBuffer<C>::load(wf, cap); return r.plain_root().id; }));
-  // read/write in place: one pin scope (edit) per iteration, the recommended hot-loop
-  // style (plain references inside; blocks freed inside a scope are reused after it)
-  auto rwb = make();
-  auto body = [](C& r, const OpSet& o) {
-    rw_once<C, xo::Item>(r, o, [](auto& m, uint64_t k, const xo::Item& it) { m[k] = it; }, [](auto& m, uint64_t k) { m.erase(k); }); };
-  double rw = time_rw([&](const OpSet& o) { (void)rwb.edit([&](C& r) { body(r, o); }); });
-  if (!rwb.ok()) throw std::runtime_error("xbuffer rw failed");
-  // report-only: plain_root() reference, no pin scope (what the 2024 code did with a raw pointer)
-  auto rwp = make(); C& pr = rwp.plain_root();
-  put("xbuffer 4.0 plain_root", "rw", time_rw([&](const OpSet& o) { body(pr, o); }));
-  if (!rwp.ok()) throw std::runtime_error("xbuffer rw (plain_root) failed");
-  auto bulk = make();
-  put("xbuffer bulk", "rw", time_rw([&](const OpSet& o) {
-    (void)bulk.edit([&](C& r) { rw_xbuffer_bulk(r, o); });
-  }));
-  if (!bulk.ok()) throw std::runtime_error("xbuffer bulk rw failed");
-  expect("xbuffer bulk rw", checksum(bulk.plain_root()), g_rw_sum);
-  put("xbuffer 4.0", "rw", rw);
-  expect("xbuffer rw", checksum(rwb.plain_root()), g_rw_sum);
-  expect("xbuffer rw plain_root", checksum(rwp.plain_root()), g_rw_sum);
-  // report-only: what a send after the loop carries (free blocks travel with the wire)
-  auto after = rwb.save_verified();
-  auto compact = rwb.save_compact();
-  put("xbuffer 4.0", "bytes_after_rw", double(after.size()));
-  put("xbuffer 4.0", "bytes_after_rw_zstd3", double(zstd3(after.data(), after.size())));
-  put("xbuffer 4.0", "bytes_after_rw_compact", double(compact.size()));
-  put("xbuffer 4.0", "bytes_after_rw_compact_zstd3", double(zstd3(compact.data(), compact.size())));
-  // report-only: send + receive of that buffer. The rows above send a buffer that was
-  // filled once and never modified; this one has spare capacity and free blocks, and
-  // they are part of the wire. The rivals' wire depends only on the state.
-  put("xbuffer 4.0", "sr_reuse_after_rw", time_sr([&](size_t) {
-    rwb.save_verified_into(w);
-    if (!rx.reload(held, w)) throw std::runtime_error("trusted reload rejected");
-    return held.plain_root().id; }));
-  put("xbuffer 4.0 full", "sr_reuse_after_rw", time_sr([&](size_t) {
-    rwb.save_verified_into(w);
-    held.raw().reload_verified<C>(w);
-    if (!held.ok()) throw std::runtime_error("full reload rejected");
-    return held.plain_root().id; }));
-  expect("xbuffer after rw", checksum(held.plain_root()), g_rw_sum);
+template <class C> static xbuffer::XBuffer<C> make_xbuffer() {
+  xbuffer::XBuffer<C> b(xo::LIMIT);
+  xo::edit(b, [](C& r) { xo::fill(r, g_char); });
+  return b;
 }
 
-template<class C>
-static void bench_xbuffer_layout(const char* name) {
-  using namespace xbuffer;
-  const auto cap = XUntypedBuffer::maximum_capacity(1 << 24);
-  auto src = XBuffer<C>::create(16 * 1024, cap);
-  (void)src.edit([&](C& r) { xo::fill(r, g_char); });
-  if (!src.ok()) throw std::runtime_error("xbuffer layout fill failed");
-  const auto wire = src.save_verified();
-  put_bytes(name, wire.data(), wire.size());
-  XReceiver<XLink::server_peer> rx(cap);
-  auto held = XBuffer<C>::load(wire, cap);
-  expect(name, checksum(held.plain_root()), g_sum);
-  auto trusted = rx.load_untyped<C>(wire);
-  if (!trusted) throw std::runtime_error("trusted layout load rejected");
-  expect(name, checksum(trusted->template root<C>()), g_sum);
+template <class C> static uint64_t id_of(const C& c) { return c.id; }
 
-  std::string w;
-  put(name, "sr_reuse", time_sr([&](size_t) {
-    src.save_verified_into(w);
-    if (!rx.reload(held, w)) throw std::runtime_error("trusted layout reload rejected");
-    return held.plain_root().id;
-  }));
+// Send + receive of `src`, whose state has the checksum `sum`; `suffix` tells the rows of a changed buffer apart.
+template <class C>
+static void send_receive_xbuffer(const char* name, xbuffer::XBuffer<C>& src, uint64_t sum, const std::string& suffix) {
+  const std::string checked = std::string(name) + " checked";
+  const auto metric = [&](const char* m) { return m + suffix; };
+  std::string image, compact;
+  xo::send_image(src, image);
+  xo::send_compact(src, compact);
+  put(name, metric("bytes").c_str(), double(image.size()));
+  put(name, metric("bytes_zstd3").c_str(), double(zstd3(image.data(), image.size())));
+  put(checked.c_str(), metric("bytes").c_str(), double(compact.size()));
+  put(checked.c_str(), metric("bytes_zstd3").c_str(), double(zstd3(compact.data(), compact.size())));
+
+  // reuse: the sender's string and the receiver's buffer stay
+  std::string w; xbuffer::XBuffer<C> held(xo::LIMIT);
+  put(name, metric("sr_reuse").c_str(), time_sr([&](size_t) {
+    xo::send_image(src, w); xo::receive(held, w); return held.read(id_of<C>); }));
+  expect(name, held.read(checksum<C>), sum);
+  put(checked.c_str(), metric("sr_reuse").c_str(), time_sr([&](size_t) {
+    xo::send_compact(src, w); xo::receive_checked(held, w); return held.read(id_of<C>); }));
+  expect(checked.c_str(), held.read(checksum<C>), sum);
+  if (!suffix.empty()) return;
+  // fresh: a new string and a new receiving buffer per message
   put(name, "sr_fresh", time_sr([&](size_t) {
-    auto fresh = rx.load_untyped<C>(src.save_verified());
-    if (!fresh) throw std::runtime_error("trusted layout load rejected");
-    return fresh->template root<C>().id;
-  }));
-  // rw: one edit() per iteration, as the "xbuffer 4.0" row (each iteration is one update).
-  put(name, "rw", time_rw([&](const OpSet& o) {
-    if (!src.edit([&](C& r) { rw_xbuffer_bulk(r, o); })) throw std::runtime_error("xbuffer layout edit failed");
-  }));
-  expect(name, checksum(src.plain_root()), g_rw_sum);
-  // report-only: a round is one edit batch (one pin scope around all iterations). The
-  // timer includes opening and closing the pin.
-  put(name, "rw_one_scope", median_of(kRounds, [&] {
-    const auto start = Clock::now();
-    if (!src.edit([&](C& r) {
-      for (size_t i = 0; i < kRwIters; ++i)
-        rw_xbuffer_bulk(r, op_at(i));
-    })) throw std::runtime_error("xbuffer layout edit failed");
-    const auto end = Clock::now();
-    return std::chrono::duration<double, std::nano>(end - start).count() / double(kRwIters);
-  }));
-  expect(name, checksum(src.plain_root()), g_rw_sum);
-  const auto after = src.save_verified();
-  put(name, "bytes_after_rw", double(after.size()));
-  put(name, "bytes_after_rw_zstd3", double(zstd3(after.data(), after.size())));
-  const auto compact = src.save_compact();
-  put(name, "bytes_after_rw_compact", double(compact.size()));
-  put(name, "bytes_after_rw_compact_zstd3", double(zstd3(compact.data(), compact.size())));
-  // report-only: send + receive of the buffer after the rounds (see bench_xbuffer)
-  put(name, "sr_reuse_after_rw", time_sr([&](size_t) {
-    src.save_verified_into(w);
-    if (!rx.reload(held, w)) throw std::runtime_error("trusted layout reload rejected");
-    return held.plain_root().id;
-  }));
-  expect(name, checksum(held.plain_root()), g_rw_sum);
-  auto recovered = XBuffer<C>::load(after, cap);
-  expect(name, checksum(recovered.plain_root()), g_rw_sum);
-  auto recovered_compact = XBuffer<C>::load(compact, cap);
-  expect(name, checksum(recovered_compact.plain_root()), g_rw_sum);
+    std::string wf; xo::send_image(src, wf);
+    xbuffer::XBuffer<C> r(xo::LIMIT); xo::receive(r, wf); return r.read(id_of<C>); }));
+  put(checked.c_str(), "sr_fresh", time_sr([&](size_t) {
+    std::string wf; xo::send_compact(src, wf);
+    xbuffer::XBuffer<C> r(xo::LIMIT); xo::receive_checked(r, wf); return r.read(id_of<C>); }));
+}
+
+// The read/write loop: one edit() per iteration, because each iteration is one update of the game.
+template <class C, class Body> static void read_write_xbuffer(const char* name, xbuffer::XBuffer<C>& b, Body&& body) {
+  put(name, "rw", time_rw([&](const OpSet& o) { xo::edit(b, [&](C& r) { body(r, o); }); }));
+  expect(name, b.read(checksum<C>), g_rw_sum);
+}
+
+static void bench_xbuffer() {
+  {
+    using C = xo::Character;
+    auto b = make_xbuffer<C>();
+    send_receive_xbuffer("xbuffer", b, g_sum, "");
+    read_write_xbuffer("xbuffer", b, [](C& r, const OpSet& o) {
+      rw_once<C, xo::Item>(r, o, [](auto& m, uint64_t k, const xo::Item& it) { m[k] = it; },
+                                 [](auto& m, uint64_t k) { m.erase(k); }); });
+    // report-only: after the loop the containers have spare room, which an image carries.
+    send_receive_xbuffer("xbuffer", b, g_rw_sum, "_after_rw");
+    auto bulk = make_xbuffer<C>();
+    read_write_xbuffer("xbuffer bulk", bulk, rw_xbuffer_bulk<C>);
+  }
+  {
+    using C = xo::CharacterInline;
+    auto b = make_xbuffer<C>();
+    send_receive_xbuffer("xbuffer inline", b, g_sum, "");
+    read_write_xbuffer("xbuffer inline", b, rw_xbuffer_bulk<C>);
+    send_receive_xbuffer("xbuffer inline", b, g_rw_sum, "_after_rw");
+  }
 }
 
 // ============================ zpp::bits ============================
@@ -587,7 +498,7 @@ template <class Ch, class ItemT, class PosT, cista::mode Mode, bool Tuned> stati
   { std::vector<uint8_t> copy = w0; expect(lib, checksum(*cista::deserialize<Ch, Mode>(copy)), g_sum); }
   // The receiver copies the wire into a buffer it owns and deserializes it in place (no
   // check: UNCHECKED for raw, CAST for offset); the object then lives in that buffer and can
-  // be modified (containers that grow move to the heap). Same as the 4.0 scorecard's cista runner.
+  // be modified (containers that grow move to the heap).
   cista::buf<std::vector<uint8_t>> out; std::vector<uint8_t> held;
   put(lib, "sr_reuse", time_sr([&](size_t) {
     out.reset(); cista::serialize<Mode>(out, src);
@@ -615,10 +526,9 @@ template <class Ch, class ItemT, class PosT, cista::mode Mode, bool Tuned> stati
 int main(int argc, char** argv) {
   if (argc > 1 && std::string_view(argv[1]) == "--quick") { kRwIters = 10000; kSrIters = 2000; kRounds = 3; }
   g_char = make_character(); g_sum = checksum(g_char); g_ops = make_ops(); g_keys = make_keys(kRwIters);
-  std::printf("# cppcon2024 rerun: rw %zu iters, send+recv %zu msgs, median of %d rounds, ns per iteration/message\n", kRwIters, kSrIters, kRounds);
+  std::printf("# cppcon2024: rw %zu iters, send+recv %zu msgs, median of %d rounds, ns per iteration/message\n", kRwIters, kSrIters, kRounds);
   bench_std_rw();   // first: its end state is the reference for every other rw
   bench_xbuffer();
-  bench_xbuffer_layout<xo::CharacterInline>("xbuffer inline");
   bench_zpp<stdm::Character>("zpp::bits", g_char);
   { stdm::CharacterInline t{}; fill_inline(t, g_char); bench_zpp<stdm::CharacterInline>("zpp::bits inline", t); }
   bench_msgpack();

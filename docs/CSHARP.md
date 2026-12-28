@@ -3,9 +3,6 @@
 .NET programs read, change and send the messages of C++ programs in place: no serialization step, no objects for the
 content, no garbage. The bytes are the C++ ones, so the server needs no change.
 
-This is the C# side of the [rewritten library](rewrite/API.md) (`include/xbuffer/`). It does not read the messages of the
-headers in the root of the repository.
-
 ```csharp
 static readonly XReceiver FromServer = new XReceiver(XLink.Trusted, limit: 1 << 20);
 

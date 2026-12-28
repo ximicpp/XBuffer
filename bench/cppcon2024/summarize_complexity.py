@@ -14,7 +14,7 @@ LIBS = [
     "MessagePack",
     "Protocol Buffers",
 ]
-XO_VARIANTS = ["XBuffer", "XBuffer (compacted)", "XBuffer (unreserved)"]
+XO_VARIANTS = ["XBuffer", "XBuffer (as filled)", "XBuffer (compact)"]
 
 
 def main() -> int:
@@ -100,17 +100,15 @@ def main() -> int:
             f"{fmt(vc12)} | {ratio(vc12, xvc12)} | {fmt(fc12)} | {ratio(fc12, xfc12)} |"
         )
 
-    print("\n## 4. XBuffer arena layout variants (reserved vs compacted vs unreserved)\n")
-    print("| Workload | Variant | wire_raw / zstd3 | trusted_reuse | varied_reuse | fresh_trusted | fresh_checked | hop_trusted | hop_checked | varied_checked |")
-    print("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+    print("\n## 4. XBuffer on a trusted link: a message that was changed, one that was only filled, and the compact form (ns)\n")
+    print("| Workload | Variant | wire_raw / zstd3 | send_only | recv_trusted | trusted_reuse | varied_reuse | fresh_trusted | hop_trusted |")
+    print("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
     for w in ("Rich-3KB", "Rich-12KB"):
         for v in XO_VARIANTS:
             wr, wz = med(w, "wire_raw", v), med(w, "wire_zstd3", v)
-            print(
-                f"| {w} | {v} | {wr:,.0f} / {wz:,.0f} | {fmt(med(w,'trusted_reuse',v))} | {fmt(med(w,'varied_reuse',v))} | "
-                f"{fmt(med(w,'fresh_trusted',v))} | {fmt(med(w,'fresh_checked',v))} | "
-                f"{fmt(med(w,'hop_trusted',v))} | {fmt(med(w,'hop_checked',v))} | {fmt(med(w,'varied_checked',v))} |"
-            )
+            times = " | ".join(fmt(med(w, m, v)) for m in ("send_only", "recv_trusted", "trusted_reuse", "varied_reuse",
+                                                            "fresh_trusted", "hop_trusted"))
+            print(f"| {w} | {v} | {wr:,.0f} / {wz:,.0f} | {times} |")
 
     print("\n## 5. Wire sizes (raw / zstd-3 bytes) and send/recv split (ns)\n")
     print("| Library | Flat-3KB raw/z3 | Rich-3KB raw/z3 | Flat-12KB raw/z3 | Rich-12KB raw/z3 | Rich-3KB send/recv_t/recv_c | Rich-12KB send/recv_t/recv_c |")

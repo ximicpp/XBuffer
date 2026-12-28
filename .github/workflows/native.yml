@@ -6,8 +6,7 @@ name: Native libraries
 # `package`) and install it into a new project.
 #
 # On a pull request that changes the library or its build, and by hand on the
-# commit of a release (docs/RELEASING.md section 5); other changes meet it in
-# checks.yml.
+# commit of a release; other changes meet it in checks.yml.
 
 on:
   pull_request:

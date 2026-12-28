@@ -1,12 +1,9 @@
-// SLG prototype: game logic, deep copy and digest, written once as templates.
-// The same code runs on slg::stdm (std containers) and slg::xm (XBuffer containers):
-// both models use the same member names, and the containers share the subset of the
-// std interface used here (size, operator[], emplace_back, erase, clear, reserve,
-// map operator[]/find/erase, pair-like map elements with first/second).
+// The logic of the game, deep copies and digests, written once as templates for the models of all formats: std containers
+// (model_std.hpp), cista's (model_cista.hpp) and XBuffer's (model_xbuffer.hpp). The names of the members are the same, and
+// the containers share the part of the std interface that is used here.
 #pragma once
 #include <algorithm>
 #include <cstdint>
-#include <cstdlib>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -15,11 +12,10 @@
 
 namespace slg {
 
-// Warm single devices replayed per static case (U*W, N*W) and for self deltas (LDW, LNW).
+// Devices that hold one view or one player each, warm in the cache (U*W, LDW).
 inline constexpr int kWarmDevices = 16;
 inline volatile uint64_t warm_sink = 0;   // the warm devices' untimed reads
 inline int warm_devices(int clients) { return clients < kWarmDevices ? clients : kWarmDevices; }
-
 
 // ---- helpers --------------------------------------------------------------
 
@@ -75,9 +71,6 @@ struct Digest {
 template <class D, class S> void copy_buff(D& d, const S& s) { d.id = s.id; d.stacks = s.stacks; d.expire_ms = s.expire_ms; }
 template <class D, class S> void copy_skill(D& d, const S& s) { d.id = s.id; d.level = s.level; }
 template <class D, class S> void copy_troop(D& d, const S& s) { d.type = s.type; d.count = s.count; d.wounded = s.wounded; }
-template <class D, class S> void copy_event(D& d, const S& s) {
-    d.round = s.round; d.hero_id = s.hero_id; d.skill_id = s.skill_id; d.target = s.target; d.damage = s.damage;
-}
 template <class D, class S> void copy_tile(D& d, const S& s) {
     d.x = s.x; d.y = s.y; d.terrain = s.terrain; d.level = s.level; d.owner = s.owner;
 }
@@ -118,11 +111,6 @@ template <class D, class S> void copy_player(D& d, const S& s) {
     copy_map(d.research, s.research);
     copy_map(d.items, s.items);
 }
-template <class D, class S> void copy_report(D& d, const S& s) {
-    d.battle_id = s.battle_id;
-    d.summary = sv(s.summary);
-    copy_vec(d.events, s.events, [](auto& a, const auto& b) { copy_event(a, b); });
-}
 template <class D, class S> void copy_march(D& d, const S& s) {
     d.march_id = s.march_id; d.owner = s.owner;
     d.from_x = s.from_x; d.from_y = s.from_y; d.to_x = s.to_x; d.to_y = s.to_y; d.eta = s.eta;
@@ -160,10 +148,6 @@ template <class T> void dig_player(Digest& g, const T& p) {
     dig_vec(g, p.heroes, [](Digest& d, const auto& h) { dig_hero(d, h); });
     dig_map(g, p.research); dig_map(g, p.items);
 }
-template <class T> void dig_report(Digest& g, const T& r) {
-    g.u(r.battle_id); g.s(sv(r.summary));
-    dig_vec(g, r.events, [](Digest& d, const auto& e) { d.u(e.round); d.u(e.hero_id); d.u(e.skill_id); d.u(e.target); d.u(e.damage); });
-}
 template <class T> void dig_shard(Digest& g, const T& s) {
     g.u(s.shard_id); g.u(s.tick); g.u(s.width);
     dig_vec(g, s.tiles, [](Digest& d, const auto& t) { d.u(t.x); d.u(t.y); d.u(t.terrain); d.u(t.level); d.u(t.owner); });
@@ -174,7 +158,7 @@ template <class T> void dig_shard(Digest& g, const T& s) {
     });
 }
 
-// ---- scenario A: battle simulation (battle server, in place) ----------------
+// ---- a battle, on the battle server --------------------------------------------
 
 constexpr int kBattleRounds = 8;
 constexpr std::size_t kMaxHeroBuffs = 6;
@@ -238,37 +222,16 @@ template <class Msg> void simulate_battle(Msg& m) {
     m.report.summary = std::string_view(summary);
 }
 
-// Scene server applies a battle result to the army it owns.
-// What a battle writes back to the scene. Demo case set (SLG_CASES=demo, susu
-// 11-03): troop counts and wounded only (a wiped troop leaves); hero buffs are the
-// battle's own temporary state and stay in the battle. SLG_A_FULL=1 (report-only
-// stress variant) and the default mode also write the hero buffs back, as before.
-inline bool battle_writes_buffs() {
-    static const bool on = [] {
-        const char* c = std::getenv("SLG_CASES");
-        const bool demo = c && std::string_view(c) == "demo";
-        return !demo || std::getenv("SLG_A_FULL") != nullptr;
-    }();
-    return on;
-}
-
+// The scene server writes the result of a battle into its army: how many troops are left and how many are wounded. The buffs
+// of the heroes belong to the battle and stay there.
 template <class Dst, class Src> void apply_battle_army(Dst& army, const Src& result) {
-    // T4 adapter (c): a copy between two values of the same model is the
-    // model's own whole-container assignment (std::vector or XVector).
     if constexpr (std::is_same_v<decltype(army.troops), decltype(result.troops)>)
         army.troops = result.troops;
     else
         copy_vec(army.troops, result.troops, [](auto& a, const auto& b) { copy_troop(a, b); });
-    if (!battle_writes_buffs()) return;
-    for (std::size_t i = 0; i < army.heroes.size() && i < result.heroes.size(); ++i) {
-        if constexpr (std::is_same_v<decltype(army.heroes[i].buffs), decltype(result.heroes[i].buffs)>)
-            army.heroes[i].buffs = result.heroes[i].buffs;
-        else
-            copy_vec(army.heroes[i].buffs, result.heroes[i].buffs, [](auto& a, const auto& b) { copy_buff(a, b); });
-    }
 }
 
-// ---- scenario B: season edits on a migrated player ------------------------
+// ---- what a player does after it moved to another server -----------------------
 
 template <class P> void season_edits(P& p, uint64_t seed, int ops) {
     Rng rng(seed);
@@ -306,91 +269,6 @@ template <class P> void season_edits(P& p, uint64_t seed, int ops) {
         default: p.items.erase(rng.below(200)); break;
         }
     }
-}
-
-// ---- scenario C: map shard ticks ----------------------------------------
-
-// One stable compaction per tick: std containers use std::erase_if, XBuffer
-// vectors stable_erase_if (March opts in, see model_xbuffer.hpp), cista vectors
-// remove_if + erase.
-template <class V> void remove_arrived(V& marches) {
-    if constexpr (requires { marches.stable_erase_if([](const auto&) { return false; }); })
-        marches.stable_erase_if([](const auto& m) { return m.eta <= 0; });
-    else if constexpr (requires { std::erase_if(marches, [](const auto&) { return false; }); })
-        std::erase_if(marches, [](const auto& m) { return m.eta <= 0; });
-    else  // cista vectors: the same stable pass through remove_if + erase(first, last)
-        marches.erase(std::remove_if(marches.begin(), marches.end(), [](const auto& m) { return m.eta <= 0; }), marches.end());
-}
-
-template <class S> void shard_ticks(S& s, uint64_t seed, int ticks) {
-    Rng rng(seed);
-    for (int t = 0; t < ticks; ++t) {
-        s.tick += 1;
-        int arrivals = 0;
-        for (std::size_t k = s.marches.size(); k-- > 0;) {
-            auto& m = s.marches[k];
-            if (--m.eta > 0) continue;
-            const std::size_t idx = std::size_t(m.to_y) * std::size_t(s.width) + std::size_t(m.to_x);
-            if (idx < s.tiles.size()) { s.tiles[idx].owner = m.owner; s.tiles[idx].level = std::min(s.tiles[idx].level + 1, 10); }
-            ++arrivals;
-        }
-        // Arrived marches leave in one stable pass, keeping the order of the rest.
-        if (arrivals > 0) remove_arrived(s.marches);
-        for (int a = 0; a < arrivals; ++a) {
-            auto& m = s.marches.emplace_back();
-            m.march_id = int64_t(s.tick) * 100000 + a; m.owner = 1 + rng.below(5000);
-            m.from_x = rng.below(s.width); m.from_y = rng.below(s.width);
-            m.to_x = rng.below(s.width); m.to_y = rng.below(s.width);
-            m.eta = rng.range(1, 30);
-            for (int k = 0, n = rng.range(1, 4); k < n; ++k) { auto& tr = m.troops.emplace_back(); tr.type = rng.below(4); tr.count = rng.range(100, 5000); }
-        }
-        for (auto& c : s.cities) {
-            for (auto& kv : c.resources) kv.second += 10 + (kv.first % 3);
-            if (rng.below(50) == 0) { c.level += 1; c.buildings[rng.below(40)] += 1; }
-        }
-    }
-}
-
-// Middle-erase stress item (S.ticks_middle): the original shard ticks, which erase
-// arrived marches one by one from the middle of the vector (O(n*k) shifts).
-// Same rng sequence and the same resulting state as shard_ticks.
-template <class S> void shard_ticks_middle_erase(S& s, uint64_t seed, int ticks) {
-    Rng rng(seed);
-    for (int t = 0; t < ticks; ++t) {
-        s.tick += 1;
-        int arrivals = 0;
-        for (std::size_t k = s.marches.size(); k-- > 0;) {
-            auto& m = s.marches[k];
-            if (--m.eta > 0) continue;
-            const std::size_t idx = std::size_t(m.to_y) * std::size_t(s.width) + std::size_t(m.to_x);
-            if (idx < s.tiles.size()) { s.tiles[idx].owner = m.owner; s.tiles[idx].level = std::min(s.tiles[idx].level + 1, 10); }
-            s.marches.erase(s.marches.begin() + std::ptrdiff_t(k));
-            ++arrivals;
-        }
-        for (int a = 0; a < arrivals; ++a) {
-            auto& m = s.marches.emplace_back();
-            m.march_id = int64_t(s.tick) * 100000 + a; m.owner = 1 + rng.below(5000);
-            m.from_x = rng.below(s.width); m.from_y = rng.below(s.width);
-            m.to_x = rng.below(s.width); m.to_y = rng.below(s.width);
-            m.eta = rng.range(1, 30);
-            for (int k = 0, n = rng.range(1, 4); k < n; ++k) { auto& tr = m.troops.emplace_back(); tr.type = rng.below(4); tr.count = rng.range(100, 5000); }
-        }
-        for (auto& c : s.cities) {
-            for (auto& kv : c.resources) kv.second += 10 + (kv.first % 3);
-            if (rng.below(50) == 0) { c.level += 1; c.buildings[rng.below(40)] += 1; }
-        }
-    }
-}
-
-// ---- scenario D: read-only query on a battle report -------------------------
-
-template <class R> uint64_t query_report(const R& r) {
-    uint64_t even_damage = 0, skill_hits = 0;
-    for (const auto& e : r.events) {
-        if ((e.hero_id & 1) == 0) even_damage += uint64_t(e.damage);
-        if (e.skill_id % 7 == 0) ++skill_hits;
-    }
-    return even_damage * 1000003ull + skill_hits * 31ull + sv(r.summary).size();
 }
 
 } // namespace slg

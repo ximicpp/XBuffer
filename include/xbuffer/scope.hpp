@@ -1,5 +1,5 @@
 // The state of one edit(): which memory its containers take and give back. Old content is never moved while it is open.
-// docs/rewrite/API.md, "Memory", has the rules that a program can see.
+// docs/API.md, "Memory", has the rules that a program can see.
 #pragma once
 
 #include <xbuffer/format.hpp>
@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <type_traits>
 #include <utility>
 
@@ -69,6 +70,14 @@ struct alignas(64) Buffer {
     XBUFFER_INLINE Header& header() noexcept { return *object_at<Header>(data); }
     XBUFFER_INLINE const Header& header() const noexcept { return *object_at<Header>(data); }
 };
+// The message and all pieces.
+XBUFFER_NOINLINE std::size_t memory_bytes(const Buffer& buffer) noexcept {
+    std::size_t bytes = buffer.room;
+    for (Piece* piece = buffer.pieces; piece != nullptr; piece = piece->before) {
+        bytes += piece->bytes;
+    }
+    return bytes;
+}
 
 // Blocks that can be used again only later.
 struct Noted {
@@ -101,7 +110,9 @@ struct Scope {
 
     static constexpr std::uint32_t LARGE_SIZES = 22;
 
+    // In an order in which compilers set two of them at once, and no two are read at once that were set one by one.
     Scope* outer;              // of the same thread
+    const void* emptied;       // the list that was emptied last. It gets as many bytes again when it is filled: emptied_bytes
     Buffer* buffer;            // which can be moved while the scope is open
     std::byte* start;          // the message or its last piece: new blocks come from its end
     std::byte* near;           // the message or the piece in which the last container was, and its size
@@ -109,14 +120,13 @@ struct Scope {
     // The header still says what is right if Buffer::used is what it was in the beginning and no free block came or went.
     std::uint32_t used;
     std::uint64_t free_changes;   // how many came or went
-    Held* held;                // only if Buffer::held
-    // The list that was emptied last, and the bytes it had. It gets as many again when it is filled.
-    std::uint32_t emptied_bytes;
-    std::uint32_t large;       // see `larger`; it is here because every scope sets it, like all others up to `known`
-    const void* emptied;
     // Blocks that can be used again. Offsets from the message, divided by 8: such a chain can stay in the message. chains[i]
     // is the first block of 8 * (i + 1) bytes if both Buffer::free.sizes and `known` have the bit.
     std::uint64_t known;       // the bits up to some size: chains of larger blocks are still in the message
+    std::uint32_t large;       // see `larger`
+    std::uint32_t emptied_bytes;
+    Held* held;                // only if Buffer::held
+    bool temporary = false;    // its end releases its memory, see other_scope()
     std::int64_t chains[CHAINS];
     // Larger ones by powers of two. They hold addresses, and only this scope knows them. Bit i of `large`: there is a block of
     // 2^(i + 9) bytes or more, and larger[i] is the first one.
@@ -241,6 +251,7 @@ constexpr std::uint64_t up_to(std::uint32_t chain) noexcept { return (std::uint6
 XBUFFER_NOINLINE void read_chains(Scope& scope, std::uint32_t wanted) noexcept {
     Buffer& buffer = *scope.buffer;
     FreeBlocks& free = buffer.free;
+    ++scope.free_changes;   // the end of the scope has to write them back, even if none of their blocks is taken
     while (free.first != 0) {
         const std::uint64_t at = std::uint64_t{free.first} * BLOCK_ALIGN;
         if (at + BLOCK_ALIGN > buffer.room) [[unlikely]] {
@@ -262,7 +273,7 @@ XBUFFER_NOINLINE void read_chains(Scope& scope, std::uint32_t wanted) noexcept {
         scope.known = up_to(chain);
         free.sizes |= std::uint64_t{1} << chain;
         free.first = static_cast<std::uint32_t>(next_chain(link));
-        if (chain == wanted) {
+        if (chain == wanted && free.first != 0) {
             return;
         }
     }
@@ -315,7 +326,7 @@ XBUFFER_INLINE std::byte* take_from_message(Scope& scope, std::uint32_t chain) n
         std::byte* const second = buffer.data + next * BLOCK_ALIGN;
         store(second, chain_link(load<std::uint64_t>(second), next_chain(link), chain));
     } else {
-        free.sizes ^= bit;
+        free.sizes = next_chain(link) != 0 ? free.sizes ^ bit : 0;   // the bits of larger blocks can be there for no reason
     }
     free.first = static_cast<std::uint32_t>(next != 0 ? next : next_chain(link));
     free.bytes -= (chain + 1) * BLOCK_ALIGN;
@@ -484,10 +495,7 @@ XBUFFER_NOINLINE std::byte* allocate_new(Scope& scope, std::uint32_t bytes, Need
         return take_from_end(scope, bytes);
     }
     Buffer& buffer = *scope.buffer;
-    std::uint64_t all = buffer.room;
-    for (Piece* piece = buffer.pieces; piece != nullptr; piece = piece->before) {
-        all += piece->bytes;
-    }
+    const std::uint64_t all = memory_bytes(buffer);
     // Block sizes that change a little each time would never be used again.
     if (all > (256u << 10) && buffer.free.bytes > all / 4 * 3) {
         join_free(scope);
@@ -522,6 +530,7 @@ XBUFFER_NOINLINE std::byte* allocate_new(Scope& scope, std::uint32_t bytes, Need
             return nullptr;
         }
     }
+    piece->bytes = static_cast<std::uint32_t>(std::min<std::uint64_t>(piece->bytes, left));
     if (const std::uint32_t rest = room - buffer.used; rest != 0) {
         std::memset(scope.start + buffer.zeroed, 0, room - buffer.zeroed);
         buffer.free.bytes += rest;
@@ -529,6 +538,7 @@ XBUFFER_NOINLINE std::byte* allocate_new(Scope& scope, std::uint32_t bytes, Need
     }
     piece->before = buffer.pieces;
     buffer.pieces = piece;
+    ++scope.free_changes;   // or a scope that ends with as many bytes in use as before would look as if nothing had changed
     buffer.used = 0;
     buffer.zeroed = 0;
     scope.start = piece->memory();
@@ -647,6 +657,8 @@ XBUFFER_NOINLINE void use_poisoned_again(Scope& scope) noexcept {
         use_again(scope, block.start, block.bytes);
     }
     scope.poisoned_bytes = 0;
+    std::destroy_at(&scope.poisoned);   // a long list goes back to the heap
+    std::construct_at(&scope.poisoned);
 }
 // Until then AddressSanitizer reports whoever still has a reference into the block. A long scope may not take any amount of
 // memory for that.

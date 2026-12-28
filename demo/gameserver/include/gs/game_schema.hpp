@@ -14,7 +14,7 @@
 // release; game::Player took `vip_level` from its spare bytes and says so with
 // XBUFFER_EVOLVES. Both versions have one name, one fingerprint and the same
 // bytes: v1 clients keep working against v2 servers, and v1 saves load as v2
-// with no conversion step (docs/rewrite/API.md, "Evolution").
+// with no conversion step (docs/API.md, "Evolution").
 #ifndef GS_GAME_SCHEMA_HPP
 #define GS_GAME_SCHEMA_HPP
 

@@ -4,7 +4,7 @@ using System.Runtime.CompilerServices;
 namespace XBufferNet {
     // The entries of a map in the order of their keys, which is that of C++: numbers and enums by value, strings by bytes. They
     // lie in this order themselves; or, in a map whose values have containers, signposts in front of the block do: each has the
-    // key, or its first 8 bytes, and at its end the distance from the first entry to its own. docs/rewrite/API.md, "Maps".
+    // key, or its first 8 bytes, and at its end the distance from the first entry to its own. docs/API.md, "Maps".
     internal readonly unsafe struct XSorted {
         readonly byte* data;        // the first entry in the block
         readonly byte* first;       // where the first key is found
@@ -76,8 +76,15 @@ namespace XBufferNet {
             found = false;
             return low;
         }
-        static ulong FirstBytes(byte* head) =>
-            *(ulong*)(((uint)((XHead*)head)->word & 3) == XHead.Short ? head + 1 : XHead.Data(head));
+        // In its head there are zeros behind a string. In a block, where another program may have put a short one too, anything
+        // can follow its final zero.
+        [MethodImpl(XT.Inline)]
+        static ulong FirstBytes(byte* head) {
+            if (((uint)((XHead*)head)->word & 3) == XHead.Short) return *(ulong*)(head + 1);
+            ulong first = *(ulong*)XHead.Data(head);
+            uint size = ((XHead*)head)->size;
+            return size >= 8 ? first : first & ((1ul << (int)(8 * size)) - 1);
+        }
         static ulong Start(ReadOnlySpan<byte> key) {
             ulong start = 0;
             var bytes = new Span<byte>(&start, 8);

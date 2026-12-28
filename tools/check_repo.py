@@ -1,20 +1,14 @@
 #!/usr/bin/env python3
 """Rules about the repository's text that no compiler checks.
 
-usage: check_repo.py      (the `meta` step of tools/local_validate.sh)
+usage: check_repo.py
 
-- Tracked text files are English: no Chinese, Japanese or Korean characters,
-  which compilers and terminals with another code page garble. Test data that
-  needs such bytes writes them as escapes.
-- Of the headers in the repository root, contrib/ and experimental/ only
-  xbuffer_schema_reflect.hpp uses reflection (std::meta, ^^), so the field-list
-  builds see the same code.
-- The examples stay on the public interface: they never name XUntypedBuffer or
-  XBufferCore and never call raw().
-- csharp/XBuffer/Native.cs names the version in XBUFFER_VERSION (test_version checks
-  xbuffer_version.hpp).
-- Every relative link of a Markdown file leads to a tracked file or directory,
-  and to a heading that is there.
+- Tracked text files are English: no Chinese, Japanese or Korean characters, which compilers and terminals with another
+  code page garble. Test data that needs such bytes writes them as escapes.
+- Of the headers only ext/reflection.hpp uses reflection (std::meta, ^^), so that all others compile as C++20.
+- The examples stay on the public interface: they never name xbuffer::image.
+- include/xbuffer/version.hpp and csharp/XBuffer/Native.cs name the version in XBUFFER_VERSION.
+- Every relative link of a Markdown file leads to a tracked file or directory, and to a heading that is there.
 """
 import posixpath
 import re
@@ -26,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CJK = re.compile("[\u2e80-\u2fdf\u3000-\u9fff\ua960-\ua97f\uac00-\ud7ff\uf900-\ufaff\ufe30-\ufe4f\uff00-\uffef"
                  "\U00020000-\U0003ffff]")
 REFLECTION = re.compile(r"std::meta|\^\^")
-LOW_LEVEL = re.compile(r"\bXUntypedBuffer\b|\bXBufferCore\b|(?:\.|->)\s*raw\s*\(\s*\)")
+LOW_LEVEL = re.compile(r"\bimage::")
 LINK = re.compile(r"\]\(([^)\s]+)\)|^\[[^\]]+\]:\s+(\S+)", re.M)
 
 
@@ -71,9 +65,8 @@ def main():
         if text is None:
             continue
         report(name, text.split("\n"), CJK, "not English")
-        if (name.endswith(".hpp") and name.partition("/")[0] in (name, "contrib", "experimental") and
-                name != "xbuffer_schema_reflect.hpp"):
-            report(name, code_lines(text), REFLECTION, "reflection outside xbuffer_schema_reflect.hpp")
+        if name.startswith("include/") and name != "include/xbuffer/ext/reflection.hpp":
+            report(name, code_lines(text), REFLECTION, "reflection outside ext/reflection.hpp")
         if name.startswith("examples/") and name.endswith((".cpp", ".hpp")):
             report(name, text.split("\n"), LOW_LEVEL, "an example below the public interface")
         if name.endswith(".md"):
@@ -87,10 +80,15 @@ def main():
                 elif anchor and target.endswith(".md") and anchor not in anchors(files[target]):
                     problems.append(f"{name}: no #{anchor} in {target}")
 
-    major, minor, patch = files["XBUFFER_VERSION"].strip().split("-")[0].split(".")
-    expected = f"Version = {major} << 16 | {minor} << 8 | {patch};"
-    if expected not in files["csharp/XBuffer/Native.cs"]:
-        problems.append(f"csharp/XBuffer/Native.cs: expected {expected}")
+    version = files["XBUFFER_VERSION"].strip()
+    major, minor, patch = version.split("-")[0].split(".")
+    for name, line in (("csharp/XBuffer/Native.cs", f"Version = {major} << 16 | {minor} << 8 | {patch};"),
+                       ("include/xbuffer/version.hpp", f"#define XBUFFER_VERSION_MAJOR {major}\n"),
+                       ("include/xbuffer/version.hpp", f"#define XBUFFER_VERSION_MINOR {minor}\n"),
+                       ("include/xbuffer/version.hpp", f"#define XBUFFER_VERSION_PATCH {patch}\n"),
+                       ("include/xbuffer/version.hpp", f'#define XBUFFER_VERSION_STRING "{version}"\n')):
+        if line not in files[name]:
+            problems.append(f"{name}: expected {line.strip()}")
 
     print(*problems, f"check_repo: {len(problems)} problems in {len(files)} tracked files", sep="\n")
     return 1 if problems else 0

@@ -1,5 +1,5 @@
 // XMap: entries inside a buffer, in the order of their keys. An entry that comes or goes ends the references to the others.
-// docs/rewrite/API.md, "Containers", has the rules that all four containers share.
+// docs/API.md, "Containers", has the rules that all four containers share.
 #pragma once
 
 #include <xbuffer/content.hpp>
@@ -184,7 +184,7 @@ private:
 
 template <class K, class V>
 XBUFFER_INLINE bool XMap<K, V>::has_signs() const noexcept {
-    return signpost() != 0 && mHead.has_room() && image::has_signs_at(mHead.data());
+    return signpost() != 0 && image::Head::has_room(mHead.word()) && image::has_signs_at(mHead.data());
 }
 template <class K, class V>
 XBUFFER_INLINE auto XMap<K, V>::at(std::uint32_t index) const noexcept -> iterator {
@@ -252,18 +252,26 @@ XBUFFER_INLINE auto XMap<K, V>::search(key_argument key) const noexcept -> Place
         const auto order = [&](std::uint64_t first, const auto& entry) {
             return first != start ? (first > start) - (first < start) : compare_texts(text_at(entry()), key, sizeof(start));
         };
-        const auto look = [&](const auto& order_at) -> Place {
-            at.mPlace = last_not_above(at.mPlace, size, at.stride(), [&](const std::byte* place) { return order_at(place) <= 0; });
-            const int last = order_at(at.mPlace);
-            return {at, last == 0, last < 0};
-        };
         if (at.at_sign()) {
             const std::byte* const data = mHead.data();
-            return look([&](const std::byte* sign) {
+            const auto order_at = [&](const std::byte* sign) {
                 return order(first_highest(load<std::uint64_t>(sign)), [&] { return data + entry_of(sign, signpost()); });
-            });
+            };
+            at.mPlace = last_not_above(at.mPlace, size, at.stride(), [&](const std::byte* sign) { return order_at(sign) <= 0; });
+            const int last = order_at(at.mPlace);
+            return {at, last == 0, last < 0};
         }
-        return look([&](const std::byte* entry) { return order(start_of(*object_at<Head>(entry)), [&] { return entry; }); });
+        const auto order_at = [&](const std::byte* entry) { return order(start_at(entry), [&] { return entry; }); };
+        at.mPlace = last_not_above(at.mPlace, size, at.stride(), [&](const std::byte* entry) { return order_at(entry) <= 0; });
+        const int last = order_at(at.mPlace);
+        if (last != 0 && can_stop_early(start)) [[unlikely]] {
+            std::byte* const next = at.mPlace + (last < 0 ? sizeof(Entry) : 0);
+            if (std::byte* const place = last_text_not_above(next, this->at(size).mPlace, sizeof(Entry), key)) {
+                at.mPlace = place;
+                return {at, text_at(place) == key, text_at(place) != key};
+            }
+        }
+        return {at, last == 0, last < 0};
     } else if constexpr (std::is_class_v<K>) {
         const auto order = [&](const std::byte* stored) {
             return compare_keys<Described<K>::type>(stored, bytes_at(&key));
@@ -273,15 +281,19 @@ XBUFFER_INLINE auto XMap<K, V>::search(key_argument key) const noexcept -> Place
         return {at, last == 0, last < 0};
     } else {
         const K wanted = key;
-        at.mPlace = last_not_above(at.mPlace, size, at.stride(), [&](const std::byte* stored) { return load<K>(stored) <= wanted; });
+        const auto not_above = [&](const std::byte* stored) { return load<K>(stored) <= wanted; };
+        if (at.at_sign()) {   // twice, because with a constant distance the start takes less time
+            at.mPlace = last_not_above(at.mPlace, size, -std::ptrdiff_t{signpost()}, not_above);
+        } else {
+            at.mPlace = last_not_above(at.mPlace, size, std::ptrdiff_t{sizeof(Entry)}, not_above);
+        }
         const K last = load<K>(at.mPlace);
         return {at, last == wanted, last < wanted};
     }
 }
 template <class K, class V>
 inline auto XMap<K, V>::find(key_argument key) const noexcept -> const_iterator {
-    const Place place = search(key);
-    return place.found ? place.at : end();
+    return const_cast<XMap*>(this)->find(key);
 }
 template <class K, class V>
 inline auto XMap<K, V>::find(key_argument key) noexcept -> iterator {
@@ -351,7 +363,7 @@ XBUFFER_INLINE void XMap<K, V>::write_sign(std::byte* data, std::uint32_t index,
     using namespace image;
     std::byte* const sign = signpost_at(data, index, signpost());
     if constexpr (std::is_same_v<K, XString>) {
-        store(sign, load<std::uint64_t>(bytes_at(text_at(data + entry).data())));
+        store(sign, first_highest(start_of(text_at(data + entry))));
     } else {
         std::memcpy(sign, data + entry, signpost() - 4);
     }

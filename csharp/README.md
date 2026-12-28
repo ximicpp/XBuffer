@@ -40,4 +40,4 @@ For NativeAOT, publish a project of your own with `<PublishAot>true</PublishAot>
 `-p:PublishAot=true` on the command line does not work.
 
 `.github/workflows/native.yml` builds and tests the native library for every platform and makes the package, for pull requests
-that change it and by hand for a release ([RELEASING.md](../docs/RELEASING.md)).
+that change it and by hand for a release ([CONTRIBUTING.md](../CONTRIBUTING.md#a-release)).

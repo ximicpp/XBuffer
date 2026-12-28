@@ -1,5 +1,5 @@
 # The interface of include/xbuffer/: every header by itself, programs written against it, the fingerprints of
-# docs/rewrite/FINGERPRINT.md, and what must not compile. Everything here is compiled and nothing is linked.
+# docs/FINGERPRINT.md, and what must not compile. Everything here is compiled and nothing is linked.
 set(extensions XBuffer::transact XBuffer::delta XBuffer::handshake XBuffer::evolution XBuffer::fixed XBuffer::untyped
     XBuffer::big_endian XBuffer::csharp)
 
@@ -98,6 +98,7 @@ set(refused
     "edit_result|the function returns nothing"
     "read_view|the result would point into the buffer"
     "read_pointer|the result would point into the buffer"
+    "read_iterator|the result would point into the buffer"
     "read_reference|the result would point into the buffer"
     "read_writes|discards qualifiers|no viable overloaded operator|no operator found|cannot convert 'this' pointer"
     "const_borrow|deleted"

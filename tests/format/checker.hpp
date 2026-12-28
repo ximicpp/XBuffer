@@ -4,8 +4,8 @@
 //   game.Unit {id u64, pos {x f32, y f32}, names [string], items <u32 i32>, march ?{target u64}, rgb 3*u16, rest spare16}
 //
 // Padding inside the records of a program is not looked at; pack() writes zeros there, the library copies what it finds.
-// fingerprint() is that of docs/rewrite/FINGERPRINT.md, the rest is docs/rewrite/FORMAT.md: check_compact() decides what the
-// untrusted link of docs/rewrite/API.md takes, check_image() finds what is wrong with the memory of a buffer, both read the
+// fingerprint() is that of docs/FINGERPRINT.md, the rest is docs/FORMAT.md: check_compact() decides what the
+// untrusted link of docs/API.md takes, check_image() finds what is wrong with the memory of a buffer, both read the
 // content, and pack() writes the compact form of a content. frames.hpp has fixed messages, the hello and the frames of deltas.
 #pragma once
 
@@ -268,7 +268,7 @@ inline Message parse(std::string_view text) { return Parser(text).message(); }
 
 inline const Type& first_version(const Type& record) { return record.older ? first_version(*record.older) : record; }
 
-// The bytes that describe types, in the words of docs/rewrite/FINGERPRINT.md.
+// The bytes that describe types, in the words of docs/FINGERPRINT.md.
 struct Description {
     std::string bytes;
 
@@ -445,6 +445,17 @@ struct Spot {
 struct Block {
     u32 at, bytes;
 };
+
+// What a map with a front has for each entry: the first 8 characters of a string or the bytes of another key, and the
+// place of the entry. Only for values with containers.
+inline u32 sign_size(const Type& map) {
+    const auto has_container = [](const auto& self, const Type& t) -> bool {
+        return t.kind == Kind::string || t.kind == Kind::vector || t.kind == Kind::map || (t.element && self(self, *t.element)) ||
+               std::any_of(t.fields.begin(), t.fields.end(), [&](const Field& f) { return self(self, *f.type); });
+    };
+    const u32 copy = map.key->kind == Kind::string ? 8 : static_cast<u32>(round_up(map.key->size, 4));
+    return has_container(has_container, *map.element) ? copy + PLACE : 0;
+}
 
 // Reads the content of a message whose header is right. The memory of a buffer may have its blocks anywhere and with room;
 // the compact form has every block where pack() puts it. What is wrong is collected in `faults`; after the first fault
@@ -691,16 +702,6 @@ private:
         }
     }
 
-    // What a map with a front has for each entry: the first 8 characters of a string or the bytes of another key, and the
-    // place of the entry. Only for values with containers.
-    static u32 sign_size(const Type& map) {
-        const auto has_container = [](const auto& self, const Type& t) -> bool {
-            return t.kind == Kind::string || t.kind == Kind::vector || t.kind == Kind::map || (t.element && self(self, *t.element)) ||
-                   std::any_of(t.fields.begin(), t.fields.end(), [&](const Field& f) { return self(self, *f.type); });
-        };
-        const u32 copy = map.key->kind == Kind::string ? 8 : static_cast<u32>(round_up(map.key->size, 4));
-        return has_container(has_container, *map.element) ? copy + PLACE : 0;
-    }
     void put_in_order(const Type& map, Value& v, u32 data, u32 size, u32 sign) {
         std::vector<Value> ordered;
         std::vector<bool> seen(v.parts.size());

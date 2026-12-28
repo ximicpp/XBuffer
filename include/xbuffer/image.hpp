@@ -1,5 +1,5 @@
 // What the core offers to extensions: buffers and scopes without their C++ type. No application includes this.
-// docs/rewrite/API.md, "Hooks", says which extension uses what. The description of types is in type.hpp, the structs of the
+// docs/API.md, "Hooks", says which extension uses what. The description of types is in type.hpp, the structs of the
 // message in format.hpp, and content without its C++ type in ext/untyped_content.hpp.
 #pragma once
 
@@ -235,6 +235,7 @@ XBUFFER_NOINLINE XErrc end(Scope& scope, EndReport* reported = nullptr) noexcept
 XBUFFER_NOINLINE void give_up(Scope& scope) noexcept {
     Buffer& buffer = *scope.buffer;
     use_poisoned_again(scope);
+    take_all_free(scope, false, [](std::byte*, std::uint32_t) {});   // or addresses of the heap stay behind the message
     if (buffer.pieces != nullptr) {
         forget_pieces(buffer);
     }

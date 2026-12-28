@@ -1,5 +1,5 @@
 // Running out of memory: every allocation of the library fails once, then the heap is empty for longer times. No content is
-// lost, every call returns what docs/rewrite/API.md says, and everything works again once there is memory.
+// lost, every call returns what docs/API.md says, and everything works again once there is memory.
 //
 //   test_no_memory [SEED [SCOPES]]
 #include "heap.hpp"
@@ -49,7 +49,7 @@ struct Pair {
                 test::change(unit, random);
             }
         });
-        // Only an empty buffer that gets no memory at all does not run the function.
+        // Only an empty buffer that gets no memory at all does not run the function: main() has run edit() before.
         EXPECT(status.code() == (ran ? XErrc::ok : XErrc::no_memory));
         EXPECT(status.applied() == ran);
         EXPECT(ran || buffer.memory_bytes() == 0);
@@ -86,6 +86,53 @@ struct Pair {
         }
     }
 };
+
+// The first edit() of a thread takes memory for itself and three more inside it. The next one inside them needs some too. Each
+// reports it if there is none, does not run the function, and works the next time.
+template <class Message>
+void scopes_inside() {
+    std::vector<Pair<Message>> pairs(6);
+    const std::function<void(std::size_t, std::size_t)> scope = [&](std::size_t i, std::size_t most) {
+        bool ran = false;
+        const lib::XStatus status = pairs[i].buffer.edit([&](Message& unit) {
+            ran = true;
+            unit.level += 1;
+            if (i + 1 != pairs.size()) {
+                scope(i + 1, most);
+            }
+            unit.level += 1;
+        });
+        const bool has_memory = i < most;
+        EXPECT(status.code() == (has_memory ? XErrc::ok : XErrc::no_memory));
+        EXPECT(ran == has_memory && status.applied() == ran);
+        pairs[i].model.level += ran ? 2 : 0;
+    };
+    for (Pair<Message>& pair : pairs) {
+        EXPECT(pair.buffer.reserve(1000));
+    }
+    for (const std::size_t most : {std::size_t{0}, pairs.size(), std::size_t{4}, pairs.size()}) {
+        test::gNoMemory = most != pairs.size();
+        scope(0, most);
+        test::gNoMemory = false;
+        for (Pair<Message>& pair : pairs) {
+            test::verify(pair.buffer, pair.model);
+        }
+    }
+}
+
+// The first edit() of a thread, of a buffer that is empty: there is memory for the content, but not for the scope.
+template <class Message>
+void only_the_content() {
+    Pair<Message> pair;
+    test::fail_at(1);
+    bool ran = false;
+    EXPECT(pair.buffer.edit([&](Message&) { ran = true; }).code() == XErrc::no_memory && !ran);
+    EXPECT(test::gAllocations == 2 && pair.buffer.memory_bytes() != 0);
+    test::gFailAt = -1;
+    pair.borrow();
+    pair.edit({Random(1), Random(2)});
+    test::verify(pair.buffer, pair.model);
+}
 
 // The same calls every time. fail_at() makes the first, the second, ... allocation fail.
 template <class Message>
@@ -391,6 +438,10 @@ int main(int argc, char** argv) {
     // Each in a thread of its own, which has no memory left from what ran before.
     std::thread(handler<Unmarked>).join();
     std::thread(handler<Marked>).join();
+    std::thread(only_the_content<Unmarked>).join();
+    std::thread(only_the_content<Marked>).join();
+    std::thread(scopes_inside<Unmarked>).join();
+    std::thread(scopes_inside<Marked>).join();
     every_allocation<Unmarked>();
     every_allocation<Marked>();
     random_outages<Unmarked>(seed, scopes);

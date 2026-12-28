@@ -1,7 +1,7 @@
-# What the new library may cost at most, against 2.x at the commit `base`: the limits of the rewrite's design, section 9.2.
-# They are the same for GCC and Clang, and for messages that players exchange, which run against 2.x built with
-# XBUFFER_SCRUB=1. compare.py reads this file and takes the first pattern that fits. It measures a cell that is
-# over its limit two more times and judges the middle one.
+# What the library may cost at most, against 2.x at the commit `base`. The limits are the same for GCC and Clang, and for
+# messages that players exchange, which run against 2.x built with XBUFFER_SCRUB=1. compare.py reads this file and takes the
+# first pattern that fits. It measures a cell that is over its limit two more times and judges the middle one.
+# Only the owner of the project raises a limit.
 base = "afee66e2"
 
 # Time of the new library divided by that of 2.x.
@@ -23,8 +23,8 @@ base = "afee66e2"
 "nested.walk" = 1.05
 "message.view*" = 1.05
 # The entries of a map stay where they are when their values have containers; a walk over one whose order was changed goes
-# from signpost to signpost. The first limit is for a map that is in the first cache, the last for all others. The owner of the
-# project decided on 2026-12-27 that 10,000 records out of order may take 1.25: two instructions more on ten, 1.21 measured.
+# from signpost to signpost. The first limit is for a map that is in the first cache, the last for all others. 10,000 records
+# out of order may take 1.25: two instructions more on ten.
 "records.walk_20" = 1.50
 "records.walk_100" = 1.50
 "records.walk_1000" = 1.50
@@ -78,14 +78,13 @@ lines_of_a_file = 800
 [shared]
 ratio = 1.20
 
-# For server.py: each of the 15 cells against 2.x, beside the win against the other libraries that scorecard.py asks for;
+# For server.py: each of its 15 cells against 2.x, beside the win against the other libraries that it asks for;
 # then the whole server as one process, against the most frugal of the other libraries, and its page tables.
 [server]
 memory = 1.10
 page_tables = 0.01
 [server.time]
-# What a player's client does with a change of what it sees. The owner of the project decided on 2026-12-27 that these two
-# may take 1.10: some tens of nanoseconds, 1.03 to 1.06 measured with GCC and Clang.
+# What a player's client does with a change of what it sees: 1.10 is some tens of nanoseconds.
 "UPW.recv" = 1.10
 "UCW.recv" = 1.10
 "*" = 1.05

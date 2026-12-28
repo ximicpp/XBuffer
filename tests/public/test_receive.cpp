@@ -1,4 +1,4 @@
-// Receiving: load(), view(), prepare() and commit() over both links, the order of the checks in docs/rewrite/API.md, and what
+// Receiving: load(), view(), prepare() and commit() over both links, the order of the checks in docs/API.md, and what
 // is left in the target when a message is refused. What the links do with a damaged content is in test_damaged_messages.cpp.
 #include "heap.hpp"
 #include "verify.hpp"

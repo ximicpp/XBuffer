@@ -1,4 +1,4 @@
-// What builds with XBUFFER_DEBUG look at in addition. docs/rewrite/API.md, "Settings", has the list.
+// What builds with XBUFFER_DEBUG look at in addition. docs/API.md, "Settings", has the list.
 #pragma once
 
 #include <xbuffer/format.hpp>
@@ -6,16 +6,14 @@
 #include <xbuffer/layout.hpp>
 #include <xbuffer/walk.hpp>
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 namespace xbuffer::image {
 
 // compare_keys() for a type that is known only at run time.
-template <class I>
-int compare_numbers(const std::byte* a, const std::byte* b) noexcept {
-    return (load<I>(a) > load<I>(b)) - (load<I>(a) < load<I>(b));
-}
 XBUFFER_COLD int compare_keys(const Type& key, const std::byte* a, const std::byte* b) noexcept {
     if (key.kind == Kind::string) {
         return compare_texts(text_at(a), text_at(b));
@@ -27,16 +25,14 @@ XBUFFER_COLD int compare_keys(const Type& key, const std::byte* a, const std::by
         }
         return result;
     }
-    switch (key.size * 2 + is_signed(key)) {
-    case 2: return compare_numbers<std::uint8_t>(a, b);
-    case 3: return compare_numbers<std::int8_t>(a, b);
-    case 4: return compare_numbers<std::uint16_t>(a, b);
-    case 5: return compare_numbers<std::int16_t>(a, b);
-    case 8: return compare_numbers<std::uint32_t>(a, b);
-    case 9: return compare_numbers<std::int32_t>(a, b);
-    case 16: return compare_numbers<std::uint64_t>(a, b);
-    default: return compare_numbers<std::int64_t>(a, b);
-    }
+    // As the highest bits of a word: there the numbers of all types have the same order.
+    const auto number = [&key](const std::byte* at) {
+        std::uint64_t word = 0;
+        std::memcpy(&word, at, key.size);
+        word <<= std::endian::native == std::endian::little ? 64 - 8 * key.size : 0;
+        return word ^ std::uint64_t{is_signed(key)} << 63;
+    };
+    return (number(a) > number(b)) - (number(a) < number(b));
 }
 
 // Do the signposts of a map lead to each entry once, in the order of the keys? The entries themselves are right.
@@ -49,8 +45,9 @@ XBUFFER_COLD bool signs_are_sound(const std::byte* data, std::uint32_t size, con
             return false;
         }
         const std::byte* const at = data + place;
-        const std::byte* const copied = key.kind == Kind::string ? bytes_at(text_at(at).data()) : at;
-        if (std::memcmp(sign, copied, entry.signpost - 4) != 0 || (before != nullptr && compare_keys(key, before, at) >= 0)) {
+        const bool copied = key.kind == Kind::string ? first_highest(load<std::uint64_t>(sign)) == start_of(text_at(at))
+                                                     : std::memcmp(sign, at, entry.signpost - 4) == 0;
+        if (!copied || (before != nullptr && compare_keys(key, before, at) >= 0)) {
             return false;
         }
         before = at;

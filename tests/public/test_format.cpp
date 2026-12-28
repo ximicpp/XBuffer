@@ -1,4 +1,4 @@
-// The library against tests/format, which is written from docs/rewrite/FORMAT.md alone: the examples of that page, and fixed
+// The library against tests/format, which is written from docs/FORMAT.md alone: the examples of that page, and fixed
 // messages, hellos and frames of deltas. Both sides write the same, read the same, and refuse the same damaged bytes.
 // check_messages.cpp, test_model.cpp and others do this for messages and images.
 #include "../format/frames.hpp"
@@ -25,7 +25,7 @@
 #include <string_view>
 #include <vector>
 
-// The types of the examples in docs/rewrite/FORMAT.md
+// The types of the examples in docs/FORMAT.md
 namespace example {
 
 struct Unit {
