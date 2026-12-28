@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <initializer_list>
 #include <random>
 #include <string>
 #include <string_view>
@@ -100,6 +101,11 @@ inline void size(const std::string& name, std::size_t bytes) {
     if (gMode == Mode::sizes) {
         std::printf("%s %zu\n", name.c_str(), bytes);
     }
+}
+
+// Is one of these cells measured? For data that takes long to prepare.
+inline bool measures(std::initializer_list<std::string> names) {
+    return std::find(names.begin(), names.end(), gCell) != names.end();
 }
 
 // Each run is a function of its own, as in a program that calls edit() where it handles an event. In one loop with all other

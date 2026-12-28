@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <numeric>
+#include <random>
 
 namespace model {
 struct Unit {
@@ -241,8 +242,24 @@ void rosters(std::uint32_t count) {
         default: return walk_units_48(r);
         }
     };
+    // As after a long time in a server: every record went and came again, in no order. After a single edit() on an empty buffer
+    // they all lie in the order of their keys, in whichever order they came.
     Object<Roster> changed;
     fill(changed);
+    if (bench::measures({"records.find" + size, "records.walk" + size, "records.change" + size, "records.erase_add" + size})) {
+        std::vector<std::uint32_t> order = keys;
+        std::shuffle(order.begin(), order.end(), std::mt19937(1));
+        for (const std::uint32_t key : order) {
+            changed.edit([&](Roster& r) {
+                const std::uint32_t id = r.units.find(key)->second.id;
+                r.units.erase(key);
+                Unit& unit = r.units[key];
+                unit.id = id;
+                unit.hp = 100;
+                unit.name = NAME;
+            });
+        }
+    }
     read(changed, "records.find" + size, find);
     read(changed, "records.walk" + size, walk);
     edit(changed, "records.change" + size, [&](Roster& r, std::uint32_t i) { r.units.find(any(i))->second.hp -= 1; });
