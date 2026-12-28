@@ -88,9 +88,24 @@ XBUFFER_INLINE int compare_texts(std::string_view a, std::string_view b, std::si
     }
     return (a.size() > b.size()) - (a.size() < b.size());
 }
-// A stored string has zeros behind its end, up to the 8th byte at least.
-XBUFFER_INLINE std::uint64_t start_of(const Head& head) noexcept {
-    return first_highest(load<std::uint64_t>(bytes_at(text_at(bytes_at(&head)).data())));
+// Of a stored string. In its head there are zeros behind it, and in a block behind those that this library writes.
+XBUFFER_INLINE std::uint64_t start_at(const std::byte* head) noexcept {
+    return first_highest(load<std::uint64_t>(bytes_at(text_at(head).data())));
+}
+// Another program may put a text of less than 8 characters into a block, with anything behind its final zero. So start_at() can
+// be too large for it, and a search for a text `start` stops in front of it. All other answers are right if no byte of `start`
+// is 0: there the two texts differ at the latest.
+constexpr bool can_stop_early(std::uint64_t start) noexcept {
+    return ((start - 0x0101010101010101) & ~start & 0x8080808080808080) != 0;
+}
+// The last entry from `next` on whose key is not above this one, or null.
+XBUFFER_NOINLINE std::byte* last_text_not_above(std::byte* next, const std::byte* end, std::uint32_t stride,
+                                                std::string_view key) noexcept {
+    std::byte* last = nullptr;
+    for (; next != end && compare_texts(text_at(next), key) <= 0; next += stride) {
+        last = next;
+    }
+    return last;
 }
 
 template <std::uint32_t SIZE, bool SIGNED>

@@ -288,7 +288,10 @@ void run(std::uint64_t seed, int scopes, const char* name) {
         test::verify(buffer, model);
         if (random() % 4 == 0) {
             Buffer other(test::LARGE_LIMIT);
-            switch (random() % 4) {
+            switch (random() % 5) {
+                case 4:
+                    test::take_any_image(other, test::content_of(model), random);
+                    break;
                 case 0:  // compact: all in order again
                     EXPECT(receiver.load(other, test::packed(buffer)));
                     break;

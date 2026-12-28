@@ -74,7 +74,13 @@ private:
     void move_on() {
         lib::XBuffer<Message> other;
         std::string message;
-        switch (mRandom() % 8) {
+        switch (mRandom() % 10) {
+#if !TEST_ON_2X
+            case 8:
+            case 9:
+                test::take_any_image(mObject, test::content_of(mModel), mRandom);
+                break;
+#endif
             case 0:
                 EXPECT(mObject.pack(message));
                 EXPECT(lib::XReceiver<lib::XLink::untrusted>(LIMIT).load(mObject, message));

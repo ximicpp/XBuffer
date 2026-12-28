@@ -98,6 +98,7 @@ set(refused
     "edit_result|the function returns nothing"
     "read_view|the result would point into the buffer"
     "read_pointer|the result would point into the buffer"
+    "read_iterator|the result would point into the buffer"
     "read_reference|the result would point into the buffer"
     "read_writes|discards qualifiers|no viable overloaded operator|no operator found|cannot convert 'this' pointer"
     "const_borrow|deleted"
