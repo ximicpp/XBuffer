@@ -1,6 +1,6 @@
 // The handshake: when a connection opens, both ends exchange the names and fingerprints of their messages and learn which
 // ones they cannot exchange. Without it the first such message is refused with wrong_type.
-// docs/rewrite/API.md, "Handshake".
+// docs/API.md, "Handshake".
 #pragma once
 
 #include <xbuffer/format.hpp>

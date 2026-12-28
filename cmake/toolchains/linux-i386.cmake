@@ -1,7 +1,6 @@
-# 32-bit x86 Linux with the host's GCC (g++-13-multilib), C++20 or C++23. The programs run on the host.
+# 32-bit x86 Linux with the host's GCC (g++-13-multilib). The programs run on the host.
 #
-#   cmake -S . -B build/i386 -G Ninja -DXBUFFER_CXX_STANDARD=20 \
-#         -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/linux-i386.cmake
+#   cmake -S . -B build/i386 -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/linux-i386.cmake
 set(CMAKE_SYSTEM_NAME Linux)
 set(CMAKE_SYSTEM_PROCESSOR i386)
 find_program(XBUFFER_I386_CXX NAMES g++-13 g++ REQUIRED)

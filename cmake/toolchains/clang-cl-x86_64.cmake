@@ -1,8 +1,7 @@
 # Windows x64 on Linux with clang-cl and lld-link, and the headers and libraries of MSVC and the Windows SDK, as a
-# Visual Studio build with clang-cl has them. C++20 or C++23.
+# Visual Studio build with clang-cl has them.
 #
-#   cmake -S . -B build/clang-cl -G Ninja -DXBUFFER_CXX_STANDARD=20 \
-#         -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/clang-cl-x86_64.cmake
+#   cmake -S . -B build/clang-cl -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/clang-cl-x86_64.cmake
 #
 # $XBUFFER_MSVC_ROOT (default /opt/msvc) is as in msvc-wine-x86_64.cmake. A case-sensitive file system also needs
 # lowercase names for its headers and libraries (tools/msvc-wine/case_links.py).

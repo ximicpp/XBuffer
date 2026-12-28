@@ -24,8 +24,7 @@ struct Skill { uint32_t id, level; };
 struct Item { uint32_t id; uint32_t number; uint64_t uuid; uint64_t timestamp; };
 struct Position { float x, y, z; };
 struct Equip { uint32_t id; uint32_t number; uint64_t uuid; uint64_t timestamp; uint32_t level; std::vector<float> attributes; };
-// items: a sorted vector, like XBuffer's XMap (flat). The 2024 rivals used std::map,
-// which made them slower; the 2026-11-03 fairness audit moved all std models to flat.
+// items: a sorted vector, like XBuffer's XMap. The 2024 rivals used std::map, which made them slower.
 struct Character {
   uint64_t id; std::string name; uint32_t level; float healthpoint, manapoint, speed; Position pos;
   std::vector<std::pair<uint64_t, Item>> items; std::vector<Position> path; std::vector<float> attributes;
@@ -149,7 +148,7 @@ inline stdm::Character make_character() {
 // One iteration: +1 on 4 scalars, set pos, 4x (append an equip with 8 attributes, drop it),
 // append 8 path points and 1 attribute, insert and erase one item, drop the 8 points and
 // the attribute, -1 on the 4 scalars. The 2024 loop drew 85 mt19937_64 numbers inside the
-// timed loop, which cost about as much as the data work (2026-11-04 rerun: 871 of 890 ns).
+// timed loop, which cost about as much as the data work.
 struct EquipOp { uint32_t id; uint64_t uuid; uint32_t number; uint64_t timestamp; uint32_t level; float attr[8]; };
 struct OpSet {
   float pos[3]; EquipOp equip[4]; float path[8][3]; float attribute; uint64_t key;

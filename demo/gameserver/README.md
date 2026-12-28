@@ -1,7 +1,7 @@
 # Game server demo
 
 A multi-process SLG / MMO back end built on XBuffer, the design of
-[docs/DEPLOYMENT.md](../../docs/DEPLOYMENT.md) section 7: real TCP links, several logic nodes, Redis as the store, and a
+[docs/DEPLOYMENT.md](../../docs/DEPLOYMENT.md#a-game-server): real TCP links, several logic nodes, Redis as the store, and a
 load generator that measures them:
 
 ```
@@ -22,9 +22,8 @@ buffer, the player is changed in place, and its delta is written straight into t
 hand-off on the way and no copy of the delta.
 
 The schema is [`include/gs/game_schema.hpp`](include/gs/game_schema.hpp): one root type per entity
-(`Player`, `City`, `Alliance`), the client `Command`, and the `ConfigTable`. The demo uses the library in
-`include/xbuffer/` ([its interface](../../docs/rewrite/API.md)) with the extensions `transact`, `delta`,
-`handshake` and `evolution`.
+(`Player`, `City`, `Alliance`), the client `Command`, and the `ConfigTable`. The demo uses the
+extensions `transact`, `delta`, `handshake` and `evolution` ([docs/API.md](../../docs/API.md)).
 
 ## The four guarantees
 
@@ -372,11 +371,10 @@ the 65,530 mappings that Linux allows a process (`vm.max_map_count`): with 40,00
 
 ## 3. Build, run and operate
 
-The demo sources are in the Git repository, not in the release source archive (which ships only this
-README); build from a checkout. Linux or macOS, with Redis (`redis-server`, `redis-cli`) installed:
+Linux or macOS, with Redis (`redis-server`, `redis-cli`) installed:
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DXBUFFER_CXX_STANDARD=20 -DXBUFFER_BUILD_GAMESERVER_DEMO=ON
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DXBUFFER_BUILD_GAMESERVER_DEMO=ON
 cmake --build build --target gs_logic gs_logic_v1 gs_gateway gs_bot gs_client gs_client_noexc
 # bots, seconds, commands per second per bot, logic nodes, shards per node
 demo/gameserver/tools/run_demo.sh build/bin/Release 1000 30 10 2 4
@@ -412,7 +410,7 @@ and the client core's unit tests with the real MSVC on Linux (`cl.exe` under win
 that `.exe` against the Linux servers in `BIN_DIR`. On Windows itself:
 
 ```sh
-cmake -S . -B build -DXBUFFER_CXX_STANDARD=20 -DXBUFFER_BUILD_GAMESERVER_DEMO=ON
+cmake -S . -B build -DXBUFFER_BUILD_GAMESERVER_DEMO=ON
 cmake --build build --config Release --target gs_client_noexc
 ```
 

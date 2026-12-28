@@ -1,5 +1,5 @@
 // XString: text inside a buffer. Up to 10 characters lie in the record itself, longer ones in a block of the message.
-// docs/rewrite/API.md, "Containers", has the rules that all four containers share.
+// docs/API.md, "Containers", has the rules that all four containers share.
 #pragma once
 
 #include <xbuffer/format.hpp>

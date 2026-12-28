@@ -3,7 +3,7 @@
 
 // The C interface of the native library under the C# version (csharp/README.md): one library for every message type, which
 // the generated C# code describes when the program starts. Internal to the C# package, whose Native.cs and XControl.cs hold
-// the same functions and layouts. What a call does is what the C++ call that it names does; docs/rewrite/API.md.
+// the same functions and layouts. What a call does is what the C++ call that it names does; docs/API.md.
 
 #include <stdint.h>
 

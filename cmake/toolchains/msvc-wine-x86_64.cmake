@@ -1,8 +1,7 @@
-# Windows x64 on Linux with the real MSVC compiler (cl.exe, link.exe, lib.exe) under wine, C++20 or C++23.
+# Windows x64 on Linux with the real MSVC compiler (cl.exe, link.exe, lib.exe) under wine.
 # tools/msvc-wine starts it and translates the paths between the two sides.
 #
-#   cmake -S . -B build/msvc -G Ninja -DXBUFFER_CXX_STANDARD=20 \
-#         -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/msvc-wine-x86_64.cmake
+#   cmake -S . -B build/msvc -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/msvc-wine-x86_64.cmake
 #
 # $XBUFFER_MSVC_ROOT (default /opt/msvc) has VC/Tools/MSVC/<version> and Windows Kits/10, as Visual Studio installs
 # them (tools/msvc-wine/fetch_msvc.py gets them); the newest version of each is used.

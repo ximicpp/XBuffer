@@ -267,7 +267,7 @@ std::uint32_t pack_message(const std::byte* root, std::byte* out, const Table& t
 
 // ---------------------------------------------------------------- inspect
 
-// Steps 2 to 5 of the table in docs/rewrite/API.md, "Receiving": all that a trusted link checks.
+// Steps 2 to 5 of the table in docs/API.md, "Receiving": all that a trusted link checks.
 XBUFFER_INLINE XErrc inspect_header(XBytes message, const Table& table, std::size_t limit) noexcept {
     if (message.size() < sizeof(Header)) {
         return XErrc::damaged;

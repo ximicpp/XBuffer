@@ -1,5 +1,5 @@
 // XMap: entries inside a buffer, in the order of their keys. An entry that comes or goes ends the references to the others.
-// docs/rewrite/API.md, "Containers", has the rules that all four containers share.
+// docs/API.md, "Containers", has the rules that all four containers share.
 #pragma once
 
 #include <xbuffer/content.hpp>

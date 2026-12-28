@@ -1,6 +1,6 @@
 // The description of a type: the macros that write it, its kinds, fields and offsets, and the fingerprint made of it.
 // XBUFFER_RECORD and the C++26 reflection header fill the same description.
-// docs/rewrite/FINGERPRINT.md says what a record may contain and spells the fingerprint out byte by byte.
+// docs/FINGERPRINT.md says what a record may contain and spells the fingerprint out byte by byte.
 #pragma once
 
 #include <xbuffer/config.hpp>

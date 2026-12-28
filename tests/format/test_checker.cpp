@@ -1,4 +1,4 @@
-// The checker against the examples of docs/rewrite/FINGERPRINT.md, messages written by hand, and itself.
+// The checker against the examples of docs/FINGERPRINT.md, messages written by hand, and itself.
 #include "random_messages.hpp"
 
 #include <cstdio>

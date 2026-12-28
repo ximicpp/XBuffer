@@ -4,7 +4,7 @@ using System.Runtime.CompilerServices;
 namespace XBufferNet {
     // The entries of a map in the order of their keys, which is that of C++: numbers and enums by value, strings by bytes. They
     // lie in this order themselves; or, in a map whose values have containers, signposts in front of the block do: each has the
-    // key, or its first 8 bytes, and at its end the distance from the first entry to its own. docs/rewrite/API.md, "Maps".
+    // key, or its first 8 bytes, and at its end the distance from the first entry to its own. docs/API.md, "Maps".
     internal readonly unsafe struct XSorted {
         readonly byte* data;        // the first entry in the block
         readonly byte* first;       // where the first key is found

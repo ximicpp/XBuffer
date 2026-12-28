@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The fingerprints of the examples in fingerprints.cpp, computed from docs/rewrite/FINGERPRINT.md alone.
+"""The fingerprints of the examples in fingerprints.cpp, computed from docs/FINGERPRINT.md alone.
 
 usage: fingerprints.py > fingerprints.inc    (what the C++ and C# implementations are compared with)
        fingerprints.py --bytes [NAME...]     (the bytes that go into each hash)

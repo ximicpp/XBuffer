@@ -1,5 +1,5 @@
 // Running out of memory: every allocation of the library fails once, then the heap is empty for longer times. No content is
-// lost, every call returns what docs/rewrite/API.md says, and everything works again once there is memory.
+// lost, every call returns what docs/API.md says, and everything works again once there is memory.
 //
 //   test_no_memory [SEED [SCOPES]]
 #include "heap.hpp"

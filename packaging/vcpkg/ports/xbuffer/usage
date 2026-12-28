@@ -1,6 +1,9 @@
 xbuffer provides CMake targets:
 
   find_package(XBuffer CONFIG REQUIRED)
-  target_link_libraries(main PRIVATE XBuffer::xbuffer)
+  target_link_libraries(main PRIVATE XBuffer::core)
 
-  #include <xbuffer.hpp>
+  #include <xbuffer/xbuffer.hpp>
+
+The extensions are targets of their own: XBuffer::transact, XBuffer::delta, XBuffer::handshake,
+XBuffer::evolution, XBuffer::fixed, XBuffer::untyped, XBuffer::csharp and XBuffer::big_endian.

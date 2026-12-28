@@ -28,7 +28,7 @@ export WINEDEBUG=${WINEDEBUG:--all}
 log() { printf '[windows-client %s] %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; }
 
 log "configure: MSVC C++20 under wine ($BUILD)"
-cmake -S "$REPO" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DXBUFFER_CXX_STANDARD=20 \
+cmake -S "$REPO" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_TOOLCHAIN_FILE="$REPO/cmake/toolchains/msvc-wine-x86_64.cmake" \
     -DXBUFFER_BUILD_GAMESERVER_DEMO=ON >"$BUILD.configure.log" 2>&1 ||
     { tail -n 30 "$BUILD.configure.log" >&2; exit 1; }

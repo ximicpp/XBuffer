@@ -1,7 +1,7 @@
 // Hosts with the highest byte first, such as IBM Z. A buffer there has its numbers in the order of the host, so a program
 // reads and writes them as anywhere. The numbers of a message on its way have their lowest byte first: to_little_endian()
 // converts the bytes before they are sent, to_host_order() those that have arrived. On all other hosts both do nothing.
-// docs/rewrite/API.md, "Big-endian hosts".
+// docs/API.md, "Big-endian hosts".
 #pragma once
 
 #include <xbuffer/format.hpp>

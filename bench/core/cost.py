@@ -90,9 +90,9 @@ class Report:
         print(f"{name:28}" + "".join(f"{v:>12}" for v in values) + ("  OVER" if bad else ""), flush=True)
 
 
-def execute(command, **options):
+def execute(command, check=True, **options):
     result = subprocess.run([str(c) for c in command], capture_output=True, text=True, **options)
-    if result.returncode != 0:
+    if check and result.returncode != 0:
         sys.exit(f"{' '.join(map(str, command))}\n{(result.stderr or result.stdout)[-3000:]}")
     return result.stdout
 

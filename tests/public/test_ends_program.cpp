@@ -1,4 +1,4 @@
-// What ends the program: docs/rewrite/API.md says so where it does. Each case runs in a process of its own, and the test looks
+// What ends the program: docs/API.md says so where it does. Each case runs in a process of its own, and the test looks
 // at what it wrote to stderr: one line of the library, and nothing of what comes after the mistake.
 //
 //   test_ends_program [CASE]

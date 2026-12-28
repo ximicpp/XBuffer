@@ -1,5 +1,5 @@
 // XBuffer: one message that lies in memory the way it is sent. edit() changes it, read() reads it, borrow() and pack()
-// send it. docs/rewrite/API.md has the table of what every call does in every state of a buffer.
+// send it. docs/API.md has the table of what every call does in every state of a buffer.
 #pragma once
 
 #include <xbuffer/layout.hpp>

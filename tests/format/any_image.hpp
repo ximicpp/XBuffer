@@ -1,4 +1,4 @@
-// Writes images that follow the rules of docs/rewrite/FORMAT.md but look unlike those of the library: blocks in any order with
+// Writes images that follow the rules of docs/FORMAT.md but look unlike those of the library: blocks in any order with
 // free ones between them, any capacity, short strings in blocks, entries of maps in any order, and anything in the bytes about
 // which the format says nothing. A trusted receiver has to take them all. Like checker.hpp it shares no code with the library.
 #pragma once

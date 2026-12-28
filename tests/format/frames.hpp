@@ -1,4 +1,4 @@
-// The smaller things that programs exchange, written from docs/rewrite/FORMAT.md alone like checker.hpp: fixed messages, the
+// The smaller things that programs exchange, written from docs/FORMAT.md alone like checker.hpp: fixed messages, the
 // hello of the handshake, and the frames of deltas. The names in brackets are those of the rules there.
 #pragma once
 

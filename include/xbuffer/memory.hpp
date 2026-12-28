@@ -1,5 +1,5 @@
 // Where memory comes from: the heap, a piece that each thread keeps for its next edit(), and a reserve for bad times. The only
-// place that calls the heap. docs/rewrite/API.md, "Memory", has the order in which they are asked.
+// place that calls the heap. docs/API.md, "Memory", has the order in which they are asked.
 #pragma once
 
 #include <xbuffer/config.hpp>

@@ -17,7 +17,7 @@
 #include <utility>
 #include <vector>
 
-#include "../../xbuffer_version.hpp"
+#include <xbuffer/version.hpp>
 
 #if defined(__x86_64__) || defined(__i386__)
 #define XC_X86 1

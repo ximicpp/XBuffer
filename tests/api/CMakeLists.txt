@@ -1,5 +1,5 @@
 # The interface of include/xbuffer/: every header by itself, programs written against it, the fingerprints of
-# docs/rewrite/FINGERPRINT.md, and what must not compile. Everything here is compiled and nothing is linked.
+# docs/FINGERPRINT.md, and what must not compile. Everything here is compiled and nothing is linked.
 set(extensions XBuffer::transact XBuffer::delta XBuffer::handshake XBuffer::evolution XBuffer::fixed XBuffer::untyped
     XBuffer::big_endian XBuffer::csharp)
 

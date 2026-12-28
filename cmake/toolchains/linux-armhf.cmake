@@ -1,8 +1,7 @@
-# 32-bit Linux (ARMv7, hard float) with the distribution's GCC (g++-arm-linux-gnueabihf), C++20 or C++23. The programs
+# 32-bit Linux (ARMv7, hard float) with the distribution's GCC (g++-arm-linux-gnueabihf). The programs
 # are static, and CTest runs them through qemu-arm.
 #
-#   cmake -S . -B build/armhf -G Ninja -DXBUFFER_CXX_STANDARD=20 \
-#         -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/linux-armhf.cmake
+#   cmake -S . -B build/armhf -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/linux-armhf.cmake
 set(CMAKE_SYSTEM_NAME Linux)
 set(CMAKE_SYSTEM_PROCESSOR arm)
 find_program(XBUFFER_ARMHF_CXX NAMES arm-linux-gnueabihf-g++ REQUIRED)

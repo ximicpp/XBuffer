@@ -49,4 +49,3 @@ message ViewDelta {
   repeated ViewUnit upserts = 7; repeated int32 removed = 8;
   repeated ViewMarch marches = 9; repeated int32 removed_marches = 10; repeated Tile tiles = 11;
 }
-message ShardState { int32 shard_id = 1; int64 tick = 2; int32 width = 3; repeated Tile tiles = 4; repeated City cities = 5; repeated March marches = 6; }

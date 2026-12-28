@@ -1,5 +1,5 @@
 // What the core offers to extensions: buffers and scopes without their C++ type. No application includes this.
-// docs/rewrite/API.md, "Hooks", says which extension uses what. The description of types is in type.hpp, the structs of the
+// docs/API.md, "Hooks", says which extension uses what. The description of types is in type.hpp, the structs of the
 // message in format.hpp, and content without its C++ type in ext/untyped_content.hpp.
 #pragma once
 

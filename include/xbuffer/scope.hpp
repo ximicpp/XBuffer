@@ -1,5 +1,5 @@
 // The state of one edit(): which memory its containers take and give back. Old content is never moved while it is open.
-// docs/rewrite/API.md, "Memory", has the rules that a program can see.
+// docs/API.md, "Memory", has the rules that a program can see.
 #pragma once
 
 #include <xbuffer/format.hpp>
