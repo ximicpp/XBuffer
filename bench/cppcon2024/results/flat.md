@@ -4,60 +4,60 @@ Medians of 9 process runs, each the median of its rounds; ns per message or iter
 
 | Library | reused | new |
 | --- | ---: | ---: |
-| xbuffer | 59 (1.0x) | 107 (1.0x) |
-| zpp::bits | 433 (7.4x) | 1,265 (11.8x) |
-| MessagePack | 6,538 (111.4x) | 7,251 (67.5x) |
-| Protocol Buffers | 9,753 (166.2x) | 16,504 (153.7x) |
-| FlatBuffers | 748 (12.8x) | 1,393 (13.0x) |
-| Cap'n Proto | 2,825 (48.1x) | 3,375 (31.4x) |
-| cista raw | 808 (13.8x) | 961 (8.9x) |
-| cista offset | 759 (12.9x) | 970 (9.0x) |
-| xbuffer, compact form and full check | 172 (2.9x) | 249 (2.3x) |
-| FlatBuffers view | 552 (9.4x) |  |
+| xbuffer | 56 (1.0x) | 93 (1.0x) |
+| zpp::bits | 194 (3.5x) | 690 (7.4x) |
+| MessagePack | 4,428 (78.8x) | 4,798 (51.6x) |
+| Protocol Buffers | 6,231 (110.9x) | 8,000 (86.1x) |
+| FlatBuffers | 469 (8.3x) | 873 (9.4x) |
+| Cap'n Proto | 1,378 (24.5x) | 1,627 (17.5x) |
+| cista raw | 588 (10.5x) | 683 (7.4x) |
+| cista offset | 580 (10.3x) | 685 (7.4x) |
+| xbuffer, compact form and full check | 136 (2.4x) | 198 (2.1x) |
+| FlatBuffers view | 373 (6.6x) |  |
 
 ## Read and write in place
 
 | Library | ns |
 | --- | ---: |
-| xbuffer | 174 (1.0x) |
-| zpp::bits, std containers | 380 (2.2x) |
-| MessagePack, std containers | 380 (2.2x) |
-| Protocol Buffers | 614 (3.5x) |
-| FlatBuffers, std containers | 380 (2.2x) |
-| Cap'n Proto, std containers | 380 (2.2x) |
-| cista raw | 276 (1.6x) |
-| cista offset | 318 (1.8x) |
-| xbuffer, bulk calls | 146 (0.8x) |
-| Protocol Buffers, removed messages kept | 100 (0.6x) |
+| xbuffer | 95 (1.0x) |
+| zpp::bits, std containers | 387 (4.1x) |
+| MessagePack, std containers | 387 (4.1x) |
+| Protocol Buffers | 465 (4.9x) |
+| FlatBuffers, std containers | 387 (4.1x) |
+| Cap'n Proto, std containers | 387 (4.1x) |
+| cista raw | 325 (3.4x) |
+| cista offset | 333 (3.5x) |
+| xbuffer, bulk calls | 94 (1.0x) |
+| Protocol Buffers, removed messages kept | 58 (0.6x) |
 
 ## Size
 
 | Library | raw | zstd-3 |
 | --- | ---: | ---: |
-| xbuffer | 3,056 | 2,972 |
+| xbuffer | 3,056 | 2,971 |
 | zpp::bits | 2,916 | 2,926 |
-| MessagePack | 3,542 | 3,391 |
-| Protocol Buffers | 4,095 | 3,802 |
-| FlatBuffers | 3,680 | 3,128 |
-| Cap'n Proto | 3,656 | 3,131 |
-| cista raw | 3,216 | 2,992 |
-| cista offset | 3,216 | 2,992 |
-| xbuffer, compact form | 3,056 | 2,972 |
+| MessagePack | 3,542 | 3,390 |
+| Protocol Buffers | 4,092 | 3,804 |
+| FlatBuffers | 3,680 | 3,139 |
+| Cap'n Proto | 3,656 | 3,129 |
+| cista raw | 3,216 | 2,991 |
+| cista offset | 3,216 | 2,991 |
+| xbuffer, compact form | 3,056 | 2,971 |
 
 ## Tuned layout and loop
 
 | Library | tuned | read and write | send + receive, reused | new | raw | zstd-3 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| xbuffer inline | inline attributes, bulk calls | 104 (1.0x) | 112 (1.0x) | 172 (1.0x) | 4,232 | 3,015 |
-| zpp::bits inline | inline attributes, bulk calls (std containers) | 96 (0.9x) | 433 (3.8x) | 979 (5.7x) | 2,948 | 2,958 |
-| cista raw inline | inline attributes, bulk calls | 72 (0.7x) | 774 (6.9x) | 912 (5.3x) | 3,280 | 2,994 |
-| cista offset inline | inline attributes, bulk calls | 82 (0.8x) | 730 (6.5x) | 906 (5.3x) | 3,280 | 2,994 |
+| xbuffer inline | inline attributes, bulk calls | 70 (1.0x) | 80 (1.0x) | 127 (1.0x) | 4,232 | 3,009 |
+| zpp::bits inline | inline attributes, bulk calls (std containers) | 55 (0.8x) | 161 (2.0x) | 534 (4.2x) | 2,948 | 2,958 |
+| cista raw inline | inline attributes, bulk calls | 52 (0.7x) | 521 (6.5x) | 637 (5.0x) | 3,280 | 2,975 |
+| cista offset inline | inline attributes, bulk calls | 58 (0.8x) | 530 (6.6x) | 634 (5.0x) | 3,280 | 2,975 |
 
 ## XBuffer after the read and write loop, reused buffers
 
 | Row | ns | raw | zstd-3 |
 | --- | ---: | ---: | ---: |
-| xbuffer | 77 | 3,808 | 3,006 |
-| xbuffer checked | 164 | 3,056 | 2,972 |
-| xbuffer inline | 83 | 4,624 | 3,159 |
-| xbuffer inline checked | 137 | 3,120 | 2,975 |
+| xbuffer | 68 | 3,808 | 3,001 |
+| xbuffer checked | 136 | 3,056 | 2,971 |
+| xbuffer inline | 87 | 4,624 | 3,158 |
+| xbuffer inline checked | 102 | 3,120 | 2,972 |
