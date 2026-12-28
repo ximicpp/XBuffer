@@ -109,10 +109,16 @@ template <class F>
     run(i);
 }
 
+// How once() gets the variables of a cell: two registers hold up to two of them, and a function has its variables there. More
+// go by reference. A copy on the stack would be read right after it was written in other pieces, which takes longer than
+// some of the operations.
+template <class F>
+using Passed = std::conditional_t<sizeof(F) <= 2 * sizeof(void*) && std::is_trivially_copyable_v<F>, F, const F&>;
+
 // run(i) for i = 0, 1, ... does `per` operations.
 template <class F>
 void cell(const std::string& name, std::size_t per, F&& run) {
-    static_assert(std::is_trivially_copyable_v<std::decay_t<F>>);   // once() gets a copy
+    using Run = Passed<std::decay_t<F>>;
     if (gMode == Mode::list) {
         std::printf("%s\n", name.c_str());
     }
@@ -123,11 +129,11 @@ void cell(const std::string& name, std::size_t per, F&& run) {
         const std::size_t warm = per > 64 ? 2 : 64;
         const std::size_t runs = per > 64 ? 4 : 256;
         for (std::size_t i = 0; i != warm; ++i) {
-            once(run, i);
+            once<Run>(run, i);
         }
         CALLGRIND_TOGGLE_COLLECT;
         for (std::size_t i = warm; i != warm + runs; ++i) {
-            once(run, i);
+            once<Run>(run, i);
         }
         CALLGRIND_TOGGLE_COLLECT;
         std::printf("%s %zu\n", name.c_str(), runs * per);
@@ -137,7 +143,7 @@ void cell(const std::string& name, std::size_t per, F&& run) {
     const auto time = [&](std::size_t runs) {
         const auto start = Clock::now();
         for (std::size_t i = 0; i != runs; ++i) {
-            once(run, i);
+            once<Run>(run, i);
         }
         return std::chrono::duration<double, std::nano>(Clock::now() - start).count();
     };
