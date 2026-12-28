@@ -23,12 +23,14 @@ struct CycleStats {
     void count(const std::string& key, std::size_t bytes) { auto& t = traffic[key]; ++t.messages; t.bytes += bytes; }
 };
 
-template <class F> void timed(CycleStats& st, const std::string& key, F&& f) {
+// Written as in the program of 2.x that server.py compares with: a compiler lays out what lies between the two readings of
+// the clock by what is around them, and that alone changed messages of 40 ns by 15%.
+template <class F> void timed(CycleStats& st, const char* key, F&& f) {
     const auto start = std::chrono::steady_clock::now();
     f();
-    const auto end = std::chrono::steady_clock::now();
-    st.ns[key] += std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count();
+    st.ns[key] += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
 }
+template <class F> void timed(CycleStats& st, const std::string& key, F&& f) { timed(st, key.c_str(), f); }
 
 // The storage process checks the player that it receives and keeps the bytes. A format whose check needs no objects of the
 // game (the Verifier of FlatBuffers, the parser of Protocol Buffers) runs only that. The others decode, which is their check.
