@@ -371,8 +371,7 @@ the 65,530 mappings that Linux allows a process (`vm.max_map_count`): with 40,00
 
 ## 3. Build, run and operate
 
-The demo sources are in the Git repository, not in the release source archive (which ships only this
-README); build from a checkout. Linux or macOS, with Redis (`redis-server`, `redis-cli`) installed:
+Linux or macOS, with Redis (`redis-server`, `redis-cli`) installed:
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DXBUFFER_BUILD_GAMESERVER_DEMO=ON
