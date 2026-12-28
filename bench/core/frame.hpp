@@ -20,6 +20,7 @@
 #include <random>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -101,9 +102,17 @@ inline void size(const std::string& name, std::size_t bytes) {
     }
 }
 
+// Each run is a function of its own, as in a program that calls edit() where it handles an event. In one loop with all other
+// cells of a program GCC prepares a part of edit() before the loop, or does not, depending on what else the program measures.
+template <class F>
+[[gnu::noinline]] void once(F run, std::size_t i) {
+    run(i);
+}
+
 // run(i) for i = 0, 1, ... does `per` operations.
 template <class F>
 void cell(const std::string& name, std::size_t per, F&& run) {
+    static_assert(std::is_trivially_copyable_v<std::decay_t<F>>);   // once() gets a copy
     if (gMode == Mode::list) {
         std::printf("%s\n", name.c_str());
     }
@@ -114,11 +123,11 @@ void cell(const std::string& name, std::size_t per, F&& run) {
         const std::size_t warm = per > 64 ? 2 : 64;
         const std::size_t runs = per > 64 ? 4 : 256;
         for (std::size_t i = 0; i != warm; ++i) {
-            run(i);
+            once(run, i);
         }
         CALLGRIND_TOGGLE_COLLECT;
         for (std::size_t i = warm; i != warm + runs; ++i) {
-            run(i);
+            once(run, i);
         }
         CALLGRIND_TOGGLE_COLLECT;
         std::printf("%s %zu\n", name.c_str(), runs * per);
@@ -128,7 +137,7 @@ void cell(const std::string& name, std::size_t per, F&& run) {
     const auto time = [&](std::size_t runs) {
         const auto start = Clock::now();
         for (std::size_t i = 0; i != runs; ++i) {
-            run(i);
+            once(run, i);
         }
         return std::chrono::duration<double, std::nano>(Clock::now() - start).count();
     };

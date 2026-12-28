@@ -40,6 +40,9 @@ with an error when a cell is over its limit. It needs Python 3.11.
   place that the linker finds for it. A cell over its limit is measured two more times, with two other alignments, and the
   middle one of the three counts; if the cell stays unsteady, only when all three are over. These cells come last in the
   table.
+- Each run of a cell is one call of a function that is not inlined, as in a server that calls `edit()` where it handles an event.
+  When the runs were inlined into the loop that measures them, GCC prepared a part of `edit()` before the loop, or did not,
+  depending on the other cells of the program. That made small changes with the new library up to 3 ns faster than one call is.
 - `count` switches `rep movsb` off, which callgrind would count as one instruction per byte.
 - The cells `one.*` make one change per `edit()`. For them glibc keeps the heap it has: a program that has nothing else on
   its heap otherwise measures the page faults of returning its end to the system.
