@@ -89,7 +89,7 @@ def start(options, contenders, mode, *arguments, core=None, heap=None):
     programs, forms = zip(*(CONTENDERS[name] for name in contenders))
     program = options.out / f"slg-{programs[0]}"
     environment = {**os.environ, **CASES, **({"LD_PRELOAD": str(heap)} if heap else {})}
-    pin = [] if core is None else ["taskset", "-c", core]
+    pin = ["taskset", "-c", core] if core is not None and shutil.which("taskset") else []  # macOS has no taskset
     return cost.execute([*pin, program, "--mode", mode, "--formats", ",".join(forms), *arguments], env=environment)
 
 
