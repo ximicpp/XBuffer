@@ -95,12 +95,13 @@ XBUFFER_NOINLINE std::byte* pack_map(const Handle& source, std::byte* to, std::b
     return out + bytes;
 }
 
+constexpr bool is_same(const Table* a, const Table* b) { return XBUFFER_IS_CONSTANT(a == b) && a == b; }
 // The first container that differs from this one only in its place.
 constexpr std::size_t first_like(const Table& table, std::size_t slot) {
     const Contents& same = table.slots[slot].contents;
     std::size_t i = 0;
-    while (table.slots[i].contents.kind != same.kind || table.slots[i].contents.element != same.element ||
-           table.slots[i].contents.value != same.value) {
+    while (table.slots[i].contents.kind != same.kind || !is_same(table.slots[i].contents.element, same.element) ||
+           !is_same(table.slots[i].contents.value, same.value)) {
         ++i;
     }
     return i;

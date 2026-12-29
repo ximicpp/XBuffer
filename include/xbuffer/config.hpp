@@ -58,11 +58,14 @@
 #define XBUFFER_INLINE_LAMBDA
 #endif
 
-// Starts to load the cache line at an address, which can be any.
+// Starts to load the cache line at an address, which can be any. Whether the compiler can compute a value: to GCC with
+// -fsanitize=undefined it is no constant that two objects have different addresses.
 #if defined(__GNUC__) || defined(__clang__)
 #define XBUFFER_PREFETCH(ADDRESS) __builtin_prefetch(ADDRESS)
+#define XBUFFER_IS_CONSTANT(VALUE) __builtin_constant_p(VALUE)
 #else
 #define XBUFFER_PREFETCH(ADDRESS) static_cast<void>(ADDRESS)
+#define XBUFFER_IS_CONSTANT(VALUE) true
 #endif
 
 // Files that were compiled with different values do not link: LNK2038, or a symbol that is there twice. Apple's linker does not
