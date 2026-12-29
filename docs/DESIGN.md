@@ -7,8 +7,8 @@ a C++ core, and for servers that spend most of their time on passing whole messa
 
 The core, [FORMAT.md](FORMAT.md) and [FINGERPRINT.md](FINGERPRINT.md) are those of this version. Until its part of the
 [plan](#13-the-plan) has replaced it, everything else in this branch, some tests, the demo and the other documents, is still
-what `rewrite/core` has, and is not built. [explore/offsets](../explore/offsets/README.md) has the prototype
-that this design was tried with, and all measurements behind it.
+what `rewrite/core` has, and is not built. The prototype that this design was tried with, and all measurements behind it, are
+in the history of this branch, `explore/offsets` in 5de0b1cb.
 
 ## 1. What it has to do
 
@@ -215,9 +215,9 @@ The second window is there because a new message is filled exactly in its last p
 of 2.x to fill and send, with it 0.97.
 
 **Blocks.** A block comes from the chain of dead blocks of its size, or from the end. Chains: one for each size up to 256 bytes,
-then for sizes from 2^n and 1.5 * 2^n on. Their heads live in the buffer object and the links in the dead blocks, neither is in
+then one for each factor of 4, of which the first 8 blocks are looked at. Their heads live in the buffer object and the links in the dead blocks, neither is in
 the format; a message that arrives has no chains, and its dead bytes come back with the next tidying. The last block goes back
-to the end. The end of a list that is the last block grows where it is. In messages for players a block with room is filled with
+to the end. A list or a map that is the last block grows where it is. In messages for players a block with room is filled with
 zeros when it is taken, and a dead one as soon as it is dead, so that no form contains old content.
 
 **Tidying** lays the content out again without dead blocks. Blocks of 64 bytes or more that had room keep some: an eighth of
@@ -236,9 +236,11 @@ content took 15.8 MB after a million changes, because dead blocks wait by size a
 
 **Records that are dropped.** `unit = Unit{}` and a record that goes out of scope take their blocks with them, and nobody counts
 these as dead. So the destructor of a handle that still has a block adds one to an atomic counter of the program; whoever
-reaches a message from C++, `from()` included, puts the address of this counter into the control block, for the calls of C#.
-`borrow()`, `next()` and `tidy()` walk through the content and count what is alive if the counter, or its address, has changed
-and one of these holds: the bytes in use, `end - dead`, are more than 1 KB above 5/4 of the last count; the message is over its
+reaches a message from C++, `from()` included, puts the address of this counter into the control block, for the calls of C#. If
+two shared libraries have a counter each and both change a message, it is counted from then on as if a record had been dropped
+every time. That is noticed when a library comes in after a `borrow()` or `next()`, and in messages for players always.
+`borrow()`, `next()` and `tidy()` walk through the content and count what is alive if the counter has changed and one of these
+holds: the bytes in use, `end - dead`, are more than 1 KB above 5/4 of the last count; the message is over its
 limit; it is for players. The last count is made when a message arrives or is tidied. Without the second condition one dropped
 record made every message of the program count itself, and `rich.hop` took 2.2 times as long; with it nothing, and a message
 with 552 bytes of content, whose record is dropped in every round, stays at 680 bytes instead of growing to 2.4 MB. Filling,
@@ -250,7 +252,8 @@ time, and the memory of a received object is 0.90 of 2.x, of a small one 0.71, o
 
 **Zeros.** In messages for players everything that is no longer content is zeroed at once, as
 [API.md](API.md#messages-exchanged-with-players) says: dead blocks, removed elements, the tail of a shortened text, the value
-that a map has given up, and room when it is taken. A message with dropped records is tidied before its bytes go anywhere.
+that a map has given up, and room when it is taken. A message with dropped records is tidied before its bytes go anywhere; if
+there is no memory for that, it is not given out, also not by the next call.
 
 In all other messages nobody clears new room, unlike on `rewrite/core`: it would cost 4 to 7% where messages are filled
 (`rich.new_fill_send`, GCC, 1.11 instead of 1.04 of 2.x). **So what `borrow()` and the frames of deltas give for a type without
@@ -261,8 +264,8 @@ nothing to report.
 
 **Who gives the memory.** The buffer carries a pointer to a table of three functions (take, grow, give back), set by the side
 that made it. Whoever changes the message uses them, so the two sides can have different C++ runtimes. Behind them is
-[memory.hpp](../include/xbuffer/memory.hpp) with its memory handler and limits, unchanged: without memory a change ends the
-program, and calls that can fail return `no_memory`.
+[memory.hpp](../include/xbuffer/memory.hpp) with its memory handler, unchanged: without memory a change ends the program, and
+calls that can fail return `no_memory`. The 64 KB that each program has in reserve go to one piece as a whole.
 
 ### Rules for the code of this part
 
@@ -272,9 +275,14 @@ All of them were measured, and none is obvious from the source:
   times as slow. The same for a `Room`.
 - The slow way of a push must be a call that finishes the push. If it comes back into the fast way, the compiler keeps `size`
   and the address in memory instead of registers.
-- Fields of the buffer have types that no field of a program has (the prototype uses `char32_t` and an enum), or every write
+- Fields of the buffer have types that no field of a program has (`char32_t` and enums), or every write
   into the message makes the compiler read them again.
-- What is rare goes into one function that is not inlined.
+- What is rare goes into one function that is not inlined, and the usual way ends with a jump into it, so that it saves no
+  registers.
+- Two fields of 8 bytes that are read together must not stand side by side if one was written a moment before: GCC reads both
+  with one load of 16.
+- What lies between the first and the last piece takes 4 times as long to change, so a small message gets a second piece that is
+  large for it.
 
 ## 5. C++
 
@@ -403,7 +411,7 @@ A release build ends the program when an offset lies outside of the message, and
 
 **Code for each type.** Only what runs in a round is made for each type: reading, pushes, `pack()`, the check. Tidying,
 `copy()`, giving back what is below an element, counting and debug checks go through the table of the type (`image::Type`, as on
-`rewrite/core`). One more message type may add 16 KB of code (`limits.toml`), and 12 KB is the aim; the prototype, which has no
+`rewrite/core`). One more message type may add 16 KB of code (`limits.toml`), and 12 KB is the aim; the prototype, which had no
 tables, needs 19.6 KB, `rewrite/core` 9.9 KB.
 
 ## 6. C sharp
@@ -549,26 +557,24 @@ What a server does with a message that it receives, changes a little and sends o
 
 ## 11. Speed
 
-The cells of `bench/core` that the prototype has above their limits, which is where the work is. GCC / Clang, against 2.x,
-x86-64 in the cloud:
+`python3 bench/core/compare.py` compares each cell of `bench/core` with 2.x. This version is ahead with whole messages (0.65
+to 0.95), with single changes (`small.edit*`, `one.*`: 0.2 to 0.8, because no scope opens), with finding a key and with
+everything that moves records (0.05 to 0.8). These cells are above their limits, x86-64 in the cloud, medians of 5 pairs of runs:
 
-| | Limit | Prototype | `rewrite/core` | What is known |
-| --- | --- | --- | --- | --- |
-| Find a key, Clang (`keys.find*`, `records.find*`) | 1.05 | 1.4 to 2.0 | 0.5 to 0.8 | as many instructions as `rewrite/core`; its search steps in bytes ([keys.hpp](../include/xbuffer/keys.hpp)), so take over that one |
-| Walk through records in order | 1.05 | 1.3 to 1.6; 1.05 with 10,000 | 1.0 | the walk carries key, value and step; for records it can go along the values alone |
-| Walk after changes out of order | 1.50 | 1.5 to 1.7 | 1.0 to 1.5 | the place of each value has to be looked up |
-| `flat.fill`, `flat.fill_grow` | 1.10 | 1.2 to 1.6 | 0.6 to 1.0 | fewer instructions than before the last change, but slower; not explained |
-| `flat.rw` | 1.05 | 1.1 to 1.2 | 0.9 to 1.0 | lists of 1 to 5 elements that grow: look at the first growth, 0 to 4 elements |
-| `vector.append`, `vector.refill` | 1.10 | 1.0 to 1.4 | 1.0 to 1.1 | append is a loop over few numbers through `memcpy()`; push loads two bounds |
-| `string.assign_short`, `map.walk_texts` | 1.10, 1.05 | 1.0 to 1.3 | 0.6 to 0.9 | a text in the handle is found by bit 1, one branch more than a distance |
-| `map.change_record`, GCC; `rich.new_fill_send` | 1.05, 1.02 | 1.11; 1.03 | 0.95; 0.9 | |
+| | Limit | GCC / Clang | Why |
+| --- | --- | --- | --- |
+| `buffer.copy` | 1.10 | 1.37 / 1.41 | copies all that is in use, and this object, filled without `reserve()`, has 12 KB of dead blocks next to 27 KB of content; 0.92 after a `borrow()` |
+| `flat.rw` | 1.05 | 1.14 / 1.10 | 32 numbers appended one by one to lists of 8, each of which looks at the two bounds of a handle |
+| `flat.fill_grow` | 1.10 | 1.27 / 1.02 | a map that grows moves its values, which stand behind its keys |
+| `keys.find_text_16`, `keys.find_16` and `_64` | 1.05 | 1.09, 0.5 / 1.09, 1.16 | |
+| `records.walk_ordered_20` to `_1000` | 1.05 | 1.22 to 1.14 / 1.0 | keys and values are apart: one more instruction for each record |
+| `map.walk_texts`, `read.texts_16` | 1.05 | 1.05, 0.85 / 1.43, 1.15 | |
+| `map.change_record`, `numbers.pack` | 1.05 | 1.28, 1.15 / 0.84, 0.61 | |
+| `string.compare`, `vector.refill` | 1.10 | 1.11, 1.15 / 1.12, 1.07 | |
+| `crowd.walk_items`, `one.keys_1k` | 1.10 | 1.06, 0.88 / 1.16, 1.17 | |
 
-The other 60 cells are within their limits. `memory.cpp` was not run, and `transact.*` and `delta.*` came with
-[part 4](#13-the-plan). This version is ahead with
-whole messages (0.6 to 0.8), with single changes (`small.edit*`, `one.*`: 0.2 to 0.5, because no scope opens) and with
-everything that moves records. It is behind where a loop does nothing but follow handles: each one costs a comparison and an
-addition that a distance does not need, some tenths of a nanosecond. A cell where that is all of the difference will stay above
-its limit and is for the owner to decide, with the number.
+A cell where a loop does nothing but follow handles stays above its limit, because each one costs a comparison and an addition
+that a distance does not need, some tenths of a nanosecond. It is for the owner to decide, with the number.
 
 C# has to be at least as fast as C# on `rewrite/core` in every cell of [Bench.cs](../csharp/tests/bench/Bench.cs). So far, with
 20 / 1,000 units, the best of ten runs on the cloud machine:
@@ -589,9 +595,6 @@ C# has to be at least as fast as C# on `rewrite/core` in every cell of [Bench.cs
 
 A transaction that changes one number takes 75 ns with 20 units and with 1,000. If it is one of the sender, making and applying the
 delta of 1,000 units takes 250 ns with it, and 1,500 ns without.
-
-The prototype had 0.77 and 0.84 for receiving and reading, but its units were 28 bytes long and those of the library 36, with the
-bytes that they keep for later versions. With the same units it has 0.90 and 0.89.
 
 Judge a change by its instructions first and by its time in many places second: this machine has minutes in which everything
 takes 1.3 times as long. Public numbers come from an Apple M4 only.
@@ -636,8 +639,8 @@ containers on this branch (`type`, `config`, `status`, `memory`, `layout`, `keys
 - *Then* memory and containers, then the forms (`pack`, check, tidying, copy, receiving), then the debug checks, then the cells
   of section 11. It moves the tests that it needs itself.
 - Done: `tests/public` for buffers, containers, maps, receiving and damaged messages passes; every cell within its limit or
-  decided; at most 7,000 lines, 800 in a file (5,000 should do). The prototype is removed.
-- Built so far: everything but the speed of section 11. `space.hpp` has the control block, `blocks.hpp` the pieces and the
+  decided; at most 7,000 lines, 800 in a file. The prototype is removed.
+- Built so far: everything but the last cells of section 11, and about 200 lines are too many. `space.hpp` has the control block, `blocks.hpp` the pieces and the
   chains. `content.hpp`, `entries.hpp` and `message.hpp` are what C# and Python call too, with `walk.hpp` for the walks along the
   tables, `search.hpp` for keys and `check.hpp` for messages that are not trusted. `pack.hpp` is the same walk made for each type.
   `debug.hpp` is the ledger: only debug builds of the C++ interface start one, and every build works with it. `string`, `vector`,

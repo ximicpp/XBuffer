@@ -123,32 +123,23 @@ XBUFFER_INLINE std::byte* last_not_above(std::byte* first, std::uint32_t count, 
     return place;
 }
 
-// Is every key larger than the one before it? Not for strings, see compare_keys().
+// Is every key larger than the one before it?
 template <class I>
-bool ascending_numbers(const std::byte* first, std::uint32_t count, std::uint32_t stride) noexcept {
-    I before = load<I>(first);
-    for (const std::byte* at = first; --count != 0;) {
-        at += stride;
-        const I next = load<I>(at);
-        if (!(before < next)) {
+bool ascending_numbers(const std::byte* first, std::uint32_t count) noexcept {
+    const auto is_below_next = [&](std::size_t i) XBUFFER_INLINE_LAMBDA {
+        return load<I>(first + i * sizeof(I)) < load<I>(first + (i + 1) * sizeof(I));
+    };
+    for (; count > 4; count -= 4, first += 4 * sizeof(I)) {
+        if (!(is_below_next(0) && is_below_next(1) && is_below_next(2) && is_below_next(3))) {
             return false;
         }
-        before = next;
+    }
+    for (; count > 1; --count, first += sizeof(I)) {
+        if (!is_below_next(0)) {
+            return false;
+        }
     }
     return true;
-}
-template <const Type& KEY>
-bool ascending_keys(const std::byte* first, std::uint32_t count, std::uint32_t stride) noexcept {
-    if constexpr (KEY.kind == Kind::record) {
-        for (; --count != 0; first += stride) {
-            if (compare_keys<KEY>(first, first + stride) >= 0) {
-                return false;
-            }
-        }
-        return true;
-    } else {
-        return ascending_numbers<IntegerOf<KEY.size, is_signed(KEY)>>(first, count, stride);
-    }
 }
 
 // ---------------------------------------------------------------- the order of the keys, by their description
@@ -189,7 +180,7 @@ XBUFFER_NOINLINE int compare_any_keys(const Type& key, const std::byte* a, const
 // Not for strings.
 XBUFFER_NOINLINE bool keys_ascend(const Type& key, const std::byte* first, std::uint32_t count) noexcept {
     if (key.kind != Kind::record) {
-        return with_integer(key, [&]<class I>() { return ascending_numbers<I>(first, count, sizeof(I)); });
+        return with_integer(key, [&]<class I>() { return ascending_numbers<I>(first, count); });
     }
     for (; --count != 0; first += key.size) {
         if (compare_any_keys(key, first, first + key.size) >= 0) {

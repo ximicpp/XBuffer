@@ -45,22 +45,12 @@ T* take_constants(std::size_t count) noexcept {
 
 // contents_of() in layout.hpp, for a type that is known only now.
 inline Contents made_contents(const Type& container) noexcept {
-    constexpr MapShape NO_MAP{0, 0, false};
     if (container.kind == Kind::string) {
-        return {Kind::string, true, NO_MAP, 1, &NO_KEY, &NO_ELEMENTS, nullptr};
+        return TEXT;
     }
     const Table& elements = made_of(*container.element).table;
-    if (container.kind != Kind::map) {
-        return {Kind::vector, elements.slot_count == 0, NO_MAP, container.element->size, &NO_KEY, &elements, nullptr};
-    }
-    const Table& values = made_of(*container.value).table;
-    return {Kind::map,
-            elements.slot_count + values.slot_count == 0,
-            shape_of(*container.element, *container.value, values.slot_count != 0),
-            container.element->size,
-            container.element,
-            &elements,
-            &values};
+    return container.kind != Kind::map ? list_of(*container.element, elements)
+                                       : map_of(*container.element, elements, *container.value, made_of(*container.value).table);
 }
 
 // What show() finds, like TableParts in layout.hpp.

@@ -86,16 +86,16 @@ void grow(std::size_t count) {
     std::string message;
     {
         Object<model::Character> object(256 * 1024);
-        object.edit([&](model::Character& c) { bench::fill(c, data, true); });
+        object.round([&](auto& m, model::Character& c) { bench::fill(m, c, data, true); });
         object.pack(message);
     }
     Crowd<model::Character> crowd(count, message);
     crowd.report("grow.received");
     for (int round = 0; round != 8; ++round) {
         for (Object<model::Character>& object : crowd.objects()) {
-            object.edit([](model::Character& c) {
-                c.path.emplace_back();
-                c.attributes.push_back(1.0f);
+            object.round([](auto& m, model::Character& c) {
+                m[c.path].emplace_back();
+                m[c.attributes].push_back(1.0f);
             });
         }
     }
@@ -113,14 +113,14 @@ void edits(std::size_t count) {
     std::string message;
     {
         Object<Small> object(64 * 1024);
-        object.edit([&](Small& s) {
+        object.round([&](auto& m, Small& s) {
             s.id = 1;
-            s.name = "a name of a player";
+            m[s.name] = "a name of a player";
             for (std::uint32_t i = 0; i != UNITS; ++i) {
-                model::Unit& unit = s.units.emplace_back();
+                model::Unit& unit = m[s.units].emplace_back();
                 unit.id = i;
-                unit.name = names[i].c_str();
-                s.bag[i * 3] = i;
+                m[unit.name] = names[i].c_str();
+                m[s.bag][i * 3] = i;
             }
         });
         object.pack(message);
@@ -130,42 +130,42 @@ void edits(std::size_t count) {
     for (std::size_t n = count * 50; n != 0; --n) {
         const std::uint64_t drawn = random();
         const auto x = static_cast<std::uint32_t>(drawn >> 32);
-        crowd.objects()[drawn % count].edit([&](Small& s) {
-            const std::uint32_t units = s.units.size(), at = x >> 4;
+        crowd.objects()[drawn % count].round([&](auto& m, Small& s) {
+            const std::uint32_t units = m[s.units].size(), at = x >> 4;
             switch (x % 8) {
                 case 0:
                     if (units < 2 * UNITS) {
-                        model::Unit& unit = s.units.emplace_back();
+                        model::Unit& unit = m[s.units].emplace_back();
                         unit.id = x;
-                        unit.name = names[x >> 8 & 255].c_str();
+                        m[unit.name] = names[x >> 8 & 255].c_str();
                     }
                     break;
                 case 1:
                     if (units > UNITS / 2) {
-                        s.units.pop_back();
+                        m[s.units].pop_back();
                     }
                     break;
                 case 2:
                 case 3:
-                    s.bag[at & 255] = x;
+                    m[s.bag][at & 255] = x;
                     break;
                 case 4:
-                    if (s.bag.size() > 4) {
-                        s.bag.erase((s.bag.begin() + at % s.bag.size())->first);
+                    if (m[s.bag].size() > 4) {
+                        m[s.bag].erase((m[s.bag].begin() + at % m[s.bag].size())->first);
                     }
                     break;
                 case 5:
-                    s.units[at % units].name = names[x >> 16 & 255].c_str();
+                    m[m[s.units][at % units].name] = names[x >> 16 & 255].c_str();
                     break;
                 case 6:
-                    if (s.attributes.size() < 64) {
-                        s.attributes.push_back(1.0f);
+                    if (m[s.attributes].size() < 64) {
+                        m[s.attributes].push_back(1.0f);
                     } else {
-                        s.attributes.clear();
+                        m[s.attributes].clear();
                     }
                     break;
                 default:
-                    s.units[at % units].hp += 1;
+                    m[s.units][at % units].hp += 1;
             }
         });
     }

@@ -105,10 +105,6 @@ constexpr std::size_t first_like(const Table& table, std::size_t slot) {
     }
     return i;
 }
-// The code for a type is written out for each container. Of more than this many, say an array of 300 texts, it is a loop:
-// otherwise a compiler takes minutes, and Clang folds no more than 256.
-constexpr std::uint32_t MANY = 32;
-
 template <const Table& TABLE>
 std::byte* pack_known(const std::byte* from, std::byte* to, std::uint32_t count, std::byte* out, Target& target) noexcept;
 template <const Table& TABLE>

@@ -36,12 +36,25 @@ XBUFFER_INLINE void expects([[maybe_unused]] bool condition, [[maybe_unused]] co
     }
 }
 
+// AddressSanitizer reports who touches bytes that are closed.
+XBUFFER_INLINE void open([[maybe_unused]] void* place, [[maybe_unused]] std::size_t bytes) noexcept {
+#if XBUFFER_POISON
+    __asan_unpoison_memory_region(place, bytes);
+#endif
+}
+XBUFFER_INLINE void close([[maybe_unused]] void* place, [[maybe_unused]] std::size_t bytes) noexcept {
+#if XBUFFER_POISON
+    __asan_poison_memory_region(place, bytes);
+#endif
+}
+
 // The functions of the side that made a buffer. Whoever changes the message uses them, so C++ and C#, or two libraries, can
 // each have a heap of their own. They have to stay loaded as long as the buffer.
 struct MemoryFunctions {
     void* (*take)(std::size_t bytes) noexcept;                 // null: there is none
     void* (*grow)(void* memory, std::size_t bytes) noexcept;   // like realloc(): null changes nothing
     void (*give_back)(void* memory) noexcept;
+    const void* reserve;                                       // what take() gives when the heap has none: a Reserve
 };
 
 // 64 KB that every process has from the start, for one buffer at a time.
@@ -52,7 +65,11 @@ struct Reserve {
 inline constinit Reserve last_reserve{};
 
 XBUFFER_COLD void* take_reserve(std::size_t bytes) noexcept {
-    return bytes <= sizeof(last_reserve.memory) && !last_reserve.taken.exchange(true, std::memory_order_acquire) ? last_reserve.memory : nullptr;
+    if (bytes > sizeof(last_reserve.memory) || last_reserve.taken.exchange(true, std::memory_order_acquire)) {
+        return nullptr;
+    }
+    open(last_reserve.memory, sizeof(last_reserve.memory));
+    return last_reserve.memory;
 }
 
 // The heap of this library, and the reserve when that has none.
@@ -70,7 +87,7 @@ XBUFFER_NOINLINE void give_to_heap(void* memory) noexcept {
         std::free(memory);
     }
 }
-inline constexpr MemoryFunctions HEAP{&take_from_heap, &grow_on_heap, &give_to_heap};
+inline constexpr MemoryFunctions HEAP{&take_from_heap, &grow_on_heap, &give_to_heap, &last_reserve};
 
 inline constinit std::atomic<XMemoryHandler> memory_handler{nullptr};
 
@@ -80,7 +97,7 @@ XBUFFER_NOINLINE void* insist_on_memory(const MemoryFunctions& memory, std::size
     for (;;) {
         for (const std::size_t bytes : {wish, least}) {
             if (void* const found = memory.take(bytes)) [[likely]] {
-                taken = bytes;
+                taken = found != memory.reserve ? bytes : sizeof(Reserve::memory);
                 return found;
             }
         }

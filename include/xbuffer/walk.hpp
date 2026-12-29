@@ -24,10 +24,13 @@ struct Extent {
     std::uint32_t offset;
     std::uint32_t bytes;
 };
+XBUFFER_INLINE Extent extent_with_room(const Handle& handle, const Contents& contents, const std::byte* content) noexcept {
+    return {handle.content() - std::uint32_t{sizeof(Room)},
+            static_cast<std::uint32_t>(bytes_for(contents, room_at(content).capacity, true) + sizeof(Room))};
+}
 XBUFFER_INLINE Extent extent_of(const Windows& windows, const Handle& handle, const Contents& contents) noexcept {
     if (handle.has_room()) {
-        return {handle.content() - std::uint32_t{sizeof(Room)},
-                static_cast<std::uint32_t>(bytes_for(contents, room_at(content_of(windows, handle)).capacity, true) + sizeof(Room))};
+        return extent_with_room(handle, contents, content_of(windows, handle));
     }
     return {handle.content(), static_cast<std::uint32_t>(bytes_for(contents, handle.size, false))};
 }

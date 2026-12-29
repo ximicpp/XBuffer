@@ -219,7 +219,7 @@ template <class T>
 XBUFFER_INLINE T& XVectorAccess<T>::emplace_back() const {
     std::byte* const content = image::content_with_room(mSpace, *mHandle);
     if (content == nullptr) [[unlikely]] {
-        return *image::object_at<T>(image::push_slowly(mSpace, *mHandle, contents(), nullptr));
+        return *::new (static_cast<void*>(image::push_slowly(mSpace, *mHandle, contents()))) T{};
     }
     const std::uint32_t size = mHandle->size;
     mHandle->size = size + 1;
@@ -236,7 +236,7 @@ XBUFFER_INLINE T& XVectorAccess<T>::emplace_back(A&& value) const {
         const T made = image::made_from<T>(std::forward<A>(value));
         std::byte* const content = image::content_with_room(mSpace, *mHandle);
         if (content == nullptr) [[unlikely]] {
-            return *image::object_at<T>(image::push_slowly(mSpace, *mHandle, contents(), &made));
+            return *::new (static_cast<void*>(image::push_slowly(mSpace, *mHandle, contents()))) T(made);
         }
         const std::uint32_t size = mHandle->size;
         mHandle->size = size + 1;
@@ -336,14 +336,11 @@ template <class I, class S>
 void XVectorAccess<T>::append_each(I first, S last) const {
     image::Outgrown old(mSpace);
     if constexpr (std::forward_iterator<I>) {
-        const std::uint64_t count = static_cast<std::uint64_t>(std::ranges::distance(first, last));
+        const std::uint32_t count = image::checked_count(static_cast<std::uint64_t>(std::ranges::distance(first, last)));
         if (count == 0) {
             return;
         }
-        if (count > image::MAX_USED) {
-            image::fail_too_large();
-        }
-        static_cast<void>(image::room_for_more(mSpace, *mHandle, contents(), static_cast<std::uint32_t>(count), data(), old));
+        static_cast<void>(image::room_for_more(mSpace, *mHandle, contents(), count, data(), old));
     }
     for (; first != last; ++first) {
         static_cast<void>(emplace_back(*first));
@@ -355,12 +352,8 @@ template <std::input_iterator I, std::sentinel_for<I> S>
 T* XVectorAccess<T>::insert(const T* at, I first, S last) const {
     const std::uint32_t index = index_of(at);
     if constexpr (image::IS_ARRAY_OF<T, I, S>) {
-        const std::uint64_t count = static_cast<std::uint64_t>(last - first);
-        if (count > image::MAX_USED) {
-            image::fail_too_large();
-        }
-        return image::object_at<T>(
-            image::insert(mSpace, *mHandle, contents(), index, static_cast<std::uint32_t>(count), std::to_address(first)));
+        const std::uint32_t count = image::checked_count(static_cast<std::uint64_t>(last - first));
+        return image::object_at<T>(image::insert(mSpace, *mHandle, contents(), index, count, std::to_address(first)));
     } else {
         const std::uint32_t before = mHandle->size;
         append_each(std::move(first), std::move(last));
@@ -385,7 +378,12 @@ template <class T>
 template <std::ranges::input_range R>
     requires image::Takes<T, std::ranges::range_reference_t<R>>
 void XVectorAccess<T>::append(R&& elements) const {
-    static_cast<void>(insert(end(), std::ranges::begin(elements), std::ranges::end(elements)));
+    if constexpr (image::IS_ARRAY_OF<T, std::ranges::iterator_t<R>, std::ranges::sentinel_t<R>>) {
+        const std::uint32_t count = image::checked_count(std::ranges::size(elements));
+        static_cast<void>(image::insert(mSpace, *mHandle, contents(), mHandle->size, count, std::ranges::data(elements)));
+    } else {
+        append_each(std::ranges::begin(elements), std::ranges::end(elements));
+    }
 }
 
 template <class T>
@@ -403,7 +401,11 @@ inline bool XVectorAccess<T>::try_resize(std::size_t count) const {
 }
 template <class T>
 inline void XVectorAccess<T>::reserve(std::size_t count) const {
-    image::reserve(mSpace, *mHandle, contents(), count);
+    if (mHandle->at == 0 && count != 0) {
+        static_cast<void>(image::first_block(mSpace, *mHandle, sizeof(T), count, 0));
+    } else {
+        image::reserve(mSpace, *mHandle, contents(), count);
+    }
 }
 template <class T>
 inline void XVectorAccess<T>::clear() const noexcept {

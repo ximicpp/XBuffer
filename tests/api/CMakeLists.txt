@@ -108,7 +108,7 @@ set(refused
     "const_borrow|deleted"
     "temporary_view|deleted"
     "erase_index|deleted"
-    "const_key|read-only|with const-qualified type|const-qualified data member|const object"
+    "const_key|read-only|with const-qualified type|const-qualified data member|const object|returns a const value"
     "transact_unnamed|read-only|with const-qualified type|const object|that is const"
     "transact_walk|read-only|with const-qualified type|const object|that is const"
     "transact_result|the function returns bool"

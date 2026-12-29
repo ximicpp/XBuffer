@@ -94,7 +94,7 @@ XErrc inspect(XBytes message, std::size_t limit) noexcept {
         return XErrc::ok;
 #endif
     }
-    return ONLY_READ ? inspect_reach(message, TABLE) : inspect_content(message, TABLE);
+    return ONLY_READ ? inspect_reach(message, TABLE) : inspect_content<&TABLE>(message, TABLE);
 }
 
 // A view leaves the message where it arrived, often in no cache of this processor. The program then goes from one part to the

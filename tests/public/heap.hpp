@@ -38,13 +38,7 @@ inline void fail_at(long number) {
 }
 
 inline bool next_allocation_fails() {
-    const bool fails = gAllocations++ == gFailAt || gNoMemory;
-#if XBUFFER_POISON   // until take_reserve() does this
-    if (fails && !xbuffer::image::last_reserve.taken.load()) {
-        __asan_unpoison_memory_region(xbuffer::image::last_reserve.memory, sizeof(xbuffer::image::last_reserve.memory));
-    }
-#endif
-    return fails;
+    return gAllocations++ == gFailAt || gNoMemory;
 }
 
 inline void* fill(void* memory, std::size_t bytes) {

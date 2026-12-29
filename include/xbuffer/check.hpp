@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
+#include <utility>
 
 namespace xbuffer::image {
 
@@ -22,16 +23,16 @@ namespace xbuffer::image {
 // block is there, inside the message, and apart from all others.
 struct Check {
     const std::byte* message;
-    std::uint64_t blocks;    // where the first block can be
-    std::uint64_t end;       // the size of the message
     std::uint64_t at;        // where the next block has to be
+    std::uint64_t blocks;    // where the first block can be. Between two that are often written: GCC would load both with one
+    std::uint64_t end;       // the size of the message            instruction, which has to wait for the writes
     std::uint64_t bad = 0;   // not 0: a byte has a value that pack() does not write
     bool room = false;       // the check has ended at a block with room: the sender has sent an image
 };
 
 // The bytes behind the end of a content, up to the next multiple of 8. There is at least one byte of content.
 XBUFFER_INLINE std::uint64_t behind(const std::byte* content, std::uint64_t bytes) noexcept {
-    return load<std::uint64_t>(content + round_up(bytes) - 8) & ~(~std::uint64_t{0} >> 8 * ((0 - bytes) & 7));
+    return load<std::uint64_t>(content + round_up(bytes) - 8) >> 1 >> (8 * bytes - 1) % 64;   // by 64 if there are none behind it
 }
 XBUFFER_NOINLINE std::uint64_t check_flags(const std::byte* value, const Table& table) noexcept {
     std::uint64_t bad = 0;
@@ -75,17 +76,17 @@ XBUFFER_NOINLINE bool texts_ascend(const std::byte* message, const std::byte* fi
     return true;
 }
 
-// The text whose handle says that its block is the next one. `at` and `bad` are those of the check, in registers: a walk over short
-// texts changes them all the time.
-XBUFFER_INLINE bool check_text(const Check& check, std::uint32_t size, std::uint64_t& at, std::uint64_t& bad) noexcept {
-    const std::uint64_t bytes = round_up(size);
-    if (bytes - 1 >= check.end - at) {   // more than there are, or none
-        return false;
+// Where the check is and what it has found so far, in registers: a walk over short texts changes both all the time.
+struct Spot {
+    std::uint64_t at;
+    std::uint64_t bad;
+
+    explicit Spot(const Check& check) noexcept : at(check.at), bad(check.bad) {}
+    void put_back(Check& check) const noexcept {
+        check.at = at;
+        check.bad = bad;
     }
-    bad |= behind(check.message + at, size) | (size <= LENGTH_IN_PLACE);
-    at += bytes;
-    return true;
-}
+};
 // A handle that is not what it has to be.
 XBUFFER_NOINLINE bool refuse(Check& check, std::uint64_t word, std::uint64_t bad) noexcept {
     const std::uint64_t place = (word & 0xffff'ffff) - sizeof(Room);
@@ -94,38 +95,24 @@ XBUFFER_NOINLINE bool refuse(Check& check, std::uint64_t word, std::uint64_t bad
     return false;
 }
 
-// Everything goes through these two: the containers in `count` values, and the block of a list or a map, which stands where it has
-// to, with all that is below it. False: a block is not where it has to be. The second is on its own because most containers in a
-// message are texts, and a loop over them needs few registers.
+// Everything goes through these three: the containers in `count` values, one container, and the block of a list or a map, which
+// stands where it has to, with all that is below it. False: a block is not where it has to be.
+//
+// KNOWN is the table if the compiler knows it. Then the loop over the containers and all questions about them are gone from the
+// code. It is null for the types of other languages, and for tables with very many containers.
+template <const Table* KNOWN>
+inline constexpr bool IS_KNOWN = KNOWN->slot_count <= MANY;   // to GCC with -fsanitize=undefined `KNOWN != nullptr` is no constant
+template <>
+inline constexpr bool IS_KNOWN<nullptr> = false;
+template <const Table* KNOWN>
 bool check_values(Check& check, const std::byte* value, std::uint32_t count, const Table& table) noexcept;
 
-// Values with one text and nothing else to look at: texts, and records with a name.
-XBUFFER_NOINLINE bool check_texts(Check& check, const std::byte* handle, std::uint32_t count, std::uint32_t stride) noexcept {
-    std::uint64_t at = check.at;
-    std::uint64_t bad = check.bad;
-    for (; count != 0; --count, handle += stride) {
-        const std::uint64_t word = load<std::uint64_t>(handle);
-        if ((word & 3) == 2) {
-            bad |= check_text_in_place(word);
-        } else if (static_cast<std::uint32_t>(word) == (at | EXACT)) {
-            if (!check_text(check, static_cast<std::uint32_t>(word >> 32), at, bad)) {
-                return false;
-            }
-        } else if (word != 0) {
-            return refuse(check, word, bad);
-        }
-    }
-    check.at = at;
-    check.bad = bad;
-    return true;
-}
+template <const Table* KNOWN>
 XBUFFER_INLINE bool check_below(Check& check, const std::byte* values, std::uint32_t count, const Table& table) noexcept {
-    if (table.slot_count == 1 && table.flag_count == 0 && table.slots->contents.kind == Kind::string) {
-        return check_texts(check, values + table.slots->offset, count, table.size);
-    }
-    return table.slot_count + table.flag_count == 0 || check_values(check, values, count, table);
+    return table.slot_count + table.flag_count == 0 || check_values<IS_KNOWN<KNOWN> ? KNOWN : nullptr>(check, values, count, table);
 }
-XBUFFER_NOINLINE bool check_block(Check& check, const Contents& contents, std::uint32_t size) noexcept {
+template <const Table* ELEMENT, const Table* VALUE>
+bool check_block(Check& check, const Contents& contents, std::uint32_t size) noexcept {
     const std::byte* const content = check.message + check.at;
     const std::uint64_t left = check.end - check.at;
     if (contents.kind != Kind::map) {
@@ -136,7 +123,7 @@ XBUFFER_NOINLINE bool check_block(Check& check, const Contents& contents, std::u
         }
         check.at += bytes;
         check.bad |= behind(content, used);
-        return check_below(check, content, size, *contents.element);
+        return check_below<ELEMENT>(check, content, size, *contents.element);
     }
     const MapShape& shape = contents.map;
     const std::uint64_t bytes = shape.bytes(size, false);
@@ -147,7 +134,7 @@ XBUFFER_NOINLINE bool check_block(Check& check, const Contents& contents, std::u
     const std::byte* const values = content + shape.places(size);
     check.bad |= behind(content, std::uint64_t{size} * shape.key) | behind(values, std::uint64_t{size} * shape.value);
     if (contents.key->kind == Kind::string) {
-        if (!check_below(check, content, size, *contents.element)) {
+        if (!check_below<ELEMENT>(check, content, size, *contents.element)) {
             return false;
         }
         if (check.bad == 0) {   // or a text can lie anywhere
@@ -156,59 +143,74 @@ XBUFFER_NOINLINE bool check_block(Check& check, const Contents& contents, std::u
     } else {
         check.bad |= !keys_ascend(*contents.key, content, size);
     }
-    return check_below(check, values, size, *contents.value);
+    return check_below<VALUE>(check, values, size, *contents.value);
 }
-XBUFFER_NOINLINE bool check_values(Check& check, const std::byte* value, std::uint32_t count, const Table& table) noexcept {
-    const Slot* const slots_end = table.slots + table.slot_count;
-    std::uint64_t at = check.at;
-    std::uint64_t bad = check.bad;
+template <const Table* ELEMENT, const Table* VALUE>
+XBUFFER_INLINE bool check_container(Check& check, Spot& spot, const std::byte* value, const Slot& slot) noexcept {
+    const Contents& contents = slot.contents;
+    const std::uint64_t word = load<std::uint64_t>(value + slot.offset);
+    const std::uint32_t size = static_cast<std::uint32_t>(word >> 32);
+    if (static_cast<std::uint32_t>(word) == (spot.at | EXACT)) [[likely]] {
+        if (contents.least == 0) {
+            spot.put_back(check);
+            const bool fine = check_block<ELEMENT, VALUE>(check, contents, size);
+            spot = Spot(check);
+            return fine;
+        }
+        const std::uint64_t used = std::uint64_t{size} * contents.stride;
+        const std::uint64_t bytes = round_up(used);
+        if (bytes - 1 >= check.end - spot.at) {
+            return false;
+        }
+        spot.bad |= behind(check.message + spot.at, used) | (used < contents.least);
+        spot.at += bytes;
+        return true;
+    }
+    if (contents.kind == Kind::string && (word & 3) == 2) {
+        spot.bad |= check_text_in_place(word);
+        return true;
+    }
+    return word == 0 || refuse(check, word, spot.bad);
+}
+template <const Table* KNOWN>
+bool check_values(Check& check, const std::byte* value, std::uint32_t count, const Table& table) noexcept {
+    Spot spot(check);
     for (; count != 0; --count, value += table.size) {
         if (table.flag_count != 0) {
-            bad |= check_flags(value, table);
+            spot.bad |= check_flags(value, table);
         }
-        for (const Slot* slot = table.slots; slot != slots_end; ++slot) {
-            const Contents& contents = slot->contents;
-            const std::uint64_t word = load<std::uint64_t>(value + slot->offset);
-            const std::uint32_t size = static_cast<std::uint32_t>(word >> 32);
-            if (static_cast<std::uint32_t>(word) == (at | EXACT)) {
-                if (contents.kind == Kind::string) [[likely]] {
-                    if (!check_text(check, size, at, bad)) {
-                        return false;
-                    }
-                    continue;
-                }
-                check.at = at;
-                check.bad = bad;
-                if (!check_block(check, contents, size)) {
-                    return false;
-                }
-                at = check.at;
-                bad = check.bad;
-            } else if (word != 0) {
-                if (contents.kind != Kind::string || (word & 3) != 2) {
-                    return refuse(check, word, bad);
-                }
-                bad |= check_text_in_place(word);
+        bool fine = true;
+        if constexpr (IS_KNOWN<KNOWN>) {
+            fine = [&]<std::size_t... I>(std::index_sequence<I...>) XBUFFER_INLINE_LAMBDA {
+                return (check_container<KNOWN->slots[I].contents.element, KNOWN->slots[I].contents.value>(check, spot, value,
+                                                                                                         KNOWN->slots[I]) && ...);
+            }(std::make_index_sequence<KNOWN->slot_count>{});
+        } else {
+            for (const Slot *slot = table.slots, *const end = slot + table.slot_count; fine && slot != end; ++slot) {
+                fine = check_container<nullptr, nullptr>(check, spot, value, *slot);
             }
         }
+        if (!fine) {
+            return false;
+        }
     }
-    check.at = at;
-    check.bad = bad;
+    spot.put_back(check);
     return true;
 }
 
 // Step 6: an image is not taken.
 XBUFFER_INLINE bool may_be_compact(const Header& header) noexcept { return (header.flags & CLEAN) != 0 && header.dead == 0; }
 
-XBUFFER_NOINLINE XErrc inspect_content(XBytes message, const Table& table) noexcept {
+template <const Table* KNOWN>
+XErrc inspect_content(XBytes message, const Table& table) noexcept {
     const Header header = load<Header>(message.data());
     if (!may_be_compact(header)) {
         return XErrc::not_compact;
     }
     const std::byte* const root = message.data() + sizeof(Header);
-    Check check{message.data(), root_end(table), message.size(), root_end(table)};
+    Check check{message.data(), root_end(table), root_end(table), message.size()};
     check.bad = (std::uint64_t{header.flags} - CLEAN) | header.free | header.reserved | behind(root, table.size);
-    if (!check_values(check, root, 1, table)) {
+    if (!check_values<IS_KNOWN<KNOWN> ? KNOWN : nullptr>(check, root, 1, table)) {
         return check.room && check.bad == 0 ? XErrc::not_compact : XErrc::damaged;
     }
     return check.at == check.end && check.bad == 0 ? XErrc::ok : XErrc::damaged;
@@ -224,40 +226,68 @@ struct Reach {
     std::uint64_t sum = 0;   // the bytes of the blocks so far
     bool room = false;       // see Check
 };
+// Does the handle lead to a block of this size inside the message?
+XBUFFER_INLINE bool reach_block(Reach& reach, std::uint64_t word, std::uint64_t bytes) noexcept {
+    const std::uint64_t at = word & 0xffff'fff8;
+    if ((word & 7) != EXACT || bytes == 0 || at + bytes > reach.end) [[unlikely]] {
+        reach.room = (word & 7) == 0 && at < reach.end;
+        return false;
+    }
+    return true;
+}
+XBUFFER_INLINE bool reach_texts(Reach& reach, const std::byte* handle, const std::byte* end, std::size_t stride) noexcept {
+    std::uint64_t sum = reach.sum;
+    for (; handle < end; handle += stride) {
+        const std::uint64_t word = load<std::uint64_t>(handle);
+        if ((word & 3) == 2) {
+            if ((word & 0xff) >> 2 > LENGTH_IN_PLACE) {
+                return false;
+            }
+        } else if (word != 0) {
+            const std::uint64_t bytes = round_up(word >> 32);
+            sum += bytes;
+            if (!reach_block(reach, word, bytes)) {
+                return false;
+            }
+        }
+    }
+    reach.sum = sum;
+    return sum <= reach.end;
+}
+// `count` values, and all that is below them, field by field.
 XBUFFER_NOINLINE bool reach_values(Reach& reach, const std::byte* value, std::uint32_t count, const Table& table) noexcept {
-    const Slot* const slots_end = table.slots + table.slot_count;
-    for (; count != 0; --count, value += table.size) {
-        for (std::uint32_t i = 0; i != table.flag_count; ++i) {
-            for (std::uint32_t k = 0; k != table.flags[i].count; ++k) {
-                if (load<std::uint8_t>(value + table.flags[i].offset + k) > 1) {
+    const std::byte* const end = value + std::size_t{count} * table.size;
+    for (std::uint32_t i = 0; i != table.flag_count; ++i) {
+        const Flag& flag = table.flags[i];
+        for (const std::byte* at = value + flag.offset; at < end; at += table.size) {
+            for (std::uint32_t k = 0; k != flag.count; ++k) {
+                if (load<std::uint8_t>(at + k) > 1) {
                     return false;
                 }
             }
         }
-        for (const Slot* slot = table.slots; slot != slots_end; ++slot) {
-            const Contents& contents = slot->contents;
-            const std::uint64_t word = load<std::uint64_t>(value + slot->offset);
+    }
+    for (const Slot *slot = table.slots, *const slots_end = slot + table.slot_count; slot != slots_end; ++slot) {
+        const Contents& contents = slot->contents;
+        const std::byte* handle = value + slot->offset;
+        if (contents.kind == Kind::string) {
+            if (!reach_texts(reach, handle, end, table.size)) {
+                return false;
+            }
+            continue;
+        }
+        for (; handle < end; handle += table.size) {
+            const std::uint64_t word = load<std::uint64_t>(handle);
             if (word == 0) {
                 continue;
             }
-            if (contents.kind == Kind::string && (word & 3) == 2) {
-                if ((word & 0xff) >> 2 > LENGTH_IN_PLACE) {
-                    return false;
-                }
-                continue;
-            }
             const std::uint32_t size = static_cast<std::uint32_t>(word >> 32);
-            const std::uint64_t at = word & 0xffff'fff8;
             const std::uint64_t bytes = bytes_for(contents, size, false);
-            if ((word & 7) != EXACT || at >= reach.end || bytes - 1 >= reach.end - at) {
-                reach.room = (word & 7) == 0 && at < reach.end;
-                return false;
-            }
             reach.sum += bytes;
-            if (reach.sum > reach.end) {
+            if (!reach_block(reach, word, bytes) || reach.sum > reach.end) {
                 return false;
             }
-            const std::byte* const content = reach.message + at;
+            const std::byte* const content = reach.message + (word & 0xffff'fff8);
             if (contents.element->slot_count + contents.element->flag_count != 0 &&
                 !reach_values(reach, content, size, *contents.element)) {
                 return false;

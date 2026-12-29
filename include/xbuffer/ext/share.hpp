@@ -90,6 +90,7 @@ inline SharedSpace* new_shared(const Table& table, std::size_t limit) noexcept {
     }
     const Stamp last = shared->space.current;
     set_up(shared->space, table, limit);
+    shared->space.drops = nullptr;   // C# drops nothing without telling the message
     shared->space.current = stamp_after(last);
     shared->space.stamp = shared->space.current;
     shared->checks = nullptr;
@@ -129,7 +130,7 @@ public:
         if (mShared == nullptr) {
             image::fail("no memory for a shared buffer");
         }
-        mShared->space.drops = &image::dropped;
+        image::expect_drops(mShared->space);
     }
     XShared(const XShared&) = delete;
     XShared& operator=(const XShared&) = delete;

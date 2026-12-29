@@ -79,7 +79,7 @@ using model::Bag;
 using model::Player;
 
 void fill(Object<Player>& object, std::uint32_t heroes) {
-    object.change([&](auto& in, Player& p) {
+    object.edit([&](auto& in, Player& p) {
         in[p.name] = "a player with a long name";
         for (std::uint32_t i = 0; i != heroes; ++i) {
             model::Hero& hero = in[p.heroes].emplace_back();
@@ -118,7 +118,7 @@ constexpr const char* NAME = "a sword of some length";
 class Sent {
 public:
     Sent(std::uint32_t items, bool swaps, bool declared) : mSwaps(swaps), mDeclared(declared) {
-        mObject.change([&](auto& in, Bag& b) {
+        mObject.edit([&](auto& in, Bag& b) {
             in[b.name] = "a player with a long name";
             for (std::uint32_t i = 0; i != items; ++i) {
                 model::Item& item = in[b.items][mRandom() % 100000];
@@ -136,7 +136,7 @@ public:
         if (mDeclared) {
             mSender.change(mObject, at, swap, other);
         } else {
-            mObject.change([&](auto& in, Bag& b) {
+            mObject.edit([&](auto& in, Bag& b) {
                 b.gold -= 1;
                 auto&& items = in[b.items];
                 const auto place = items.begin() + static_cast<std::ptrdiff_t>(at % items.size());

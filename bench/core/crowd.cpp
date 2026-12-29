@@ -29,7 +29,7 @@ struct Crowd {
         for (std::size_t i = 0; i != DATA; ++i) {
             data.push_back(bench::RichGenerator(9000 + i).make());
             Object<Character> filled;
-            filled.edit([&](Character& c) { bench::fill(c, data[i], true); });
+            filled.edit([&](auto& m, Character& c) { bench::fill(m, c, data[i], true); });
             filled.pack(packed[i]);
         }
         objects.reserve(MANY);
@@ -41,11 +41,11 @@ struct Crowd {
             exchange(i % MANY, i);
         }
         for (std::size_t k = 0; k != MANY; ++k) {
-            objects[k].edit([&](Character& c) {
+            objects[k].round([&](auto& m, Character& c) {
                 for (std::size_t i = 1; i != 9; ++i) {
                     const std::uint64_t key = item(k, i * 5 % 9);
-                    c.items.erase(key);
-                    drop_item(c, key, i);
+                    m[c.items].erase(key);
+                    drop_item(m, c, key, i);
                 }
             });
         }
@@ -59,9 +59,9 @@ struct Crowd {
     // The key of one of the first items of character k.
     std::uint64_t item(std::size_t k, std::size_t i) const { return data[k % DATA].items[i + 1].first; }
     void exchange(std::size_t k, std::size_t i) {
-        objects[k].edit([&](Character& c) {
-            drop_item(c, dropped_key(i), i);
-            c.items.erase(dropped_key(i));
+        objects[k].round([&](auto& m, Character& c) {
+            drop_item(m, c, dropped_key(i), i);
+            m[c.items].erase(dropped_key(i));
         });
     }
 };
@@ -71,21 +71,21 @@ struct Crowd {
 void cells() {
     Crowd crowd;
     cell("crowd.numbers", [&](std::size_t i) {
-        crowd.objects[crowd.any(i)].edit([&](Character& c) {
+        crowd.objects[crowd.any(i)].edit([&](auto& m, Character& c) {
             c.level += 1;
             c.position.x += 1.5f;
         });
     });
     cell("crowd.find_item", [&](std::size_t i) {
         const std::size_t k = crowd.any(i);
-        crowd.objects[k].edit([&](Character& c) { c.items.find(crowd.item(k, i % 8))->second.number += 1; });
+        crowd.objects[k].edit([&](auto& m, Character& c) { m[c.items].find(crowd.item(k, i % 8))->second.number += 1; });
     });
     cell("crowd.exchange_item", [&](std::size_t i) { crowd.exchange(crowd.any(i), i); });
     std::uint64_t sum = 0;
     cell("crowd.walk_items", [&](std::size_t i) {
-        sum += crowd.objects[crowd.any(i)].read([](const Character& c) {
+        sum += crowd.objects[crowd.any(i)].read([](const auto& m, const Character& c) {
             std::uint64_t found = 0;
-            for (const auto& [key, item] : c.items) {
+            for (const auto& [key, item] : m[c.items]) {
                 found += item.number ^ key;
             }
             return found;

@@ -38,14 +38,17 @@
 #define XBUFFER_INLINE [[gnu::always_inline]] inline
 #define XBUFFER_NOINLINE [[gnu::noinline]] inline
 #define XBUFFER_COLD [[gnu::noinline, gnu::cold]] inline
+#define XBUFFER_PURE [[gnu::pure]]   // a call whose result nobody uses can be left out
 #elif defined(_MSC_VER)
 #define XBUFFER_INLINE __forceinline
 #define XBUFFER_NOINLINE __declspec(noinline) inline
 #define XBUFFER_COLD __declspec(noinline) inline
+#define XBUFFER_PURE
 #else
 #define XBUFFER_INLINE inline
 #define XBUFFER_NOINLINE inline
 #define XBUFFER_COLD inline
+#define XBUFFER_PURE
 #endif
 
 // The same for a function inside a function: [&](int x) XBUFFER_INLINE_LAMBDA { ... }.
