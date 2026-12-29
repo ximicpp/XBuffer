@@ -14,13 +14,8 @@
 namespace bench {
 
 inline constexpr std::size_t LIMIT = std::size_t{1} << 28;
-
-struct Fields {
-    template <class X>
-    X& operator[](X& field) const noexcept {
-        return field;
-    }
-};
+using Space = const Direct;
+using ConstSpace = Direct;
 
 template <class T>
 class Object {
@@ -31,19 +26,18 @@ public:
 
     template <class F>
     void edit(F&& f) {
-        if (!mBuffer.edit(std::forward<F>(f))) [[unlikely]] {
+        const Direct direct;
+        if (!mBuffer.edit([&](T& root) { f(direct, root); })) [[unlikely]] {
             fail(mBuffer.error_message());
         }
     }
-    // f(in, root), where in[field] is the field itself.
     template <class F>
-    void change(F&& f) {
-        const Fields in;
-        edit([&](T& root) { f(in, root); });
+    void round(F&& f) {
+        edit(std::forward<F>(f));
     }
     template <class F>
     auto read(F&& f) const {
-        return mBuffer.read(std::forward<F>(f));
+        return mBuffer.read([&](const T& root) { return f(Direct(), root); });
     }
     void clear() { mBuffer.reset(); }
     void copy_from(const Object& other) { other.mBuffer.clone_into(mBuffer); }
@@ -76,7 +70,7 @@ auto view_over(const std::string& message, F&& f) {
     static const xbuffer::XReceiver<L> receiver(xbuffer::maximum_capacity(LIMIT));
     const auto view = receiver.template view<T>(message);
     need(bool(view), "view");
-    return f(**view);
+    return f(Direct(), **view);
 }
 template <class T, class F>
 auto view_image(const std::string& message, F&& f) {

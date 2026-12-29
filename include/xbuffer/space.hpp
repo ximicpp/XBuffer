@@ -91,7 +91,7 @@ struct Space {
     Piece* pieces;                 // all but the first one, the last one first
     void* owned;                   // the memory of the first piece, as it was taken
     const std::atomic<std::uint32_t>* drops;   // `dropped` of the C++ side, or null
-    static constexpr std::uint32_t CHAIN_COUNT = 64;
+    static constexpr std::uint32_t CHAIN_COUNT = 40;
     Own heads[CHAIN_COUNT];        // the first block of each chain
 };
 static_assert(std::is_standard_layout_v<Space> && std::is_trivially_copyable_v<Space>);
@@ -108,6 +108,7 @@ inline constexpr std::uint32_t IS_TOLD = 2;    // there is a watcher or a ledger
 inline constexpr std::uint32_t IS_CLEAN = 4;   // a message for players: blocks that are not in use are 0
 inline constexpr std::uint32_t FOLLOWS = 8;    // the content came with apply() of a delta. Then nothing lays it out anew, for the
                                                // next frame changes the bytes where the sender has them
+inline constexpr std::uint32_t IS_SHARED = 16; // C++ of several libraries changes it, see expect_drops()
 
 // Two libraries can change one message only if they have this number in common. The lowest byte is raised with every change of
 // Space, of SharedSpace in ext/share.hpp, of a class that they point to, or of the bytes of a message. With AddressSanitizer the
@@ -118,9 +119,11 @@ inline constexpr std::uint64_t SHARED_VERSION = 2 | std::uint64_t{sizeof(Space)}
 
 // All of these end the program if the place lies outside of the message: the handle belongs to another one.
 //
-// In a piece between the first and the last one.
-std::byte* place_between(const Windows& windows, std::uint32_t unit) noexcept;
-// By the offset / 8, so the lowest bits of a handle need not be taken away.
+// In a piece between the first and the last one. Pure: whoever asks for the size of a text only does not look for its place.
+XBUFFER_PURE std::byte* place_between(const Windows& windows, std::uint32_t unit) noexcept;
+// By the offset / 8, so the lowest bits of a handle need not be taken away. With IN_WINDOWS a place in between is null: a function
+// that leaves this case to another one, which it calls at its end, needs no stack frame.
+template <bool IN_WINDOWS = false>
 XBUFFER_INLINE std::byte* place_of(const Windows& windows, std::uint32_t unit) noexcept {
     if (unit < static_cast<std::uint32_t>(windows.first_units)) [[likely]] {
         return windows.first + std::size_t{unit} * BLOCK_ALIGN;
@@ -129,7 +132,7 @@ XBUFFER_INLINE std::byte* place_of(const Windows& windows, std::uint32_t unit) n
     if (there < static_cast<std::uint32_t>(windows.last_units)) [[likely]] {
         return windows.last + std::size_t{there} * BLOCK_ALIGN;
     }
-    return place_between(windows, unit);
+    return IN_WINDOWS ? nullptr : place_between(windows, unit);
 }
 XBUFFER_INLINE std::byte* at(const Windows& windows, std::uint32_t offset) noexcept { return place_of(windows, offset / BLOCK_ALIGN); }
 // What a handle leads to if it is not a text in the handle itself. Of an empty container any place, without a content.
@@ -138,6 +141,9 @@ XBUFFER_INLINE std::byte* content_of(const Windows& windows, const Handle& handl
 }
 XBUFFER_INLINE std::string_view text_of(const Windows& windows, const Handle& text) noexcept {
     if (text.in_place()) {
+#if defined(__GNUC__) && !defined(__clang__)
+        __asm__("");
+#endif
         return {reinterpret_cast<const char*>(&text) + 1, text.length_in_place()};
     }
     return {reinterpret_cast<const char*>(content_of(windows, text)), text.size};
@@ -151,7 +157,7 @@ XBUFFER_INLINE std::byte* content_with_room(const Space& space, const Handle& ha
     const std::uint32_t unit = std::rotr(std::uint32_t{handle.at}, 3);
     std::byte* content;
     if (unit < static_cast<std::uint32_t>(space.windows.room_first)) [[likely]] {
-        content = space.windows.first + std::size_t{unit} * BLOCK_ALIGN;
+        content = space.windows.first + handle.at;
     } else {
         const std::uint32_t there = unit - static_cast<std::uint32_t>(space.windows.last_from);
         if (there >= static_cast<std::uint32_t>(space.room_last)) [[unlikely]] {
@@ -165,7 +171,7 @@ XBUFFER_INLINE std::byte* content_with_room(const Space& space, const Handle& ha
 // ---------------------------------------------------------------- blocks
 
 // A dead block waits in the chain of its size. Its first 8 bytes lead to the next one. One chain for each size up to 256 bytes,
-// then one for the sizes from 2^n and one for those from 1.5 * 2^n on.
+// then one for the sizes up to four times as large, and so on.
 struct Dead {
     std::uint32_t next;   // 0: there is none
     std::uint32_t bytes;
@@ -175,30 +181,45 @@ inline constexpr std::uint32_t MAX_SMALL_BLOCK = 256;
 std::uint32_t take_slowly(Space& space, std::uint32_t bytes);
 void give_slowly(Space& space, std::uint32_t offset, std::uint32_t bytes) noexcept;
 
-XBUFFER_INLINE std::uint32_t take_from_chain(Space& space, std::uint32_t chain, std::uint32_t bytes) noexcept {
-    const std::uint32_t found = space.heads[chain];
-    const std::uint32_t next = load<Dead>(at(space.windows, found)).next;
+XBUFFER_INLINE void take_from_chain(Space& space, std::uint32_t chain, std::uint32_t bytes, std::uint32_t next) noexcept {
     space.heads[chain] = next;
     space.chains = static_cast<Chains>(static_cast<std::uint64_t>(space.chains) & ~(std::uint64_t{next == 0} << chain));
     space.dead -= bytes;
-    return found;
 }
 // A block of this many bytes, a multiple of 8: its offset. From the chain of its size, or from the end; adds a piece if need be.
 // In a message for players it is all zeros, unless the caller says that it is going to write all of it.
 enum class Fill : std::uint32_t { some = 0, all = IS_CLEAN };
-XBUFFER_INLINE std::uint32_t take(Space& space, std::uint32_t bytes, Fill fill = Fill::some) {
+struct NewBlock {
+    std::uint32_t offset;
+    std::byte* place;
+};
+// The same, or null if take_slowly() has to do it.
+XBUFFER_INLINE NewBlock take_quickly(Space& space, std::uint32_t bytes, Fill fill = Fill::some) noexcept {
     if (!XBUFFER_POISON && (space.careful & ~static_cast<std::uint32_t>(fill)) == 0 && bytes <= MAX_SMALL_BLOCK) [[likely]] {
         const std::uint32_t chain = bytes / BLOCK_ALIGN - 1;
         if ((static_cast<std::uint64_t>(space.chains) >> chain & 1) != 0) {
-            return take_from_chain(space, chain, bytes);
+            const std::uint32_t found = space.heads[chain];
+            std::byte* const place = place_of<true>(space.windows, found / BLOCK_ALIGN);
+            if (place != nullptr) [[likely]] {
+                take_from_chain(space, chain, bytes, load<Dead>(place).next);
+            }
+            return {found, place};
         }
         const std::uint32_t end = space.end;
         if (bytes <= space.room - end) [[likely]] {
             space.end = end + bytes;
-            return end;
+            return {end, place_of<true>(space.windows, end / BLOCK_ALIGN)};
         }
     }
-    return take_slowly(space, bytes);
+    return {0, nullptr};
+}
+XBUFFER_INLINE NewBlock take(Space& space, std::uint32_t bytes, Fill fill = Fill::some) {
+    const NewBlock block = take_quickly(space, bytes, fill);
+    if (block.place != nullptr) [[likely]] {
+        return block;
+    }
+    const std::uint32_t offset = take_slowly(space, bytes);
+    return {offset, at(space.windows, offset)};
 }
 // A block that nobody uses any more, or the end of one.
 XBUFFER_INLINE void give(Space& space, std::uint32_t offset, std::uint32_t bytes) noexcept {
@@ -209,10 +230,14 @@ XBUFFER_INLINE void give(Space& space, std::uint32_t offset, std::uint32_t bytes
         space.end = offset;
         return;
     }
+    std::byte* const block = place_of<true>(space.windows, offset / BLOCK_ALIGN);
+    if (block == nullptr) [[unlikely]] {
+        return give_slowly(space, offset, bytes);
+    }
     space.dead += bytes;
     const std::uint32_t chain = bytes / BLOCK_ALIGN - 1;
     const std::uint64_t chains = static_cast<std::uint64_t>(space.chains);
-    store(at(space.windows, offset), Dead{(chains >> chain & 1) != 0 ? std::uint32_t{space.heads[chain]} : 0, bytes});
+    store(block, Dead{(chains >> chain & 1) != 0 ? std::uint32_t{space.heads[chain]} : 0, bytes});
     space.heads[chain] = offset;
     space.chains = static_cast<Chains>(chains | std::uint64_t{1} << chain);
 }
@@ -227,7 +252,7 @@ void end_references(Space& space) noexcept;
 inline constexpr Enter FREE_TO_CHANGE{0};
 // There is no memory yet, and `first` leads to the constant message T{}. Takes memory.
 inline constexpr Enter EMPTY_BUFFER{1};
-// Nobody has come in since next() or apply(). Stores 0 and no more, so threads of C# that only read may all do it.
+// Nobody has come in since borrow(), next() or apply(). Stores 0 and no more, so threads of C# that only read may all do it.
 inline constexpr Enter UNTOUCHED{2};
 // A transaction is open. Tells its watcher that every byte may change, because nobody sees what C++ writes after this.
 inline constexpr Enter HELD{3};
@@ -267,6 +292,19 @@ XBUFFER_INLINE void enter(Space& space) {
 // is for players: else one dropped record would make every message of the program count.
 inline constinit std::atomic<std::uint32_t> dropped{0};
 XBUFFER_COLD void note_drop() noexcept { dropped.fetch_add(1, std::memory_order_relaxed); }
+// Before this library changes a message. Each library can have a counter of its own, and a message knows only one. So one that
+// several of them have changed is counted each time as if a record had been dropped.
+XBUFFER_INLINE void expect_drops(Space& space) noexcept {
+    if (space.drops != &dropped) [[unlikely]] {
+        space.careful |= space.drops != nullptr ? IS_SHARED : 0;
+        space.drops = &dropped;
+    }
+}
+XBUFFER_INLINE std::uint32_t drops_so_far(const Space& space) noexcept {
+    return (space.careful & IS_SHARED) != 0 ? space.drops_seen + 1
+         : space.drops != nullptr           ? space.drops->load(std::memory_order_relaxed)
+                                            : std::uint32_t{space.drops_seen};
+}
 XBUFFER_INLINE constexpr void let_go(const Handle& container) noexcept {
     if (container.in_block()) [[unlikely]] {
         note_drop();

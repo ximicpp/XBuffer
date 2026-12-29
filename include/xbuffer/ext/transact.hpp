@@ -762,9 +762,10 @@ inline V& XMapWriter<K, V>::operator[](key_argument key) const {
     if (place.found) {
         return XWriter::write(*mTransaction, *object_at<V>(value_at(mSpace->windows, *mHandle, CONTENTS, place.index)));
     }
-    return *object_at<V>(mTransaction->move_entries(*mHandle, CONTENTS, place.index, mHandle->size + 1, [&] {
+    std::byte* const value = mTransaction->move_entries(*mHandle, CONTENTS, place.index, mHandle->size + 1, [&] {
         return insert_entry(*mSpace, *mHandle, CONTENTS, place.index, new_key<K>(key));
-    }));
+    });
+    return *::new (static_cast<void*>(value)) V{};
 }
 template <class K, class V>
 inline void XMapWriter<K, V>::erase_entry(std::uint32_t index) const {

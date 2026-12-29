@@ -11,6 +11,8 @@
 namespace bench {
 
 inline constexpr std::size_t LIMIT = std::size_t{1} << 28;
+using Space = xbuffer::XSpace;
+using ConstSpace = xbuffer::XConstSpace;
 
 template <class T>
 class Object {
@@ -24,16 +26,17 @@ public:
 
     template <class F>
     void edit(F&& f) {
-        check(bool(mBuffer.edit(std::forward<F>(f))));
-    }
-    // f(in, root), where in[field] is what a program changes a field through that is not a number.
-    template <class F>
-    void change(F&& f) {
         f(mBuffer, *mBuffer);
+    }
+    // Several changes and their end. In 2.x each edit() has such an end, here one comes when the message is sent.
+    template <class F>
+    void round(F&& f) {
+        f(mBuffer, *mBuffer);
+        check(bool(mBuffer.tidy()));
     }
     template <class F>
     auto read(F&& f) const {
-        return mBuffer.read(std::forward<F>(f));
+        return f(mBuffer, *mBuffer);
     }
     void clear() { check(bool(mBuffer.clear())); }
     void copy_from(const Object& other) { check(bool(mBuffer.copy_from(other.mBuffer))); }
@@ -68,7 +71,7 @@ private:
 };
 
 template <class T, class R>
-void append(xbuffer::XVector<T>& vector, R&& elements) {
+void append(const xbuffer::XVectorAccess<T>& vector, R&& elements) {
     vector.append(std::forward<R>(elements));
 }
 
@@ -77,13 +80,13 @@ template <class T, class F>
 auto view_image(const std::string& message, F&& f) {
     const auto view = xbuffer::XReceiver<xbuffer::XLink::trusted>(LIMIT).template view<T>(message);
     need(bool(view), "view");
-    return f(*view);
+    return f(view, *view);
 }
 template <class T, class F>
 auto view_packed(const std::string& message, F&& f) {
     const auto view = xbuffer::XReceiver<xbuffer::XLink::untrusted>(LIMIT).template view<T>(message);
     need(bool(view), "view");
-    return f(*view);
+    return f(view, *view);
 }
 
 }  // namespace bench

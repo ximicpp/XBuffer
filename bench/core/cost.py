@@ -46,24 +46,24 @@ BENCH_MESSAGE(t{n}::Unit, "bench.Unit{n}")
 namespace t{n} {{
 using Object = bench::Object<Unit>;
 void change(Object& object, std::uint32_t k, const char* text) {{
-    object.edit([&](Unit& u) {{
+    object.edit([&](bench::Space& m, Unit& u) {{
         u.id += k;
-        u.name = text;
-        Hero& hero = u.heroes.emplace_back();
+        m[u.name] = text;
+        Hero& hero = m[u.heroes].emplace_back();
         hero.id = k;
-        hero.name = text;
-        Item& item = u.items[k];
+        m[hero.name] = text;
+        Item& item = m[u.items][k];
         item.count += 1;
-        item.name = text;
-        item.flags.push_back(k);
-        u.items.erase(k + 1);
-        if (u.heroes.size() > 8) u.heroes.pop_back();
+        m[item.name] = text;
+        m[item.flags].push_back(k);
+        m[u.items].erase(k + 1);
+        if (m[u.heroes].size() > 8) m[u.heroes].pop_back();
     }});
 }}
 std::uint64_t look(const Object& object) {{
-    return object.read([](const Unit& u) {{
+    return object.read([](const auto& m, const Unit& u) {{
         std::uint64_t sum = 0;
-        for (const Hero& hero : u.heroes) sum += static_cast<std::uint32_t>(hero.hp) + hero.name.size();
+        for (const Hero& hero : m[u.heroes]) sum += static_cast<std::uint32_t>(hero.hp) + m[hero.name].size();
         return sum;
     }});
 }}

@@ -19,18 +19,6 @@ namespace xbuffer::image {
 
 XBUFFER_COLD void fail_too_large() noexcept { fail("a message has at most 2 GiB - 8 bytes"); }
 
-// AddressSanitizer reports who touches bytes that are closed.
-XBUFFER_INLINE void open([[maybe_unused]] void* place, [[maybe_unused]] std::size_t bytes) noexcept {
-#if XBUFFER_POISON
-    __asan_unpoison_memory_region(place, bytes);
-#endif
-}
-XBUFFER_INLINE void close([[maybe_unused]] void* place, [[maybe_unused]] std::size_t bytes) noexcept {
-#if XBUFFER_POISON
-    __asan_poison_memory_region(place, bytes);
-#endif
-}
-
 // ---------------------------------------------------------------- pieces
 
 // All but the first piece. Its bytes follow this.
@@ -125,7 +113,10 @@ XBUFFER_NOINLINE bool add_piece(Space& space, std::uint64_t bytes, Need need) {
         fail_too_large();
     }
     constexpr std::size_t EXTRA = sizeof(Piece) + COPY_SLACK;
-    const std::uint64_t wish = std::min<std::uint64_t>(std::max<std::uint64_t>(2 * std::uint64_t{from}, bytes + 1024), MAX_USED - from);
+    // What lies between the first and the last piece takes longer to reach. So a small message gets one that is large for it.
+    const std::uint64_t all = from + bytes;
+    const std::uint64_t much = all < 16384 ? 4 * all : 2 * std::uint64_t{from};
+    const std::uint64_t wish = std::min<std::uint64_t>(std::max<std::uint64_t>(much, bytes + 1024), MAX_USED - from);
     std::size_t taken = static_cast<std::size_t>(wish) + EXTRA;
     void* memory;
     if (need == Need::must) {
@@ -136,7 +127,7 @@ XBUFFER_NOINLINE bool add_piece(Space& space, std::uint64_t bytes, Need need) {
             return false;
         }
     }
-    const std::uint32_t room = static_cast<std::uint32_t>(taken - EXTRA);
+    const std::uint32_t room = static_cast<std::uint32_t>(std::min<std::size_t>(taken - EXTRA, MAX_USED - from));
     const std::uint32_t first_room = space.pieces == nullptr ? space.room : space.pieces->first_room;
     if (space.pieces == nullptr) {
         space.windows.first_units = static_cast<Units>(from / BLOCK_ALIGN);
@@ -189,7 +180,10 @@ XBUFFER_NOINLINE std::byte* place_between(const Windows& windows, std::uint32_t 
 // How much room a message of this size gets: small changes then stay in the first piece.
 constexpr std::uint32_t FIRST_ROOM = 896;   // of a buffer whose size nobody has given
 constexpr std::uint32_t with_room(std::uint64_t used) noexcept {
-    return static_cast<std::uint32_t>(std::min<std::uint64_t>(round_up(used + std::max<std::uint64_t>(256, used / 8)), MAX_USED));
+    // Heaps such as jemalloc have four sizes between 2^n and 2^(n + 1). A little less room is better than most of the next size.
+    const std::uint64_t all = MESSAGE_EXTRA + round_up(used + std::max<std::uint64_t>(256, used / 8));
+    const std::uint64_t less = all / (std::bit_floor(all) / 4) * (std::bit_floor(all) / 4);
+    return static_cast<std::uint32_t>(std::min<std::uint64_t>((less >= MESSAGE_EXTRA + used + used / 16 ? less : all) - MESSAGE_EXTRA, MAX_USED));
 }
 XBUFFER_INLINE void* memory_for(const Space& space, std::uint32_t room) noexcept {
     return space.memory->take(std::size_t{room} + MESSAGE_EXTRA);
@@ -214,11 +208,12 @@ constexpr std::uint32_t first_room(const Table& table) noexcept { return std::ma
 
 XBUFFER_NOINLINE void enter_slowly(Space& space) {
     const Enter reason = enter_of(space);
+    expect_drops(space);
     if (reason == EMPTY_BUFFER) {
         const std::uint32_t room = first_room(*space.table);
         std::size_t taken;
         void* const owned = insist_on_memory(*space.memory, room + MESSAGE_EXTRA, room + MESSAGE_EXTRA, taken);
-        begin_content(space, owned, room);
+        begin_content(space, owned, static_cast<std::uint32_t>(taken - MESSAGE_EXTRA));
         return;
     }
     if (reason == GONE) {
@@ -270,21 +265,20 @@ XBUFFER_INLINE void forget_blocks_of(Space& space) noexcept {
 
 // ---------------------------------------------------------------- blocks
 
-inline constexpr std::uint32_t LAST_CHAIN = Space::CHAIN_COUNT - 1;   // it has everything from 12 MB on
+inline constexpr std::uint32_t LAST_CHAIN = Space::CHAIN_COUNT - 1;   // it has everything from 4 MB on
 constexpr std::uint32_t chain_of(std::uint32_t bytes) noexcept {
-    if (bytes <= MAX_SMALL_BLOCK) {
-        return bytes / BLOCK_ALIGN - 1;
-    }
-    const std::uint32_t power = 31 - static_cast<std::uint32_t>(std::countl_zero(bytes));   // 8 or more
-    return std::min(32 + (power - 8) * 2 + (bytes >> (power - 1) & 1), LAST_CHAIN);
+    const std::uint32_t power = 31 - static_cast<std::uint32_t>(std::countl_zero(bytes));
+    return bytes <= MAX_SMALL_BLOCK ? bytes / BLOCK_ALIGN - 1 : std::min(32 + (power - 8) / 2, LAST_CHAIN);
 }
-static_assert(chain_of(MAX_SMALL_BLOCK) == 31 && chain_of(MAX_SMALL_BLOCK + 8) == 32 && chain_of(384) == 33);
-static_assert(chain_of(12u << 20) == LAST_CHAIN && chain_of(MAX_USED) == LAST_CHAIN);
+static_assert(chain_of(MAX_SMALL_BLOCK) == 31 && chain_of(MAX_SMALL_BLOCK + 8) == 32 && chain_of(1024) == 33);
+static_assert(chain_of((4u << 20) - 8) == LAST_CHAIN - 1 && chain_of(4u << 20) == LAST_CHAIN && chain_of(MAX_USED) == LAST_CHAIN);
 
 XBUFFER_INLINE Dead dead_at(const Space& space, std::uint32_t offset) noexcept {
     std::byte* const block = at(space.windows, offset);
     open(block, sizeof(Dead));
-    return load<Dead>(block);
+    const Dead dead = load<Dead>(block);
+    close(block, sizeof(Dead));
+    return dead;
 }
 XBUFFER_INLINE void put_into_chain(Space& space, std::uint32_t offset, std::uint32_t bytes) noexcept {
     space.dead += bytes;
@@ -296,25 +290,43 @@ XBUFFER_INLINE void put_into_chain(Space& space, std::uint32_t offset, std::uint
     space.heads[chain] = offset;
     space.chains = static_cast<Chains>(chains | std::uint64_t{1} << chain);
 }
-// Of the first one in the chain that is certain to have a block of this size, without looking at others: 0 if there is none.
+// One of the first few in the chain of this size, or else the first one of a chain in which all are larger. 0 if there is none.
 // Something small takes a part of something larger only when the memory is full.
+constexpr std::uint32_t MOST_DEAD_TO_LOOK_AT = 8;
 XBUFFER_INLINE std::uint32_t take_dead(Space& space, std::uint32_t bytes) noexcept {
     const std::uint32_t own = chain_of(bytes);
     std::uint64_t chains = static_cast<std::uint64_t>(space.chains) >> own << own;
-    if ((chains >> own & 1) != 0 && bytes > MAX_SMALL_BLOCK && dead_at(space, space.heads[own]).bytes < bytes) {
-        chains &= chains - 1;
-    }
     if (chains == 0 || (bytes <= MAX_SMALL_BLOCK && (chains >> own & 1) == 0 && bytes <= space.room - space.end)) {
         return 0;
     }
-    const std::uint32_t chain = static_cast<std::uint32_t>(std::countr_zero(chains));
-    const std::uint32_t all = dead_at(space, space.heads[chain]).bytes;
-    const std::uint32_t found = take_from_chain(space, chain, all);
+    std::uint32_t before = 0;   // the block that leads to `found`, or 0 for the head of the chain
+    std::uint32_t found = space.heads[std::countr_zero(chains)];
+    Dead dead = dead_at(space, found);
+    for (std::uint32_t looked = 1; dead.bytes < bytes; ++looked) {
+        if (looked < MOST_DEAD_TO_LOOK_AT && dead.next != 0) {
+            before = std::exchange(found, dead.next);
+        } else if (chains &= chains - 1; chains != 0) {
+            before = 0;
+            found = space.heads[std::countr_zero(chains)];
+        } else {
+            return 0;
+        }
+        dead = dead_at(space, found);
+    }
+    if (before == 0) {
+        take_from_chain(space, static_cast<std::uint32_t>(std::countr_zero(chains)), dead.bytes, dead.next);
+    } else {
+        std::byte* const link = at(space.windows, before);
+        open(link, sizeof(Dead));
+        store(link, dead.next);
+        close(link, sizeof(Dead));
+        space.dead -= dead.bytes;
+    }
     std::byte* const block = at(space.windows, found);
-    open(block, all);
+    open(block, dead.bytes);
     store(block, std::uint64_t{0});   // in a message for players the rest is 0 already
-    if (all != bytes) {
-        put_into_chain(space, found + bytes, all - bytes);
+    if (dead.bytes != bytes) {
+        put_into_chain(space, found + bytes, dead.bytes - bytes);
     }
     return found;
 }

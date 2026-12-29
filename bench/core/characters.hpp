@@ -189,151 +189,151 @@ private:
 // plain loops because 2.x is faster with them (240 instead of 310 ns): the comparison is with its best.
 
 template <class To, class From>
-void append_all(To& to, const From& from, bool reserve) {
+void append_all(To&& to, const From& from, bool reserve) {
     if (reserve) {
         to.reserve(from.size());
     }
     for (const auto& x : from) {
-        if constexpr (std::is_arithmetic_v<typename To::value_type>) {
+        if constexpr (std::is_arithmetic_v<typename std::remove_cvref_t<To>::value_type>) {
             to.push_back(x);
         } else {
-            to.push_back(typename To::value_type{x.attribute, x.value});
+            to.push_back(typename std::remove_cvref_t<To>::value_type{x.attribute, x.value});
         }
     }
 }
 
-inline void fill(model::RichCharacter& to, const plain::RichCharacter& from, bool reserve) {
+inline void fill(Space& m, model::RichCharacter& to, const plain::RichCharacter& from, bool reserve) {
     to.id = from.id;
-    to.name = from.name;
-    to.guild = from.guild;
-    to.title = from.title;
+    m[to.name] = from.name;
+    m[to.guild] = from.guild;
+    m[to.title] = from.title;
     to.level = from.level;
     to.health = from.health;
     to.mana = from.mana;
     to.speed = from.speed;
     to.position = {from.position.x, from.position.y, from.position.z};
     if (reserve) {
-        to.items.reserve(from.items.size());
-        to.path.reserve(from.path.size());
-        to.equips.reserve(from.equips.size());
-        to.skills.reserve(from.skills.size());
-        to.quests.reserve(from.quests.size());
+        m[to.items].reserve(from.items.size());
+        m[to.path].reserve(from.path.size());
+        m[to.equips].reserve(from.equips.size());
+        m[to.skills].reserve(from.skills.size());
+        m[to.quests].reserve(from.quests.size());
     }
     for (const auto& [key, item] : from.items) {
-        auto& x = to.items[key];
+        auto& x = m[to.items][key];
         x.id = item.id;
         x.number = item.number;
         x.uuid = item.uuid;
         x.timestamp = item.timestamp;
-        x.name = item.name;
-        append_all(x.affixes, item.affixes, reserve);
-        append_all(x.flags, item.flags, reserve);
+        m[x.name] = item.name;
+        append_all(m[x.affixes], item.affixes, reserve);
+        append_all(m[x.flags], item.flags, reserve);
     }
     for (const plain::Position& p : from.path) {
-        to.path.push_back({p.x, p.y, p.z});
+        m[to.path].push_back({p.x, p.y, p.z});
     }
-    append_all(to.attributes, from.attributes, reserve);
+    append_all(m[to.attributes], from.attributes, reserve);
     for (const plain::RichEquip& equip : from.equips) {
-        auto& x = to.equips.emplace_back();
+        auto& x = m[to.equips].emplace_back();
         x.id = equip.id;
         x.number = equip.number;
         x.uuid = equip.uuid;
         x.timestamp = equip.timestamp;
         x.level = equip.level;
-        x.name = equip.name;
-        x.creator = equip.creator;
-        append_all(x.attributes, equip.attributes, reserve);
+        m[x.name] = equip.name;
+        m[x.creator] = equip.creator;
+        append_all(m[x.attributes], equip.attributes, reserve);
         if (reserve) {
-            x.gems.reserve(equip.gems.size());
+            m[x.gems].reserve(equip.gems.size());
         }
         for (const plain::Gem& gem : equip.gems) {
-            auto& y = x.gems.emplace_back();
+            auto& y = m[x.gems].emplace_back();
             y.id = gem.id;
             y.tier = gem.tier;
-            y.name = gem.name;
-            append_all(y.bonuses, gem.bonuses, reserve);
+            m[y.name] = gem.name;
+            append_all(m[y.bonuses], gem.bonuses, reserve);
         }
     }
     for (const plain::RichSkill& skill : from.skills) {
-        auto& x = to.skills.emplace_back();
+        auto& x = m[to.skills].emplace_back();
         x.id = skill.id;
         x.level = skill.level;
         x.cooldown = skill.cooldown;
-        x.name = skill.name;
+        m[x.name] = skill.name;
         if (reserve) {
-            x.effects.reserve(skill.effects.size());
+            m[x.effects].reserve(skill.effects.size());
         }
         for (const plain::Effect& effect : skill.effects) {
-            auto& y = x.effects.emplace_back();
+            auto& y = m[x.effects].emplace_back();
             y.id = effect.id;
             y.magnitude = effect.magnitude;
             y.duration = effect.duration;
-            y.tag = effect.tag;
+            m[y.tag] = effect.tag;
         }
     }
     for (const auto& [key, quest] : from.quests) {
-        auto& x = to.quests[key];
+        auto& x = m[to.quests][key];
         x.id = quest.id;
         x.status = quest.status;
         x.accepted_at = quest.accepted_at;
-        x.title = quest.title;
+        m[x.title] = quest.title;
         if (reserve) {
-            x.objectives.reserve(quest.objectives.size());
+            m[x.objectives].reserve(quest.objectives.size());
         }
         for (const plain::Objective& objective : quest.objectives) {
-            auto& y = x.objectives.emplace_back();
+            auto& y = m[x.objectives].emplace_back();
             y.target = objective.target;
             y.current = objective.current;
             y.required = objective.required;
-            y.text = objective.text;
+            m[y.text] = objective.text;
         }
     }
 }
 
-inline void fill(model::Character& to, const cc24::stdm::Character& from, bool reserve) {
+inline void fill(Space& m, model::Character& to, const cc24::stdm::Character& from, bool reserve) {
     to.id = from.id;
-    to.name = from.name.c_str();
+    m[to.name] = from.name.c_str();
     to.level = from.level;
     to.healthpoint = from.healthpoint;
     to.manapoint = from.manapoint;
     to.speed = from.speed;
     to.pos = {from.pos.x, from.pos.y, from.pos.z};
     if (reserve) {
-        to.items.reserve(from.items.size());
-        to.path.reserve(from.path.size());
-        to.attributes.reserve(from.attributes.size());
-        to.equips.reserve(from.equips.size());
-        to.skills.reserve(from.skills.size());
+        m[to.items].reserve(from.items.size());
+        m[to.path].reserve(from.path.size());
+        m[to.attributes].reserve(from.attributes.size());
+        m[to.equips].reserve(from.equips.size());
+        m[to.skills].reserve(from.skills.size());
     }
     for (const auto& [key, item] : from.items) {
-        auto& x = to.items[key];
+        auto& x = m[to.items][key];
         x.id = item.id;
         x.number = item.number;
         x.uuid = item.uuid;
         x.timestamp = item.timestamp;
     }
     for (const auto& p : from.path) {
-        to.path.push_back({p.x, p.y, p.z});
+        m[to.path].push_back({p.x, p.y, p.z});
     }
     for (const float a : from.attributes) {
-        to.attributes.push_back(a);
+        m[to.attributes].push_back(a);
     }
     for (const auto& equip : from.equips) {
-        auto& x = to.equips.emplace_back();
+        auto& x = m[to.equips].emplace_back();
         x.id = equip.id;
         x.number = equip.number;
         x.uuid = equip.uuid;
         x.timestamp = equip.timestamp;
         x.level = equip.level;
         if (reserve) {
-            x.attributes.reserve(equip.attributes.size());
+            m[x.attributes].reserve(equip.attributes.size());
         }
         for (const float a : equip.attributes) {
-            x.attributes.push_back(a);
+            m[x.attributes].push_back(a);
         }
     }
     for (const auto& skill : from.skills) {
-        to.skills.push_back({skill.id, skill.level});
+        m[to.skills].push_back({skill.id, skill.level});
     }
 }
 
@@ -367,46 +367,64 @@ private:
     std::uint64_t mValue = 0;
 };
 
-template <class C>
-std::uint64_t sum_rich(const C& c) {
+template <class In, class C>
+std::uint64_t sum_rich(const In& m, const C& c) {
     Sum s;
     const auto text = [](const auto& t) { return std::string_view(t); };
     const auto affix = [&](const auto& a) { s.all(a.attribute, a.value); };
     const auto number = [&](const auto& x) { s.add(x); };
-    s.all(c.id, text(c.name), text(c.guild), text(c.title), c.level, c.health, c.mana, c.speed);
+    s.all(c.id, text(m[c.name]), text(m[c.guild]), text(m[c.title]), c.level, c.health, c.mana, c.speed);
     s.all(c.position.x, c.position.y, c.position.z);
-    s.each(c.items, [&](const auto& entry) {
+    s.each(m[c.items], [&](const auto& entry) {
         const auto& item = entry.second;
-        s.all(entry.first, item.id, item.number, item.uuid, item.timestamp, text(item.name));
-        s.each(item.affixes, affix);
-        s.each(item.flags, number);
+        s.all(entry.first, item.id, item.number, item.uuid, item.timestamp, text(m[item.name]));
+        s.each(m[item.affixes], affix);
+        s.each(m[item.flags], number);
     });
-    s.each(c.path, [&](const auto& p) { s.all(p.x, p.y, p.z); });
-    s.each(c.attributes, number);
-    s.each(c.equips, [&](const auto& equip) {
-        s.all(equip.id, equip.number, equip.uuid, equip.timestamp, equip.level, text(equip.name), text(equip.creator));
-        s.each(equip.attributes, number);
-        s.each(equip.gems, [&](const auto& gem) {
-            s.all(gem.id, gem.tier, text(gem.name));
-            s.each(gem.bonuses, affix);
+    s.each(m[c.path], [&](const auto& p) { s.all(p.x, p.y, p.z); });
+    s.each(m[c.attributes], number);
+    s.each(m[c.equips], [&](const auto& equip) {
+        s.all(equip.id, equip.number, equip.uuid, equip.timestamp, equip.level, text(m[equip.name]), text(m[equip.creator]));
+        s.each(m[equip.attributes], number);
+        s.each(m[equip.gems], [&](const auto& gem) {
+            s.all(gem.id, gem.tier, text(m[gem.name]));
+            s.each(m[gem.bonuses], affix);
         });
     });
-    s.each(c.skills, [&](const auto& skill) {
-        s.all(skill.id, skill.level, skill.cooldown, text(skill.name));
-        s.each(skill.effects, [&](const auto& e) { s.all(e.id, e.magnitude, e.duration, text(e.tag)); });
+    s.each(m[c.skills], [&](const auto& skill) {
+        s.all(skill.id, skill.level, skill.cooldown, text(m[skill.name]));
+        s.each(m[skill.effects], [&](const auto& e) { s.all(e.id, e.magnitude, e.duration, text(m[e.tag])); });
     });
-    s.each(c.quests, [&](const auto& entry) {
+    s.each(m[c.quests], [&](const auto& entry) {
         const auto& quest = entry.second;
-        s.all(entry.first, quest.id, quest.status, quest.accepted_at, text(quest.title));
-        s.each(quest.objectives, [&](const auto& o) { s.all(o.target, o.current, o.required, text(o.text)); });
+        s.all(entry.first, quest.id, quest.status, quest.accepted_at, text(m[quest.title]));
+        s.each(m[quest.objectives], [&](const auto& o) { s.all(o.target, o.current, o.required, text(m[o.text])); });
     });
     return s.value();
 }
 
-inline std::uint64_t sum_of(const model::RichCharacter& c) { return sum_rich(c); }
-inline std::uint64_t sum_of(const plain::RichCharacter& c) { return sum_rich(c); }
-inline std::uint64_t sum_of(const model::Character& c) { return cc24::checksum(c); }
-inline std::uint64_t sum_of(const cc24::stdm::Character& c) { return cc24::checksum(c); }
+// cc24::checksum() for a message.
+template <class In, class C>
+std::uint64_t sum_simple(const In& m, const C& c) {
+    Sum s;
+    s.all(c.id, std::string_view(m[c.name]), c.level, c.healthpoint, c.manapoint, c.speed, c.pos.x, c.pos.y, c.pos.z);
+    s.each(m[c.items], [&](const auto& entry) {
+        s.all(entry.first, entry.second.id, entry.second.uuid, entry.second.number, entry.second.timestamp);
+    });
+    s.each(m[c.path], [&](const auto& p) { s.all(p.x, p.y, p.z); });
+    s.each(m[c.attributes], [&](float a) { s.add(a); });
+    s.each(m[c.equips], [&](const auto& e) {
+        s.all(e.id, e.uuid, e.number, e.timestamp, e.level);
+        s.each(m[e.attributes], [&](float a) { s.add(a); });
+    });
+    s.each(m[c.skills], [&](const auto& x) { s.all(x.id, x.level); });
+    return s.value();
+}
+
+inline std::uint64_t sum_of(ConstSpace m, const model::RichCharacter& c) { return sum_rich(m, c); }
+inline std::uint64_t sum_of(ConstSpace m, const model::Character& c) { return sum_simple(m, c); }
+inline std::uint64_t sum_of(const plain::RichCharacter& c) { return sum_rich(Direct(), c); }
+inline std::uint64_t sum_of(const cc24::stdm::Character& c) { return sum_simple(Direct(), c); }
 
 // ---------------------------------------------------------------- an item that a character gets
 
@@ -415,21 +433,21 @@ inline constexpr const char* ITEMS[] = {"Item_Mythic_Blade_Drop099", "Item_Arcan
 
 inline std::uint64_t dropped_key(std::size_t step) { return 0x8000000000000000ull + (step & 1023); }
 
-inline void drop_item(model::RichCharacter& c, std::uint64_t key, std::size_t step) {
-    model::RichItem& item = c.items[key];
+inline void drop_item(Space& m, model::RichCharacter& c, std::uint64_t key, std::size_t step) {
+    model::RichItem& item = m[c.items][key];
     item.id = 9001 + static_cast<std::uint32_t>(step & 15);
     item.number = 1;
     item.uuid = key;
     item.timestamp = 1795660000 + step;
-    item.name = ITEMS[step & 3];
-    item.affixes.clear();
-    item.affixes.reserve(2);
-    item.affixes.push_back({101, 42.5f});
-    item.affixes.push_back({202, 18.25f});
-    item.flags.clear();
-    item.flags.reserve(2);
-    item.flags.push_back(1);
-    item.flags.push_back(4);
+    m[item.name] = ITEMS[step & 3];
+    m[item.affixes].clear();
+    m[item.affixes].reserve(2);
+    m[item.affixes].push_back({101, 42.5f});
+    m[item.affixes].push_back({202, 18.25f});
+    m[item.flags].clear();
+    m[item.flags].reserve(2);
+    m[item.flags].push_back(1);
+    m[item.flags].push_back(4);
 }
 
 }  // namespace bench

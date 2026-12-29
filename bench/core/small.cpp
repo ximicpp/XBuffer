@@ -66,10 +66,10 @@ constexpr const char* NAME = "a name of some length";
 
 std::uint64_t gSum = 0;  // what the reads add up to
 
-void add_unit(xbuffer::XVector<model::Unit>& units, std::size_t id) {
-    model::Unit& unit = units.emplace_back();
+void add_unit(bench::Space& m, xbuffer::XVector<model::Unit>& units, std::size_t id) {
+    model::Unit& unit = m[units].emplace_back();
     unit.id = static_cast<std::uint32_t>(id);
-    unit.name = NAME;
+    m[unit.name] = NAME;
 }
 
 template <class T>
@@ -114,12 +114,12 @@ void pack_cell(const char* name, Links<T>& links) {
 
 void small() {
     Object<World> object(4096);
-    object.edit([](World& w) {
+    object.round([](auto& m, World& w) {
         for (std::uint32_t i = 0; i != 20; ++i) {
-            model::Unit& unit = w.units.emplace_back();
+            model::Unit& unit = m[w.units].emplace_back();
             unit.id = i;
             unit.hp = 100;
-            unit.name = "Archer";
+            m[unit.name] = "Archer";
         }
     });
     std::string message;
@@ -130,18 +130,18 @@ void small() {
         link.sender.copy_from(object);
     }
     cell("small.edit_scalar", [&](std::size_t i) {
-        object.edit([&](World& w) { w.tick += i; });
+        object.edit([&](auto&, World& w) { w.tick += i; });
         keep(&object);
     });
     cell("small.edit_push_pop", [&](std::size_t i) {
-        object.edit([&](World& w) {
-            w.units.emplace_back().id = static_cast<std::uint32_t>(i);
-            w.units.pop_back();
+        object.edit([&](auto& m, World& w) {
+            m[w.units].emplace_back().id = static_cast<std::uint32_t>(i);
+            m[w.units].pop_back();
         });
         keep(&object);
     });
     cell("small.rename_long", [&](std::size_t i) {
-        object.edit([&](World& w) { w.units[i % 20].name = i & 32 ? "A much longer name for this unit" : "Archer"; });
+        object.edit([&](auto& m, World& w) { m[m[w.units][i % 20].name] = i & 32 ? "A much longer name for this unit" : "Archer"; });
         keep(&object);
     });
     cell("small.send_recv", [&](std::size_t i) {
@@ -154,20 +154,20 @@ void small() {
     // No strings: most of the time is what pack() needs for any message, however short.
     Links<model::Numbers> numbers(1024);
     for (Link<model::Numbers>& link : numbers) {
-        link.sender.edit([](model::Numbers& n) {
+        link.sender.round([](auto& m, model::Numbers& n) {
             for (std::uint32_t i = 0; i != 20; ++i) {
-                n.list.push_back(i);
+                m[n.list].push_back(i);
             }
         });
     }
     pack_cell("numbers.pack", numbers);
     cell("small.create", [&](std::size_t i) {
         Object<World> fresh;
-        fresh.edit([&](World& w) {
+        fresh.round([&](auto& m, World& w) {
             w.tick = i;
-            model::Unit& unit = w.units.emplace_back();
+            model::Unit& unit = m[w.units].emplace_back();
             unit.id = 1;
-            unit.name = "Archer";
+            m[unit.name] = "Archer";
         });
         keep(&fresh);
     });
@@ -178,9 +178,9 @@ void small() {
     });
     cell("small.grow_100k", 100000, [&](std::size_t) {
         Object<World> fresh;
-        fresh.edit([](World& w) {
+        fresh.round([](auto& m, World& w) {
             for (std::uint32_t i = 0; i != 100000; ++i) {
-                w.units.emplace_back().id = i;
+                m[w.units].emplace_back().id = i;
             }
         });
         keep(&fresh);
@@ -188,17 +188,17 @@ void small() {
 }
 
 // Functions of their own: within the loop of a cell the compilers have too few registers left, for one library or the other.
-[[gnu::noinline, gnu::hot]] std::uint64_t read_numbers(const Table& t) {
+[[gnu::noinline, gnu::hot]] std::uint64_t read_numbers(bench::ConstSpace m, const Table& t) {
     std::uint64_t sum = 0;
-    for (const model::Unit& unit : t.units) {
+    for (const model::Unit& unit : m[t.units]) {
         sum += static_cast<std::uint32_t>(unit.hp) + unit.id;
     }
     return sum;
 }
-[[gnu::noinline, gnu::hot]] std::uint64_t read_texts(const Table& t) {
+[[gnu::noinline, gnu::hot]] std::uint64_t read_texts(bench::ConstSpace m, const Table& t) {
     std::uint64_t sum = 0;
-    for (const model::Unit& unit : t.units) {
-        const std::string_view name = unit.name;
+    for (const model::Unit& unit : m[t.units]) {
+        const std::string_view name = m[unit.name];
         sum += name.size() + static_cast<unsigned char>(name.back());
     }
     return sum;
@@ -215,13 +215,13 @@ void lookups(std::size_t count) {
         texts[i] = "player_" + std::to_string(random());
     }
     Object<Table> object(256 * 1024);
-    object.edit([&](Table& t) {
+    object.round([&](auto& m, Table& t) {
         for (std::size_t i = 0; i != count; ++i) {
-            t.numbers[keys[i]] = 1;
-            t.texts[texts[i]] = 1;
-            add_unit(t.units, i);
+            m[t.numbers][keys[i]] = 1;
+            m[t.texts][texts[i]] = 1;
+            add_unit(m, t.units, i);
             if (i % 2 == 0) {
-                t.units.back().name = "short";
+                m[m[t.units].back().name] = "short";
             }
         }
     });
@@ -230,13 +230,13 @@ void lookups(std::size_t count) {
         i = static_cast<std::uint32_t>(random() % count);
     }
     cell("keys.find" + suffix, [&](std::size_t i) {
-        gSum += object.read([&](const Table& t) { return t.numbers.find(keys[asked[i & 4095]])->second; });
+        gSum += object.read([&](const auto& m, const Table& t) { return m[t.numbers].find(keys[asked[i & 4095]])->second; });
     });
     cell("keys.find_text" + suffix, [&](std::size_t i) {
-        gSum += object.read([&](const Table& t) { return t.texts.find(std::string_view(texts[asked[i & 4095]]))->second; });
+        gSum += object.read([&](const auto& m, const Table& t) { return m[t.texts].find(std::string_view(texts[asked[i & 4095]]))->second; });
     });
     cell("keys.add" + suffix, [&](std::size_t i) {
-        object.edit([&](Table& t) { t.numbers[keys[asked[i & 4095]]] += 1; });
+        object.edit([&](auto& m, Table& t) { m[t.numbers][keys[asked[i & 4095]]] += 1; });
     });
     cell("read.numbers" + suffix, [&](std::size_t) { gSum += object.read(read_numbers); });
     cell("read.texts" + suffix, [&](std::size_t) { gSum += object.read(read_texts); });
@@ -249,18 +249,19 @@ void one_per_edit(const std::string& name, std::size_t count, F change) {
     cell(name, count, [&](std::size_t) {
         Object<Table> object;
         for (std::size_t i = 0; i != count; ++i) {
-            object.edit([&](Table& t) { change(t, i); });
+            object.edit([&](auto& m, Table& t) { change(m, t, i); });
         }
+        object.round([](auto&, Table&) {});
         keep(&object);
     });
 }
 
 void padded() {
     Object<model::PaddedList> object(16 * 1024);
-    object.edit([](model::PaddedList& p) {
-        p.list.reserve(512);
+    object.round([](auto& m, model::PaddedList& p) {
+        m[p.list].reserve(512);
         for (std::uint32_t i = 0; i != 512; ++i) {
-            p.list.push_back({i, i});
+            m[p.list].push_back({i, i});
         }
     });
     bench::Messages out(8256);  // no larger than the message: 2.x fills the whole capacity with zeros
@@ -280,20 +281,20 @@ void cells() {
     for (const std::size_t count : {std::size_t{16}, std::size_t{64}, std::size_t{1024}}) {
         lookups(count);
     }
-    const auto number = [](Table& t, std::size_t i) { t.log.push_back(static_cast<std::uint32_t>(i)); };
-    const auto record = [](Table& t, std::size_t i) { add_unit(t.units, i); };
+    const auto number = [](auto& m, Table& t, std::size_t i) { m[t.log].push_back(static_cast<std::uint32_t>(i)); };
+    const auto record = [](auto& m, Table& t, std::size_t i) { add_unit(m, t.units, i); };
     one_per_edit("one.numbers_1k", 1000, number);
     one_per_edit("one.numbers_10k", 10000, number);
     one_per_edit("one.records_1k", 1000, record);
     one_per_edit("one.records_10k", 10000, record);
-    one_per_edit("one.keys_1k", 1000, [](Table& t, std::size_t i) {
-        t.numbers[static_cast<std::uint32_t>(i) * 2654435761u] = static_cast<std::int32_t>(i);
+    one_per_edit("one.keys_1k", 1000, [](auto& m, Table& t, std::size_t i) {
+        m[t.numbers][static_cast<std::uint32_t>(i) * 2654435761u] = static_cast<std::int32_t>(i);
     });
-    one_per_edit("one.up_down_1k", 20000, [](Table& t, std::size_t i) {
+    one_per_edit("one.up_down_1k", 20000, [](auto& m, Table& t, std::size_t i) {
         if (i % 2000 < 1000) {
-            add_unit(t.units, i);
+            add_unit(m, t.units, i);
         } else {
-            t.units.pop_back();
+            m[t.units].pop_back();
         }
     });
     padded();

@@ -596,7 +596,8 @@ uint32_t XC_CALL xc_check_hello(const XMessage* const* messages, uint32_t count,
 // ---------------------------------------------------------------- content
 
 void* XC_CALL xc_push(XCtl* c, const XType* list, void* handle, const void* from) {
-    return push_slowly(changing(c), container_at(handle), type_of(list).contents, from);
+    Handle& container = container_at(handle);
+    return insert(changing(c), container, type_of(list).contents, container.size, 1, from);
 }
 void* XC_CALL xc_insert(XCtl* c, const XType* list, void* handle, uint32_t index, uint32_t count, const void* from) {
     return insert(changing(c), container_at(handle), type_of(list).contents, index, count, from);
@@ -628,7 +629,10 @@ void* XC_CALL xc_value(XCtl* c, const XType* map, const void* handle, uint32_t i
     return value_at(space_of(c).windows, container_at(handle), type_of(map).contents, index);
 }
 void* XC_CALL xc_insert_entry(XCtl* c, const XType* map, void* handle, uint32_t index, const void* key, uint32_t length) {
-    return insert_entry(changing(c), container_at(handle), type_of(map).contents, index, {at(key), length});
+    const Contents& contents = type_of(map).contents;
+    std::byte* const value = insert_entry(changing(c), container_at(handle), contents, index, {at(key), length});
+    write_new(value, 1, *contents.value);
+    return value;
 }
 void XC_CALL xc_erase_entry(XCtl* c, const XType* map, void* handle, uint32_t index) {
     erase_entry(changing(c), container_at(handle), type_of(map).contents, index);
