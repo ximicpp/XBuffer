@@ -553,8 +553,60 @@ What a server does with a message that it receives, changes a little and sends o
   same bytes go on.
 - `rich.hop`, a character of 16 KB received, changed at a dozen places and sent on, takes 0.65 / 0.62 of 2.x (GCC / Clang),
   against 0.83 / 0.79 on `rewrite/core`. Most of that comes from 9% fewer bytes while three copies of the message just fit into
-  the first cache. Over a real socket the difference was 3 to 10%. **Part 6 measures it in the game server before anybody relies
-  on it.**
+  the first cache.
+
+### In a server
+
+Little of that is left in a server. [bench/forward](../bench/forward) passes messages on over TCP, each changed at a few places,
+the way this section describes. Against 2.x / against `rewrite/core`, GCC, x86-64 in the cloud, where a run can be off by a
+tenth:
+
+| | unit, 0.3 KB | player, 9 KB | region, 86 KB |
+| --- | --- | --- | --- |
+| Bytes on the wire | 0.97 / 0.97 | 0.99 / 0.90 | 1.01 / 0.97 |
+| CPU: pass the bytes on | 1.05 / 1.03 | 0.93 / 0.93 | 1.04 / 0.99 |
+| CPU: receive, change, send | 0.93 / 0.91 | 0.99 / 0.93 | 0.90 / 0.89 |
+| CPU: the same, received with `prepare()` and sent from the memory of the message | 0.88 / 0.93 | 1.04 / 0.89 | 0.98 / 0.90 |
+| CPU: the same in a server full of objects | 0.83 / 1.10 | 1.09 / 1.00 | 1.12 / 1.01 |
+| Memory of an object that is held | 0.43 / 1.38 | 0.93 / 0.93 | 1.04 / 0.98 |
+
+- The library has 2 to 16% of the CPU with players and regions, up to 43% where each message is for another object that lies in
+  no cache, and 3 to 71% with units. The rest is the sockets, which cost what the bytes cost.
+- An image has more bytes than `pack()` of the same message, 1.2 to 1.3 times as many for the players: lists and maps that grow
+  where they are leave no dead block, so `borrow()` rarely lays the message out anew, and their room travels with it. When they
+  still moved to grow, it was 1.15. A message that several servers pass on and few change is cheaper packed where it comes from.
+- A small object takes more memory than on `rewrite/core`: the control block has 328 bytes, against 128 there.
+
+The [game server](../demo/gameserver), which gets commands and sends deltas, two nodes with 20,000 commands per second:
+
+| | to 2.x | to `rewrite/core` |
+| --- | --- | --- |
+| CPU of a node per command | 0.85 | 0.98 |
+| of it the rules, the change and the delta | 0.60 | 0.95 |
+| CPU of a gateway per command, which only passes on | 1.00 | 1.01 |
+| Memory of a node | 0.53 | 0.93 |
+| Memory per player with 40,000 of them | 3.25 KiB, 11.26 with 2.x | 3.95 KiB |
+
+The strategy game server of [bench/slg](../bench/slg), whose 15 cells may take 1.05 of 2.x (1.10 what a client receives for a
+view) and 0.95 of the faster of zpp::bits and cista. Medians of 7 batches, GCC / Clang; another run can be off by a tenth. All
+cells are within both limits but these, **about which the owner has not decided yet**:
+
+| | to 2.x | to `rewrite/core` | to the faster rival | Why |
+| --- | --- | --- | --- | --- |
+| `A`, a battle on another server | 1.19 / 1.17 | 1.27 / 1.32 | 0.56 / 0.51 | `borrow()` tidies what the battle has left. The others tidy at the end of the `edit()` in which the armies fight, and no clock runs there. With the fight in the time: 1.08 / 0.85 of 2.x |
+| `B`, a player moves to another server | 1.14 / 1.11 | 1.40 / 1.29 | 0.25 / 0.26 | the same. With the changes that are made there in the time: 0.89 / 0.83 |
+| `S`, a player is saved and loaded | 1.06 / 1.07 | 1.21 / 1.16 | 0.24 / 0.23 | the same |
+| `SD`, the changed parts of a player are saved | 0.97 / 1.13 | 1.14 / 1.20 | 0.28 / 0.25 | `buffer.copy` out of a message that has grown, one small block after another |
+| `LD.send`, `UP.send`, changes for players | 1.02, 0.98 / 1.07, 1.07 | 1.22, 1.10 / 1.06, 0.97 | 0.60, 0.81 / 0.48, 0.78 | many short texts and lists, each a call that looks at the bounds of the memory: 14% more instructions for a unit |
+| `UL.recv`, the order of a player is checked and read | 1.12 / 1.15 | 1.22 / 1.14 | 1.16 / 0.92 | some 5 ns of 40, for a message with one list |
+
+The whole server as one process takes 1.05 of 2.x with glibc and 1.14 with jemalloc, 0.98 and 0.96 of `rewrite/core`, and 0.91
+and 1.00 of the most frugal rival, which may be 1.10. It holds 4,500 views of clients, which only change and never send:
+`tidy()` after each change saves a fifth of all memory.
+
+**So for servers that mostly pass messages on, this version alone is no reason to change**: their CPU goes to the sockets, and
+most rows above are within a tenth of both others. What speaks for this version is the first use of section 1, and that such
+servers lose nothing by it.
 
 ## 10. Extensions
 
@@ -716,6 +768,11 @@ evolution, fixed messages and reflection are a first small pull request.
 sockets.
 - Done: numbers for the servers against 2.x and `rewrite/core`: CPU, memory, bytes. They say whether this version is worth it
   for the second use of section 1, and that goes to the owner.
+- Built: [bench/forward](../bench/forward) and `forward.py`, one program for the three versions that passes messages on over TCP
+  and checks each of them; `demo/gameserver` and `bench/slg` on this version, with `rewrite/core` as a further column. The numbers
+  are in [section 9](#in-a-server). For them a copy over existing content keeps the blocks that are there, nothing is measured
+  before it is copied, maps for players grow where they are, `tidy()` of a message in pieces joins them, and `clear()` of an empty
+  list is one comparison. `tests/public/test_copies.cpp` tests the copies.
 
 **Part 7, review, documents, platforms.** An independent review of the whole, GUIDE, API, CSHARP, PERFORMANCE and README, one
 pass on every platform.

@@ -528,6 +528,10 @@ measurement for comparisons, `soak` takes 30 minutes.
 One 4-core cloud container runs everything: Redis, two logic nodes with 4 shards each, the gateway and the
 bots, over loopback. The bots and the gateway compete with the logic nodes for the same 4 cores, so these
 are numbers for this setup, not for a server fleet. GCC 13, Release, C++20 build, 2026-12-27.
+These are from the version of this demo on `rewrite/core`. Next to it, on 2026-12-29, this version takes 0.98
+of its CPU per command on the logic nodes, 1.01 on the gateway, and 0.93 of the memory of a node; with 40,000
+players on one node a player takes 3.25 KiB instead of 3.95. Against 2.x:
+[In a server](../../docs/DESIGN.md#in-a-server).
 
 | | 1,000 bots x 10 cmd/s, 30 s | 2,000 bots x 50 cmd/s, 20 s |
 | --- | --- | --- |
