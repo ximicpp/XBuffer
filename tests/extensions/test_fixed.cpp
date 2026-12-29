@@ -1,5 +1,4 @@
-// Fixed messages: their bytes, what view_fixed() takes and refuses on each link, and that an untrusted one agrees with
-// load() on every byte of a record.
+// Fixed messages: their bytes, and what view_fixed() takes and refuses on each link, for every value of every byte.
 #include "support.hpp"
 
 #include <xbuffer/ext/evolution.hpp>
@@ -39,7 +38,7 @@ struct Hit {
     xbuffer::XSpare<5> rest;
 };
 // Behind kind and weapon, in and behind each of the three places, and behind rest.
-constexpr std::size_t PADDING_OF_HIT[] = {1, 2, 3, 4, 5, 6, 7, 18, 19, 37, 41, 43, 47, 49, 53, 61, 62, 63};
+const std::vector<std::size_t> PADDING_OF_HIT = {1, 2, 3, 4, 5, 6, 7, 18, 19, 37, 41, 43, 47, 49, 53, 61, 62, 63};
 static_assert(sizeof(Place) == 6 && sizeof(Hit) == 64);
 
 // One line of versions, without padding.
@@ -226,35 +225,49 @@ void padding_is_not_sent() {
     }
 }
 
-// Every value of every byte: an untrusted view_fixed() takes the record if load() takes it as an ordinary message and its
-// padding is 0.
-template <class T>
-void every_byte(const T& value, std::span<const std::size_t> padding = {}) {
-    const xbuffer::XReceiver<XLink::untrusted> receiver(1 << 20);
-    xbuffer::XBuffer<T> buffer;
-    EXPECT(buffer.edit([&](T& root) { root = value; }));
-    std::string ordinary;
-    REQUIRE(buffer.pack(ordinary));
-    Message<T> message(value);
-    std::vector<std::uint64_t> aligned(ordinary.size() / 8);
-    std::byte* const record = reinterpret_cast<std::byte*>(aligned.data()) + 32;
-    std::memcpy(aligned.data(), ordinary.data(), ordinary.size());
-    std::memcpy(record, message.bytes.data() + HEADER, sizeof(T));
+// Which bytes of a record are not free, by rule X2 of docs/FORMAT.md and written down by hand.
+struct Rules {
+    struct Optional {
+        std::size_t has, value, size;   // the offset of the byte that says whether there is a value, that of the value, its size
+    };
+    std::vector<std::size_t> zeros;      // padding, and the bytes behind `has`
+    std::vector<std::size_t> booleans;   // 0 or 1
+    std::vector<Optional> optionals;
 
+    bool hold(std::span<const std::byte> record) const {
+        const auto is_zero = [&](std::size_t at) { return record[at] == std::byte{0}; };
+        const auto is_boolean = [&](std::size_t at) { return record[at] <= std::byte{1}; };
+        return std::all_of(zeros.begin(), zeros.end(), is_zero) && std::all_of(booleans.begin(), booleans.end(), is_boolean) &&
+               std::all_of(optionals.begin(), optionals.end(), [&](const Optional& each) {
+                   const auto value = record.subspan(each.value, each.size);
+                   return is_boolean(each.has) &&
+                          (!is_zero(each.has) || std::all_of(value.begin(), value.end(), [](std::byte b) { return b == std::byte{0}; }));
+               });
+    }
+};
+Rules rules_of_hit() {
+    Rules rules{PADDING_OF_HIT, {16, 24, 25, 26}, {{32, 28, 4}, {54, 48, 6}}};
+    rules.zeros.insert(rules.zeros.end(), {33, 34, 35, 55});
+    return rules;
+}
+
+// Every value of every byte, on both links.
+template <class T>
+void every_byte(const T& value, const Rules& rules) {
+    Message<T> message(value);
+    const std::span<std::byte> record = std::span(message.bytes).subspan(HEADER);
     int refused = 0;
     for (std::size_t at = 0; at != sizeof(T); ++at) {
-        const bool is_padding = std::find(padding.begin(), padding.end(), at) != padding.end();
         const std::byte before = record[at];
         for (int bits = 0; bits != 256; ++bits) {
             test::gWhere = "byte " + std::to_string(at) + ", value " + std::to_string(bits);
-            record[at] = message.bytes[HEADER + at] = std::byte{static_cast<unsigned char>(bits)};
-            const bool loads = bool(receiver.load(buffer, std::as_bytes(std::span(aligned))));
+            record[at] = std::byte{static_cast<unsigned char>(bits)};
             const bool taken = message.view(XLink::untrusted) != nullptr;
-            EXPECT(taken == (loads && (!is_padding || bits == 0)));
+            EXPECT(taken == rules.hold(record));
             EXPECT(message.view(XLink::trusted) != nullptr);
             refused += !taken;
         }
-        record[at] = message.bytes[HEADER + at] = before;
+        record[at] = before;
     }
     test::gWhere.clear();
     std::printf("%d of %d values refused\n", refused, static_cast<int>(sizeof(T)) * 256);
@@ -290,10 +303,10 @@ int main() {
     places_and_sizes();
     wrong_header();
     padding_is_not_sent();
-    every_byte(some_hit(), PADDING_OF_HIT);
-    every_byte(Hit{}, PADDING_OF_HIT);
-    every_byte(Move2{});
-    every_byte(Emote{});
+    every_byte(some_hit(), rules_of_hit());
+    every_byte(Hit{}, rules_of_hit());
+    every_byte(Move2{}, Rules{{7}, {8}, {{6, 4, 2}}});
+    every_byte(Emote{}, Rules{{}, {1}, {}});
     versions();
     return test::finish("test_fixed");
 }
