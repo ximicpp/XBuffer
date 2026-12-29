@@ -128,13 +128,17 @@ XBUFFER_NOINLINE std::uint32_t capacity_of(const Space& space, const Handle& con
 
 // ---------------------------------------------------------------- giving back
 
+// From the last one to the first: the block that dies last is the first that is used again. So a program that fills a record like
+// the one it has erased gets the same block for the same field, and a delta has less to say.
 void release_block(Space& space, const Handle& container, const Contents& contents) noexcept;
 XBUFFER_NOINLINE void release_below(Space& space, const std::byte* values, std::size_t count, const Table& table) noexcept {
-    for (; count != 0; --count, values += table.size) {
-        for (const Slot *slot = table.slots, *const end = slot + table.slot_count; slot != end; ++slot) {
-            const Handle& container = *object_at<Handle>(values + slot->offset);
+    for (const std::byte* value = values + count * table.size; value != values;) {
+        value -= table.size;
+        for (std::uint32_t i = table.slot_count; i != 0; --i) {
+            const Slot& slot = table.slots[i - 1];
+            const Handle& container = *object_at<Handle>(value + slot.offset);
             if (container.in_block()) {
-                release_block(space, container, slot->contents);
+                release_block(space, container, slot.contents);
             }
         }
     }
@@ -172,8 +176,8 @@ XBUFFER_INLINE void release_elements(Space& space, const Handle& container, cons
         release_below(space, parts.keys, container.size, *contents.element);
     }
     if (contents.value->slot_count != 0) {
-        for (std::uint32_t i = 0; i != container.size; ++i) {
-            release_below(space, parts.value(i, contents.map), 1, *contents.value);
+        for (std::uint32_t i = container.size; i != 0; --i) {
+            release_below(space, parts.value(i - 1, contents.map), 1, *contents.value);
         }
     }
 }
