@@ -172,7 +172,7 @@ XBUFFER_NOINLINE void release_slowly(Space& space, const Handle& container, cons
     give(space, block.offset, block.bytes);
 }
 XBUFFER_NOINLINE void release_block(Space& space, const Handle& container, const Contents& contents) noexcept {
-    const std::byte* const content = place_of<true>(space.windows, container.at / BLOCK_ALIGN);
+    const std::byte* const content = at<true>(space.windows, container.at);
     if (!contents.plain || !container.has_room() || content == nullptr) {
         return release_slowly(space, container, contents);
     }
@@ -561,7 +561,7 @@ XBUFFER_NOINLINE std::byte* push_slowly(Space& space, Handle& list, const Conten
     if (list.has_room() && size >= FIRST_ELEMENTS && used <= MAX_SMALL_BLOCK && begin + round_up(used) == space.end &&
         begin > space.lowest && space.careful == 0 && !XBUFFER_POISON) {
         const std::uint32_t bytes = static_cast<std::uint32_t>(round_up(2 * used));
-        std::byte* const content = place_of<true>(space.windows, begin / BLOCK_ALIGN);
+        std::byte* const content = at<true>(space.windows, begin);
         if (content != nullptr && size == room_at(content).capacity && bytes <= space.room - begin) {
             space.end = begin + bytes;
             room_at(content).capacity = capacity_in(bytes + sizeof(Room), stride, 2 * std::uint64_t{size});

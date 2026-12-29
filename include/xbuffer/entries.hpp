@@ -81,6 +81,15 @@ XBUFFER_NOINLINE std::byte* insert_anyhow(Space& space, Handle& map, const Conte
     }
     std::byte* const values = content + shape.values(room.capacity, true);
     const std::size_t behind = size - index;
+    std::byte* const at_key = content + std::size_t{index} * shape.key;
+    if (behind != 0) {
+        std::memmove(at_key + shape.key, at_key, behind * shape.key);
+    }
+    if (is_text) {
+        store(at_key, text);
+    } else {
+        store_key(at_key, key, shape.key);   // before the values move: it can be one of them
+    }
     std::size_t slot = index;
     if (free != 0) {
         slot = size;
@@ -96,15 +105,6 @@ XBUFFER_NOINLINE std::byte* insert_anyhow(Space& space, Handle& map, const Conte
         std::byte* const from = values + slot * shape.value;
         std::memmove(from + shape.value, from, behind * shape.value);
     }
-    std::byte* const at_key = content + std::size_t{index} * shape.key;
-    if (behind != 0) {
-        std::memmove(at_key + shape.key, at_key, behind * shape.key);
-    }
-    if (is_text) {
-        store(at_key, text);
-    } else {
-        store_key(at_key, key, shape.key);
-    }
     std::byte* const value = values + slot * shape.value;
     if (shape.stays) {
         will_write(space, value, shape.value);
@@ -112,19 +112,31 @@ XBUFFER_NOINLINE std::byte* insert_anyhow(Space& space, Handle& map, const Conte
     map.size = size + 1;
     return value;
 }
-// Behind all other keys, in a map with room or one that can grow where it is, nothing has to move.
+// The end of the usual case: what is behind the new entry makes place for it.
+XBUFFER_NOINLINE std::byte* insert_in_front(std::byte* at_key, std::byte* value, std::size_t behind, const MapShape& shape, NewKey key) noexcept {
+    std::memmove(at_key + shape.key, at_key, behind * shape.key);
+    store_key(at_key, key, shape.key);   // before the values move: it can be one of them
+    std::memmove(value + shape.value, value, behind * shape.value);
+    return value;
+}
+// The usual case is a map with room, or one that can grow where it is, whose values lie in the order of the keys.
 XBUFFER_NOINLINE std::byte* insert_entry(Space& space, Handle& map, const Contents& contents, std::uint32_t index, NewKey key) {
     const MapShape& shape = contents.map;
     const std::uint32_t size = map.size;
-    if (index == size && size >= MIN_MORE_ENTRIES && map.has_room() && space.careful == 0 && !shape.stays && contents.key->kind != Kind::string) {
+    if (size >= MIN_MORE_ENTRIES && map.has_room() && space.careful == 0 && !shape.stays && contents.key->kind != Kind::string) {
         std::byte* content = content_of(space.windows, map);
         if (size == room_at(content).capacity) {
             content = grow_last_map(space, map, contents, 2 * size, key.bytes);
         }
         if (content != nullptr) {
+            std::byte* const at_key = content + std::size_t{index} * shape.key;
+            std::byte* const value = content + shape.values(room_at(content).capacity, true) + std::size_t{index} * shape.value;
             map.size = size + 1;
-            store_key(content + std::size_t{size} * shape.key, key, shape.key);
-            return content + shape.values(room_at(content).capacity, true) + std::size_t{size} * shape.value;
+            if (index != size) {
+                return insert_in_front(at_key, value, size - index, shape, key);
+            }
+            store_key(at_key, key, shape.key);
+            return value;
         }
     }
     return insert_anyhow(space, map, contents, index, key);

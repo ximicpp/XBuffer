@@ -283,7 +283,7 @@ class Text(Type):
         if not handle:
             return ""
         size, at = handle >> 32, handle & 0xffffffff
-        place = c.first + (at & ~7) if at >> 3 < c.first_units else content(c, at)
+        place = c.first + (at & ~7) if at < c.first_bytes else content(c, at)
         text = _characters[size].from_address(place).raw if size < 256 else ctypes.string_at(place, size)
         return text.decode("utf-8", "surrogateescape")
 

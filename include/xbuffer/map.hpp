@@ -138,6 +138,11 @@ private:
     static constexpr const image::MapShape& SHAPE = image::CONTENTS_OF<XMap<K, std::remove_const_t<V>>>.map;
     XBUFFER_INLINE XMapIterator(const image::Windows* windows, const image::Parts& parts, difference_type index) noexcept
         : mWindows(windows), mParts(parts), mIndex(index) {}
+    XBUFFER_INLINE static XMapIterator find(const image::Windows& windows, const image::Handle& map, image::KeyArgument<K> key) noexcept {
+        std::byte* const content = image::content_of(windows, map);
+        const image::Found place = image::search<K>(windows, content, map.size, key);
+        return {&windows, image::parts_of(content, map, SHAPE), place.found ? place.index : std::uint32_t{map.size}};
+    }
 
     // Only the index changes in a loop. So a compiler can make two loops of one, with and without places.
     const image::Windows* mWindows = nullptr;   // for the text of a key
@@ -239,9 +244,8 @@ XBUFFER_INLINE auto XMapView<K, V>::end() const noexcept -> const_iterator {
     return at(mMap->size);
 }
 template <class K, class V>
-inline auto XMapView<K, V>::find(key_argument key) const noexcept -> const_iterator {
-    const image::Found place = image::search<K>(*mWindows, image::content_of(*mWindows, *mMap), mMap->size, key);
-    return at(place.found ? place.index : std::uint32_t{mMap->size});
+XBUFFER_INLINE auto XMapView<K, V>::find(key_argument key) const noexcept -> const_iterator {
+    return const_iterator::find(*mWindows, *mMap, key);
 }
 template <class K, class V>
 inline bool XMapView<K, V>::contains(key_argument key) const noexcept {
@@ -280,9 +284,8 @@ XBUFFER_INLINE bool XMapAccess<K, V>::empty() const noexcept {
     return mHandle->size == 0;
 }
 template <class K, class V>
-inline auto XMapAccess<K, V>::find(key_argument key) const noexcept -> iterator {
-    const image::Found place = search(key);
-    return at(place.found ? place.index : std::uint32_t{mHandle->size});
+XBUFFER_INLINE auto XMapAccess<K, V>::find(key_argument key) const noexcept -> iterator {
+    return iterator::find(mSpace.windows, *mHandle, key);
 }
 template <class K, class V>
 inline bool XMapAccess<K, V>::contains(key_argument key) const noexcept {
@@ -315,9 +318,10 @@ template <class K, class V>
 inline V& XMapAccess<K, V>::value_in_order(image::Space& space, image::Handle& handle, key_argument key) {
     using namespace image;
     constexpr const MapShape& SHAPE = contents().map;
-    const Found place = image::search<K>(space.windows, content_of(space.windows, handle), handle.size, key);
+    std::byte* const content = content_of(space.windows, handle);
+    const Found place = image::search<K>(space.windows, content, handle.size, key);
     if (place.found) [[likely]] {
-        return *object_at<V>(parts_of(space.windows, handle, SHAPE).value(place.index, SHAPE));
+        return *object_at<V>(parts_of(content, handle, SHAPE).value(place.index, SHAPE));
     }
     return *::new (static_cast<void*>(insert_entry(space, handle, contents(), place.index, new_key<K>(key)))) V{};
 }

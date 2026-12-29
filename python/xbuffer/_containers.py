@@ -130,7 +130,7 @@ class List(Container):
             if not 0 <= index < size:
                 raise IndexError("XBuffer: list index out of range")
             at = self._at
-            place = (c.first + (at & ~7) if at >> 3 < c.first_units else content(c, at)) + index * stride
+            place = (c.first + (at & ~7) if at < c.first_bytes else content(c, at)) + index * stride
             if not gives_views:
                 return get(c, place, number)
             result = view.from_address(place)

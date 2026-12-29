@@ -97,9 +97,9 @@ const Handle& container_at(const void* handle) noexcept { return *static_cast<co
 
 static_assert(offsetof(XCtl, first) == offsetof(Space, windows) + offsetof(Windows, first));
 static_assert(offsetof(XCtl, last) == offsetof(Space, windows) + offsetof(Windows, last));
-static_assert(offsetof(XCtl, first_units) == offsetof(Space, windows) + offsetof(Windows, first_units));
+static_assert(offsetof(XCtl, first_bytes) == offsetof(Space, windows) + offsetof(Windows, first_bytes));
 static_assert(offsetof(XCtl, last_from) == offsetof(Space, windows) + offsetof(Windows, last_from));
-static_assert(offsetof(XCtl, last_units) == offsetof(Space, windows) + offsetof(Windows, last_units));
+static_assert(offsetof(XCtl, last_bytes) == offsetof(Space, windows) + offsetof(Windows, last_bytes));
 static_assert(offsetof(XCtl, room_first) == offsetof(Space, windows) + offsetof(Windows, room_first));
 static_assert(offsetof(XCtl, room_last) == offsetof(Space, room_last) && offsetof(XCtl, stamp) == offsetof(Space, stamp));
 static_assert(offsetof(XCtl, current) == offsetof(Space, current) && offsetof(XCtl, enter) == offsetof(Space, enter));

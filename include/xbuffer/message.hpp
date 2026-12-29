@@ -159,7 +159,7 @@ XBUFFER_INLINE bool is_clean(const Space& space) noexcept { return (space.carefu
 
 XBUFFER_INLINE void show_empty(Space& space) noexcept {
     const std::uint32_t end = root_end(*space.table);
-    space.windows = {const_cast<std::byte*>(bytes_at(space.table->empty)), nullptr, static_cast<Units>(end / BLOCK_ALIGN), Units{0}, Units{0}, Units{0}};
+    space.windows = {const_cast<std::byte*>(bytes_at(space.table->empty)), nullptr, Offset{end}, Offset{0}, Offset{0}, Units{0}};
     space.room_last = Units{0};
     space.end = space.lowest = space.counted = end;
     space.room = space.dead = 0;

@@ -179,9 +179,9 @@ read, so its first fields are fixed, in this order (offsets for 64-bit hosts):
 | --- | --- | --- |
 | 0 | `first` | address of the first piece of memory, that is, of byte 0 of the message |
 | 8 | `last` | address of the last piece, or null while there is only one |
-| 16 | `first_units` | bytes of the first piece / 8 |
-| 20 | `last_from`, `last_units` | the offset at which the last piece begins, and its bytes, both / 8 |
-| 28 | `room_first`, `room_last` | `first_units` and `last_units`, or 0 while somebody [watches](#watching) |
+| 16 | `first_bytes` | bytes of the first piece |
+| 20 | `last_from`, `last_bytes` | the offset at which the last piece begins, and its bytes |
+| 28 | `room_first`, `room_last` | `first_bytes / 8` and `last_bytes / 8`, or 0 while somebody [watches](#watching) |
 | 36 | `stamp` | what a view compares, see [section 6](#6-c-sharp), or 0 while somebody watches |
 | 40 | `current` | the number of the views that are valid. It counts on when the object is used for another message, and is never 0 |
 | 44 | `enter` | 0, or the reason why the next one who wants to change something has to [come in](#coming-in) first |
@@ -204,12 +204,14 @@ Debug builds and `XChecks` copy always.
 **From an offset to an address** in two steps before the list of the pieces between is asked:
 
 ```cpp
-const u32 n = at >> 3;
-if (n < first_units) return first + n * 8;                      // free of cost: measured 565 against 564 ns per 1,000
-const u32 there = n - last_from;
-if (there < last_units) return last + there * 8;                // a fifth more than the first window
+if (at < first_bytes) return first + (at & ~7);                 // the lowest three bits do not disturb the comparison
+const u32 there = at - last_from;
+if (there < last_bytes) return last + (there & ~7);             // a fifth more than the first window
 return far(at);
 ```
+
+A push turns `at` to the right by three bits and compares with `room_first`: one comparison says that the block has room, whose
+bits are 0 then, and that it lies in the first piece.
 
 The second window is there because a new message is filled exactly in its last piece. Without it a new small character took 1.37
 of 2.x to fill and send, with it 0.97.

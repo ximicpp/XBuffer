@@ -359,7 +359,7 @@ struct BookCalls {
         const std::lock_guard lock(all.mutex);
         forget_ranges(all, self);
         if (has_memory(space)) {
-            const std::size_t first = std::size_t{static_cast<std::uint32_t>(space.windows.first_units)} * BLOCK_ALIGN;
+            const std::size_t first = static_cast<std::uint32_t>(space.windows.first_bytes);
             static_cast<void>(all.ranges.add({address_of(space.windows.first), first, &self}));
             std::uint32_t end = space.room;
             for (const Piece* piece = space.pieces; piece != nullptr; piece = piece->before) {

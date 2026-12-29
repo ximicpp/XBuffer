@@ -109,13 +109,13 @@ XBUFFER_INLINE int compare_keys(const std::byte* a, const std::byte* b) noexcept
 // first place. `not_above` says whether the key at a place is not. It goes in steps of a power of two places, counted in bytes:
 // halving one is a single shift. The first step makes the number of places that are left a power of two.
 template <class NotAbove>
-XBUFFER_INLINE std::byte* last_not_above(std::byte* first, std::uint32_t count, std::ptrdiff_t stride, NotAbove not_above) noexcept {
-    const auto step_if = [&](std::byte* from, std::ptrdiff_t step) {
+XBUFFER_INLINE std::byte* last_not_above(std::byte* first, std::uint32_t count, std::size_t stride, NotAbove not_above) noexcept {
+    const auto step_if = [&](std::byte* from, std::size_t step) XBUFFER_INLINE_LAMBDA {
         std::byte* const next = from + step;
         return choose(not_above(next), next, from);
     };
-    std::ptrdiff_t step = stride * (std::ptrdiff_t{1} << (31 ^ std::countl_zero((count - 1) | 1u)));
-    std::byte* place = step_if(first, static_cast<std::ptrdiff_t>(count) * stride - step);
+    std::size_t step = stride << (31 ^ std::countl_zero((count - 1) | 1u));
+    std::byte* place = step_if(first, count * stride - step);
     while (step != stride) {
         step >>= 1;
         place = step_if(place, step);

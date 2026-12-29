@@ -190,7 +190,7 @@ XView<T> XReceiver<L>::view(XBytes message) const noexcept {
                                                                                  : image::inspect<L, T, true>(message, mLimit);
     if (result) {
         result.mWindows.first = const_cast<std::byte*>(message.data());
-        result.mWindows.first_units = static_cast<image::Units>(message.size() / image::BLOCK_ALIGN);
+        result.mWindows.first_bytes = static_cast<image::Offset>(message.size());
     }
     return result;
 }

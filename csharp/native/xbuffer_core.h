@@ -36,7 +36,7 @@ extern "C" {
 #endif
 
 // Raised with every change of this file. The version on rewrite/core counts from 1.
-#define XC_INTERFACE 65u
+#define XC_INTERFACE 66u
 
 // XC_INTERFACE in the upper half, then the version of the library as 0xMMmmpp.
 XC_API uint64_t XC_CALL xc_abi(void);
@@ -80,22 +80,24 @@ XC_API void XC_CALL xc_shape(const XType* map, XShape* shape);
 // The beginning of an XBuffer<T> in C++, which is the same object: nothing is kept twice. Its memory is never given back to the
 // system. So a view that outlives its message finds another `stamp` here.
 //
-// An offset of the message is at first + offset if offset / 8 < first_units, else at last + (offset - last_from * 8) if
-// offset / 8 - last_from < last_units, else where xc_at() says. The root is at offset 32.
+// An offset of the message is at first + offset if offset < first_bytes, else at last + (offset - last_from) if
+// offset - last_from < last_bytes, else where xc_at() says. The root is at offset 32. The comparisons are right with the lowest
+// three bits of a handle too, which are no part of the offset.
 //
 // A view is the address of this, that of a place in the message, and a number, which is `current` for a view of the root and is
 // passed on to the views that are taken from a view. Before each access, compare the number with `stamp`. If they differ, call
 // xc_look(), which is also how a transaction and the checks see what is done.
 //
-// To add to a list that has room, compare its place with room_first and room_last in place of first_units and last_units.
+// To add to a list that has room, turn its place, or place - last_from, to the right by three bits and compare it with room_first
+// or room_last. A list without room has a bit there that makes the number too large.
 //
 // To take the root, look at `enter`: 0 nothing to do; XC_EMPTY call xc_take_memory(); XC_UNTOUCHED store 0 there, which several
 // threads can do at once; XC_HELD nothing, for what follows is seen; XC_GONE the message was given back.
 typedef struct XCtl {
     uint8_t* first;
     uint8_t* last;          // null if there is only one piece of memory
-    uint32_t first_units, last_from, last_units;    // bytes / 8
-    uint32_t room_first, room_last;                 // 0 while somebody has to see each change
+    uint32_t first_bytes, last_from, last_bytes;
+    uint32_t room_first, room_last;                 // first_bytes / 8, last_bytes / 8; 0 while somebody has to see each change
     uint32_t stamp;         // `current`, or 0 while somebody has to see each access
     uint32_t current;       // another one after each call of rule 1, never 0
     uint32_t enter;

@@ -44,12 +44,13 @@ XBUFFER_INLINE std::byte* message_in(void* memory) noexcept {
 // The first offset at which a block can lie.
 XBUFFER_INLINE std::uint32_t start_of_blocks(const Space& space) noexcept { return root_end(*space.table); }
 
+XBUFFER_INLINE Units units_of(Offset bytes) noexcept { return static_cast<Units>(static_cast<std::uint32_t>(bytes) / BLOCK_ALIGN); }
 // While somebody watches, every view and every push has to go its slow way.
 XBUFFER_INLINE void show_windows(Space& space) noexcept {
     const bool plain = space.watchers == nullptr;
     space.stamp = plain ? space.current : Stamp{0};
-    space.windows.room_first = plain && space.room != 0 ? space.windows.first_units : Units{0};
-    space.room_last = plain ? space.windows.last_units : Units{0};
+    space.windows.room_first = plain && space.room != 0 ? units_of(space.windows.first_bytes) : Units{0};
+    space.room_last = plain ? units_of(space.windows.last_bytes) : Units{0};
     if (space.ledger != nullptr) [[unlikely]] {
         space.ledger->calls->moves(*space.ledger, space);
     }
@@ -64,7 +65,7 @@ XBUFFER_INLINE void give_back(Space& space, void* memory, std::size_t bytes) noe
 XBUFFER_INLINE void use_memory(Space& space, void* owned, std::uint32_t room, std::uint32_t end) noexcept {
     space.owned = owned;
     space.windows.first = message_in(owned);
-    space.windows.first_units = static_cast<Units>(room / BLOCK_ALIGN);
+    space.windows.first_bytes = Offset{room};
     space.room = room;
     space.end = end;
     space.lowest = start_of_blocks(space);
@@ -85,8 +86,8 @@ XBUFFER_NOINLINE void give_back_pieces(Space& space) noexcept {
         give_back(space, piece, bytes);
     }
     space.windows.last = nullptr;
-    space.windows.last_from = space.windows.last_units = Units{0};
-    space.windows.first_units = static_cast<Units>(room / BLOCK_ALIGN);
+    space.windows.last_from = space.windows.last_bytes = Offset{0};
+    space.windows.first_bytes = Offset{room};
     space.room = room;
     space.lowest = start_of_blocks(space);
     show_windows(space);
@@ -96,8 +97,8 @@ XBUFFER_NOINLINE void give_back_pieces(Space& space) noexcept {
 XBUFFER_INLINE void use_piece(Space& space, Piece* piece, std::uint32_t room) noexcept {
     space.pieces = piece;
     space.windows.last = piece->memory();
-    space.windows.last_from = static_cast<Units>(piece->from / BLOCK_ALIGN);
-    space.windows.last_units = static_cast<Units>(room / BLOCK_ALIGN);
+    space.windows.last_from = static_cast<Offset>(std::uint32_t{piece->from});
+    space.windows.last_bytes = Offset{room};
     space.room = piece->from + room;
     show_windows(space);
 }
@@ -130,7 +131,7 @@ XBUFFER_NOINLINE bool add_piece(Space& space, std::uint64_t bytes, Need need) {
     const std::uint32_t room = static_cast<std::uint32_t>(std::min<std::size_t>(taken - EXTRA, MAX_USED - from));
     const std::uint32_t first_room = space.pieces == nullptr ? space.room : space.pieces->first_room;
     if (space.pieces == nullptr) {
-        space.windows.first_units = static_cast<Units>(from / BLOCK_ALIGN);
+        space.windows.first_bytes = Offset{from};
     }
     space.lowest = from;
     use_piece(space, ::new (memory) Piece{space.pieces, from, first_room}, room);
@@ -161,14 +162,13 @@ XBUFFER_NOINLINE bool lengthen_piece(Space& space, std::uint32_t bytes) noexcept
     return true;
 }
 
-XBUFFER_NOINLINE std::byte* place_between(const Windows& windows, std::uint32_t unit) noexcept {
+XBUFFER_NOINLINE std::byte* place_between(const Windows& windows, std::uint32_t offset) noexcept {
     if (windows.last != nullptr) {   // then these are the windows of a buffer, and not of an XView
         const Space& space = reinterpret_cast<const Space&>(windows);
-        for (const Piece* piece = space.pieces->before; piece != nullptr && unit < static_cast<std::uint32_t>(windows.last_from);
+        for (const Piece* piece = space.pieces->before; piece != nullptr && offset < static_cast<std::uint32_t>(windows.last_from);
              piece = piece->before) {
-            const std::uint32_t from = piece->from / BLOCK_ALIGN;
-            if (unit >= from) {
-                return piece->memory() + std::size_t{unit - from} * BLOCK_ALIGN;
+            if (offset >= piece->from) {
+                return piece->memory() + (offset - piece->from) / BLOCK_ALIGN * BLOCK_ALIGN;
             }
         }
     }

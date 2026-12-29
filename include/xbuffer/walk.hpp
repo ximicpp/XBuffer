@@ -50,9 +50,11 @@ XBUFFER_INLINE Parts parts_with_room(std::byte* content, const MapShape& shape) 
     const Room& room = room_at(content);
     return {content, room.free != 0 ? content + shape.places(room.capacity) : nullptr, content + shape.values(room.capacity, true)};
 }
-XBUFFER_INLINE Parts parts_of(const Windows& windows, const Handle& map, const MapShape& shape) noexcept {
-    std::byte* const content = content_of(windows, map);
+XBUFFER_INLINE Parts parts_of(std::byte* content, const Handle& map, const MapShape& shape) noexcept {
     return map.has_room() ? parts_with_room(content, shape) : Parts{content, nullptr, content + shape.places(map.size)};
+}
+XBUFFER_INLINE Parts parts_of(const Windows& windows, const Handle& map, const MapShape& shape) noexcept {
+    return parts_of(content_of(windows, map), map, shape);
 }
 
 // 1 to LENGTH_IN_PLACE bytes, or none, in the handle itself.

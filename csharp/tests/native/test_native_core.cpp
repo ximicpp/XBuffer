@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstring>
 #include <iterator>
 #include <numeric>
@@ -87,13 +88,14 @@ struct Handle {
 Handle* handle_of(void* field) { return static_cast<Handle*>(field); }
 
 std::uint8_t* unit_at(XCtl* c, std::uint32_t unit) {
-    if (unit < c->first_units) {
-        return c->first + std::size_t{unit} * 8;
+    const std::uint32_t offset = unit * 8;
+    if (offset < c->first_bytes) {
+        return c->first + offset;
     }
-    if (unit - c->last_from < c->last_units) {
-        return c->last + std::size_t{unit - c->last_from} * 8;
+    if (offset - c->last_from < c->last_bytes) {
+        return c->last + (offset - c->last_from);
     }
-    return static_cast<std::uint8_t*>(xc_at(c, unit * 8));
+    return static_cast<std::uint8_t*>(xc_at(c, offset));
 }
 // Before a place is given out while `stamp` is 0. The root tells which number is the newest.
 void look(XCtl* c, const void* place, std::size_t bytes) {
@@ -127,12 +129,12 @@ T* elements_of(XCtl* c, Field& list) {
 template <class T, class Field>
 T* push(XCtl* c, Field& list, const T* value = nullptr) {
     Handle& handle = *handle_of(&list);
-    const std::uint32_t unit = handle.at >> 3 | handle.at << 29;
+    const std::uint32_t there = handle.at - c->last_from;
     std::uint8_t* content = nullptr;
-    if (unit < c->room_first) {
-        content = c->first + std::size_t{unit} * 8;
-    } else if (unit - c->last_from < c->room_last) {
-        content = c->last + std::size_t{unit - c->last_from} * 8;
+    if (std::rotr(handle.at, 3) < c->room_first) {
+        content = c->first + handle.at;
+    } else if (std::rotr(there, 3) < c->room_last) {
+        content = c->last + there;
     }
     if (content == nullptr || handle.size >= reinterpret_cast<const std::uint32_t*>(content)[-2]) {
         return static_cast<T*>(xc_push(c, describe<Field>(), &list, value));
@@ -468,7 +470,7 @@ public:
         REQUIRE(xc_borrow(mOther, &theirs, &bytes) == code(ours.status().code()));
         // The same blocks at the same places. What lies in the room of a block is left to chance.
         REQUIRE(bytes == ours.size() && std::memcmp(theirs, ours.data(), 32 + sizeof(World)) == 0);
-        REQUIRE(theirs == mOther->first && mOther->last == nullptr && mOther->last_units == 0);
+        REQUIRE(theirs == mOther->first && mOther->last == nullptr && mOther->last_bytes == 0);
     }
     void clear() {
         REQUIRE(bool(mBuffer.clear()) && xc_clear(mOther) == OK);
@@ -612,7 +614,7 @@ void test_life() {
     REQUIRE(xc_attach(c, world_message()) == OK);
     const std::uint32_t stamp = c->current;
     REQUIRE(xc_free(c) == OK);
-    REQUIRE(c->enter == XC_GONE && c->current != stamp && c->first == nullptr && c->first_units == 0);
+    REQUIRE(c->enter == XC_GONE && c->current != stamp && c->first == nullptr && c->first_bytes == 0);
     XCtl* const next = xc_new(world_message(), 200);
     REQUIRE(next != c);   // somebody is still attached
     REQUIRE(xc_attach(c, world_message()) == code(XErrc::wrong_type));
