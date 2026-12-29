@@ -142,10 +142,29 @@ XBUFFER_NOINLINE std::byte* insert_entry(Space& space, Handle& map, const Conten
     return insert_anyhow(space, map, contents, index, key);
 }
 
-// A block without room loses an entry where it is. All other values behind the first one gone move.
-XBUFFER_NOINLINE void erase_in_place(Space& space, Handle& map, const MapShape& shape, std::uint32_t index) noexcept {
+// What is below a key and its value.
+XBUFFER_INLINE void release_entry(Space& space, const Contents& contents, const std::byte* key, const std::byte* value) noexcept {
+    if (contents.element->slot_count != 0) {
+        release_below(space, key, 1, *contents.element);
+    }
+    if (contents.value->slot_count != 0) {
+        release_below(space, value, 1, *contents.value);
+    }
+}
+XBUFFER_NOINLINE void erase_exact(Space& space, Handle& map, const Contents& contents, std::uint32_t index) noexcept {
+    const MapShape& shape = contents.map;
     const std::uint32_t size = map.size;
     const std::uint32_t left = size - 1;
+    // Where values are to stay the map gets places for them, but not if this takes memory that is not there.
+    if (shape.stays && left != 0 && make_room(space, shape.bytes(size, true) + sizeof(Room), Need::wish)) {
+        Outgrown old(space);
+        static_cast<void>(grow_map(space, map, contents, size, size, nullptr, old));
+        return erase_entry(space, map, contents, index);
+    }
+    // The block loses the entry where it is. All other values move, those behind this one twice as far.
+    if (space.watchers != nullptr) [[unlikely]] {
+        tell_map(space, map, contents, index, size);
+    }
     std::byte* const keys = content_of(space.windows, map);
     const std::byte* const from = keys + shape.places(size);
     std::byte* const to = keys + shape.places(left);
@@ -153,6 +172,7 @@ XBUFFER_NOINLINE void erase_in_place(Space& space, Handle& map, const MapShape& 
     const std::uint32_t bytes = static_cast<std::uint32_t>(shape.bytes(left, false));
     const std::size_t in_front = std::size_t{index} * shape.value;
     std::byte* const at_key = keys + std::size_t{index} * shape.key;
+    release_entry(space, contents, at_key, from + in_front);
     std::memmove(at_key, at_key + shape.key, std::size_t{left - index} * shape.key);
     std::memset(keys + std::size_t{left} * shape.key, 0, static_cast<std::size_t>(to - keys) - std::size_t{left} * shape.key);
     std::memmove(to, from, in_front);
@@ -169,26 +189,17 @@ XBUFFER_NOINLINE void erase_in_place(Space& space, Handle& map, const MapShape& 
     }
 }
 XBUFFER_NOINLINE void erase_entry(Space& space, Handle& map, const Contents& contents, std::uint32_t index) noexcept {
+    if (!map.has_room()) {
+        return erase_exact(space, map, contents, index);
+    }
     const MapShape& shape = contents.map;
     const std::uint32_t left = map.size - 1;
-    Outgrown old(space);
-    // Where values are to stay the map gets places for them, but not if this takes memory that is not there.
-    if (!map.has_room() && shape.stays && left != 0 && make_room(space, shape.bytes(map.size, true) + sizeof(Room), Need::wish)) {
-        static_cast<void>(grow_map(space, map, contents, map.size, map.size, nullptr, old));
-    }
     if (space.watchers != nullptr) [[unlikely]] {
         tell_map(space, map, contents, index, left + 1);
     }
-    Parts parts = parts_of(space.windows, map, shape);
-    if (contents.element->slot_count != 0) {
-        release_below(space, parts.keys + std::size_t{index} * shape.key, 1, *contents.element);
-    }
-    if (contents.value->slot_count != 0) {
-        release_below(space, parts.value(index, shape), 1, *contents.value);
-    }
-    if (!map.has_room()) {
-        return erase_in_place(space, map, shape, index);
-    }
+    Parts parts = parts_with_room(content_of(space.windows, map), shape);
+    std::byte* const at_key = parts.keys + std::size_t{index} * shape.key;
+    release_entry(space, contents, at_key, parts.value(index, shape));
     Room& room = room_at(parts.keys);
     const bool clean = (space.careful & IS_CLEAN) != 0;
     if (parts.places == nullptr && shape.stays && index != left) {
@@ -219,7 +230,6 @@ XBUFFER_NOINLINE void erase_entry(Space& space, Handle& map, const Contents& con
             std::memset(value + behind * shape.value, 0, shape.value);
         }
     }
-    std::byte* const at_key = parts.keys + std::size_t{index} * shape.key;
     std::memmove(at_key, at_key + shape.key, behind * shape.key);
     if (clean) {
         std::memset(at_key + behind * shape.key, 0, shape.key);

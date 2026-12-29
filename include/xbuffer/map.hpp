@@ -306,15 +306,18 @@ inline V& XMapAccess<K, V>::value_of(image::Space& space, image::Handle& handle,
     constexpr const MapShape& SHAPE = contents().map;
     if constexpr (!std::is_class_v<K>) {   // numbers that come in ascending order go to the end
         const K wanted = key;
+        V* value; std::uint32_t now;
         const std::uint32_t size = handle.size;
         std::byte* const content = content_with_room(space, handle);
         if (content != nullptr && (size == 0 || load<K>(content + (std::size_t{size} - 1) * sizeof(K)) < wanted) &&
             (!SHAPE.stays || room_at(content).free == 0)) {
             const std::size_t values = static_cast<std::size_t>(SHAPE.values(room_at(content).capacity, true));
             store(content + std::size_t{size} * sizeof(K), wanted);
-            handle.size = size + 1;
-            return *::new (static_cast<void*>(content + values + std::size_t{size} * sizeof(V))) V{};
-        }
+            value = ::new (static_cast<void*>(content + values + std::size_t{size} * sizeof(V))) V{};
+            now = size + 1;
+        } else { value = &value_in_order(space, handle, key); now = handle.size; }
+        handle.size = now;
+        return *value;
     }
     return value_in_order(space, handle, key);
 }

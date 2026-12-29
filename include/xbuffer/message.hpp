@@ -450,7 +450,7 @@ XBUFFER_INLINE XErrc tidy_up(Space& space, For whom) noexcept {
         const bool much = whom == For::borrow ? is_untidy(space.end, space.dead) : space.dead > space.end / 4 * 3;
         if (((much && !follows) || has_old_content) && !lay_out_anew(space) && has_old_content) {
             object_at<Header>(space.windows.first)->flags = 0;   // the next call comes here again, and sees that it is not CLEAN
-            --space.drops_seen;
+            space.drops_seen -= 1;
             return XErrc::no_memory;
         }
         if (space.pieces != nullptr && !join(space, with_room(space.end))) {

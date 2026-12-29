@@ -148,7 +148,7 @@ private:
 
     static constexpr const image::Contents& contents() noexcept { return image::CONTENTS_OF<XVector<T>>; }
     std::uint32_t index_of(const T* at) const noexcept;
-    std::byte* add_one() const;
+    T& push(const T& value) const;
     template <class I, class S>
     void append_each(I first, S last) const;
 
@@ -216,9 +216,9 @@ XBUFFER_INLINE std::uint32_t XVectorAccess<T>::index_of(const T* at) const noexc
 
 // ---------------------------------------------------------------- one element
 
-// A place for one more element at the end, which counts from now on. The caller writes it.
+// These and pop_back() write the size on both ways: only then does a loop keep it in a register.
 template <class T>
-XBUFFER_INLINE std::byte* XVectorAccess<T>::add_one() const {
+XBUFFER_INLINE T& XVectorAccess<T>::emplace_back() const {
     std::byte* place = image::content_with_room(mSpace, *mHandle);
     std::uint32_t size = mHandle->size;
     if (place != nullptr) [[likely]] {
@@ -228,12 +228,24 @@ XBUFFER_INLINE std::byte* XVectorAccess<T>::add_one() const {
         place = image::push_slowly(mSpace, *mHandle, contents());
         size = mHandle->size;
     }
-    mHandle->size = size;   // on both ways: only then does a loop keep it in a register
-    return place;
+    mHandle->size = size;
+    return *::new (static_cast<void*>(place)) T{};
 }
 template <class T>
-XBUFFER_INLINE T& XVectorAccess<T>::emplace_back() const {
-    return *::new (static_cast<void*>(add_one())) T{};
+XBUFFER_INLINE T& XVectorAccess<T>::push(const T& value) const {
+    std::byte* const content = image::content_with_room(mSpace, *mHandle);
+    std::uint32_t size = mHandle->size;
+    T* element;
+    if (content != nullptr) [[likely]] {
+        element = ::new (static_cast<void*>(content + std::size_t{size} * sizeof(T))) T(value);
+        ++size;
+    } else {
+        const T made = value;   // it can be an element of this list, which moves
+        element = ::new (static_cast<void*>(image::push_slowly(mSpace, *mHandle, contents()))) T(made);
+        size = mHandle->size;
+    }
+    mHandle->size = size;
+    return *element;
 }
 template <class T>
 template <class A>
@@ -243,15 +255,14 @@ XBUFFER_INLINE T& XVectorAccess<T>::emplace_back(A&& value) const {
         image::insert_text(mSpace, *mHandle, mHandle->size, std::string_view(std::forward<A>(value)));
         return back();
     } else {
-        const T made = image::made_from<T>(std::forward<A>(value));
-        return *::new (static_cast<void*>(add_one())) T(made);
+        return push(image::made_from<T>(std::forward<A>(value)));
     }
 }
 template <class T>
 XBUFFER_INLINE void XVectorAccess<T>::push_back(const T& value) const
     requires std::is_trivially_copyable_v<T>
 {
-    static_cast<void>(emplace_back(value));
+    static_cast<void>(push(value));
 }
 template <class T>
 inline void XVectorAccess<T>::push_back(XTaken<T>&& record) const {
@@ -260,15 +271,16 @@ inline void XVectorAccess<T>::push_back(XTaken<T>&& record) const {
 template <class T>
 XBUFFER_INLINE void XVectorAccess<T>::pop_back() const noexcept {
     image::expects(!empty(), "pop_back() of an empty list");
-    const std::uint32_t size = mHandle->size - 1;
-    if (mSpace.careful == 0 && mHandle->has_room()) [[likely]] {
+    std::uint32_t size = mHandle->size - 1;
+    if (mSpace.careful == 0 && (mHandle->at & 3) == 0) [[likely]] {   // it has room: as it is not empty, `at` is not 0
         if constexpr (!image::IS_PLAIN<T>) {
             image::release_below(mSpace, image::bytes_at(data() + size), 1, image::TABLE_OF<T>);
         }
-        mHandle->size = size;
     } else {
         image::erase(mSpace, *mHandle, contents(), size, 1);
+        size = mHandle->size;
     }
+    mHandle->size = size;
 }
 template <class T>
 inline T* XVectorAccess<T>::emplace(const T* at) const {

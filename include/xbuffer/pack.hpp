@@ -203,7 +203,7 @@ XBUFFER_INLINE std::uint32_t pack_message(Target& target) noexcept {
     std::memcpy(to, root, TABLE.size);
     const std::byte* const end = pack_slots<TABLE>(root, to, to + BYTES, target);
     const std::uint32_t used = static_cast<std::uint32_t>(end - target.start);
-    store(target.start, make_header(TABLE.fingerprint, used, true));
+    write_header(target.start, TABLE.fingerprint, used, true);
     return used;
 }
 

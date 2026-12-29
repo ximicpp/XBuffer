@@ -358,7 +358,7 @@ std::uint32_t lay_out_message(const Windows& windows, std::byte* out, std::uint6
     std::memcpy(to, root, table.size);
     clear_absent(to, table);
     const std::uint32_t used = static_cast<std::uint32_t>(lay_out<FORM>(windows, root, to, 1, table, blocks, {out, out + room}) - out);
-    store(out, make_header(table.fingerprint, used, clean));
+    write_header(out, table.fingerprint, used, clean);
     return used;
 }
 
