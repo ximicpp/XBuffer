@@ -141,7 +141,8 @@ endforeach()
 # the headers of all extensions in front. The core comes first in both, because the order of the headers alone moves code in GCC.
 find_program(XBUFFER_OBJDUMP objdump)
 find_package(Python3 COMPONENTS Interpreter)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64" AND XBUFFER_OBJDUMP AND Python3_FOUND
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64" AND CMAKE_SIZEOF_VOID_P EQUAL 8
+   AND XBUFFER_OBJDUMP AND Python3_FOUND
    AND NOT CMAKE_CXX_FLAGS MATCHES "fsanitize|coverage")
     set(extension_headers ${headers})
     list(FILTER extension_headers INCLUDE REGEX "/ext/")

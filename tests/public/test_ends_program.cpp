@@ -6,6 +6,7 @@
 #include "heap.hpp"
 #include "verify.hpp"
 
+#include <cstdint>
 #include <cstdio>
 #include <string>
 #include <string_view>
@@ -71,18 +72,19 @@ const Case CASES[] = {
          Buffer buffer;
          buffer[buffer->name] = text_of_size(2 * GIB);
      }},
-    {"text_over_32_bits",
-     [] {
-         lib::set_memory_handler(&asked_and_gives_up);
-         Buffer buffer;
-         buffer[buffer->name] = text_of_size(4 * GIB + 3);
-     }},
     {"longer_text_over_32_bits",
      [] {
          lib::set_memory_handler(&asked_and_gives_up);
          Buffer buffer;
          buffer[buffer->name] = "a text that is longer than its handle";
          buffer[buffer->name].append(text_of_size(4 * GIB - 30));
+     }},
+#if SIZE_MAX > 0xffff'ffff   // a 32-bit program has no such sizes
+    {"text_over_32_bits",
+     [] {
+         lib::set_memory_handler(&asked_and_gives_up);
+         Buffer buffer;
+         buffer[buffer->name] = text_of_size(4 * GIB + 3);
      }},
     {"key_over_32_bits",
      [] {
@@ -96,6 +98,7 @@ const Case CASES[] = {
          Buffer buffer;
          buffer[buffer->lines].emplace_back(text_of_size(4 * GIB + 3));
      }},
+#endif
 #if TEST_HEAP
     {"no_memory",
      [] {

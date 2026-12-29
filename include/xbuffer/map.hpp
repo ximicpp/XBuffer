@@ -139,9 +139,9 @@ private:
         const image::Parts parts = image::parts_of(content, map, SHAPE);
         const image::Found place = image::search<K>(windows, content, map.size, key);
         if (!place.found) [[unlikely]] {   // a branch, so that the way to the value does not wait for the last comparison
-            return {&windows, parts, map.size};
+            return {&windows, parts, static_cast<difference_type>(map.size)};
         }
-        return {&windows, parts, place.index};
+        return {&windows, parts, static_cast<difference_type>(place.index)};
     }
 
     // Only the index changes in a loop. So a compiler can make two loops of one, with and without places.
@@ -175,7 +175,7 @@ private:
     friend class XConstSpace;
     XMapView(const image::Windows& windows, const image::Handle& map) noexcept : mWindows(&windows), mMap(&map) {}
     XBUFFER_INLINE const_iterator at(std::uint32_t index) const noexcept {
-        return {mWindows, image::parts_of(*mWindows, *mMap, const_iterator::SHAPE), index};
+        return {mWindows, image::parts_of(*mWindows, *mMap, const_iterator::SHAPE), static_cast<std::ptrdiff_t>(index)};
     }
 
     const image::Windows* mWindows;
@@ -225,7 +225,7 @@ private:
     XMapAccess(image::Space& space, image::Handle& handle) noexcept : mSpace(space), mHandle(&handle) {}
     static constexpr const image::Contents& contents() noexcept { return image::CONTENTS_OF<XMap<K, V>>; }
     XBUFFER_INLINE iterator at(std::uint32_t index) const noexcept {
-        return {&mSpace.windows, image::parts_of(mSpace.windows, *mHandle, contents().map), index};
+        return {&mSpace.windows, image::parts_of(mSpace.windows, *mHandle, contents().map), static_cast<std::ptrdiff_t>(index)};
     }
     // With all that they need in registers.
     static V& value_of(image::Space& space, image::Handle& handle, key_argument key);
