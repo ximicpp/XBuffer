@@ -1,4 +1,4 @@
-// The version of rewrite/core, from include/xbuffer of a checkout of it.
+// The version of v3/native, from include/xbuffer of a checkout of it.
 #pragma once
 
 #include <xbuffer/xbuffer.hpp>

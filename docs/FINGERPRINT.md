@@ -31,7 +31,7 @@ detail(record)   = fields(record)
 detail(others)   = nothing
 ```
 
-- The first two bytes are the mark of this [format](FORMAT.md#the-header), `X` `O`. The version of XBuffer on `rewrite/core` begins
+- The first two bytes are the mark of this [format](FORMAT.md#the-header), `X` `O`. The version of XBuffer on `v3/native` begins
   with the name, so the same record never has the same fingerprint in both.
 - Offsets and sizes are those of the C++ type in bytes: 8 for a string, a vector and a map; for an optional the size of its
   value plus its alignment.

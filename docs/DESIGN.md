@@ -1,13 +1,13 @@
 # XBuffer with offsets: the design
 
-This branch, `rewrite/offsets`, builds a second version of XBuffer. It is for programs whose rules are written in C#, on top of
+This branch, `v3/handle`, builds a second version of XBuffer. It is for programs whose rules are written in C#, on top of
 a C++ core, and for servers that spend most of their time on passing whole messages on. In it a string, a list or a map is a
 **handle**: where its content starts, counted from the beginning of the message, and how long it is. The version on
-`rewrite/core` stays as it is; the two are developed side by side and their messages are different.
+`v3/native` stays as it is; the two are developed side by side and their messages are different.
 
 The core, [FORMAT.md](FORMAT.md) and [FINGERPRINT.md](FINGERPRINT.md) are those of this version. Until its part of the
 [plan](#13-the-plan) has replaced it, everything else in this branch, some tests, the demo and the other documents, is still
-what `rewrite/core` has, and is not built. The prototype that this design was tried with, and all measurements behind it, are
+what `v3/native` has, and is not built. The prototype that this design was tried with, and all measurements behind it, are
 in the history of this branch, `explore/offsets` in 5de0b1cb.
 
 ## 1. What it has to do
@@ -18,13 +18,13 @@ in the history of this branch, `explore/offsets` in 5de0b1cb.
    changed there, sent from there.
 3. Python can do the same with the same memory, for tools, tests and data analysis. It costs C++ and C# nothing: no byte of the
    format, no field of the control block and no instruction of a read exists for Python.
-4. The same type declarations as on `rewrite/core`, so that a program can move from one version to the other by changing how it
+4. The same type declarations as on `v3/native`, so that a program can move from one version to the other by changing how it
    uses a message and not how it describes one.
 
 The limits are those of the owner ([bench/core/limits.toml](../bench/core/limits.toml), against 2.x). A cell above its limit is
 optimized first; what stays above is asked with the reason and the cost. Nobody else raises a limit.
 
-**Not in this version**: reading messages of `rewrite/core` or 2.x, two processes that change the same memory, hosts with the
+**Not in this version**: reading messages of `v3/native` or 2.x, two processes that change the same memory, hosts with the
 highest byte first, C# older than .NET 11, `XHashMap`, Unity. The format does not stand in the way of any of them.
 
 ## 2. What a program looks like
@@ -115,9 +115,9 @@ using var world = XBuffer<World>.Attach(game_world());
 
 Little-endian. Offsets count from the first byte of the message. [FORMAT.md](FORMAT.md) defines every byte; this section has
 what is new and why. Records, numbers, `bool`, `std::array`, `XSpare`, fixed messages, the hello and the frames of deltas are as
-on `rewrite/core`, but for five special masks in a frame, which were for distances that change their sign.
+on `v3/native`, but for five special masks in a frame, which were for distances that change their sign.
 
-**Header**, 32 bytes, with the fields of `rewrite/core`. The mark is `X` `O` and the version 1. The hash of the fingerprint
+**Header**, 32 bytes, with the fields of `v3/native`. The mark is `X` `O` and the version 1. The hash of the fingerprint
 begins with the mark, so each version refuses the messages of the other one as `wrong_type`, also fixed messages and whole
 frames, whose own marks are the same. `free` is always 0, and `dead` counts only what the sender knows of.
 
@@ -158,7 +158,7 @@ Each array starts at a multiple of 8. A *place* is the distance in bytes from th
 A search reads keys only. A key that comes or goes moves keys and places, never a value. The first key out of order writes the
 places of all.
 
-**The two forms**, as on `rewrite/core`. The *compact* form is what `pack()` writes: no `Room`, only exact blocks, every block
+**The two forms**, as on `v3/native`. The *compact* form is what `pack()` writes: no `Room`, only exact blocks, every block
 right behind the one before, in the order in which a walk through the content meets their handles: the root, then for each
 handle its block and at once everything below that, field by field, element by element; for a map first all keys and what is
 below them, then the values. All bytes that are not content are 0, except padding in records of messages that are not for
@@ -167,7 +167,7 @@ with the place where the next block has to be**. Two handles with one block, a b
 pass. The *image* is the memory of a buffer as it is, with room, dead blocks and any order; receivers that trust the sender take
 it.
 
-**XOptional<T>** as on `rewrite/core`: the value, one byte, zeros. `pack()` writes the value of an absent one as zeros itself,
+**XOptional<T>** as on `v3/native`: the value, one byte, zeros. `pack()` writes the value of an absent one as zeros itself,
 whatever the memory has there.
 
 ## 4. The memory of a message
@@ -238,7 +238,7 @@ their content at least, half of it at most, from 4 KB on all of it.
 
 `pack()` changes nothing, so a program that only packs has to call `tidy()` at the end of each round. Without it 17 KB of
 content took 15.8 MB after a million changes, because dead blocks wait by size and are not merged; with it the bound is that of
-`edit()` on `rewrite/core`. Debug builds say once when `pack()` writes less than a quarter of the message.
+`edit()` on `v3/native`. Debug builds say once when `pack()` writes less than a quarter of the message.
 
 **Records that are dropped.** `unit = Unit{}` and a record that goes out of scope take their blocks with them, and nobody counts
 these as dead. So the destructor of a handle that still has a block adds one to an atomic counter of the program; whoever
@@ -261,7 +261,7 @@ time, and the memory of a received object is 0.90 of 2.x, of a small one 0.71, o
 that a map has given up. Room is zeroed when it is taken, up to 128 bytes with a few stores. A message with dropped records is tidied before its bytes go anywhere; if
 there is no memory for that, it is not given out, also not by the next call.
 
-In all other messages nobody clears new room, unlike on `rewrite/core`: it would cost 4 to 7% where messages are filled
+In all other messages nobody clears new room, unlike on `v3/native`: it would cost 4 to 7% where messages are filled
 (`rich.new_fill_send`, GCC, 1.11 instead of 1.04 of 2.x). **So what `borrow()` and the frames of deltas give for a type without
 the mark for players can contain any bytes that the process had in this memory before.** They are for programs of your own. What
 goes to anybody else goes through `pack()`, which writes nothing but the content and its padding, or has a type with the mark.
@@ -296,7 +296,7 @@ All of them were measured, and none is obvious from the source:
 ## 5. C++
 
 `buffer[field]` returns an *access*: two addresses, that of the space and that of the field. It is meant for one expression or
-one loop. Accesses have the member functions that the containers have on `rewrite/core`, with the same names and the same
+one loop. Accesses have the member functions that the containers have on `v3/native`, with the same names and the same
 meaning ([API.md](API.md#containers)), also when an argument is an element or a part of the container itself: the old block is
 given back after the last read. `buffer[text]` of a constant one is a `std::string_view`, `buffer[list]` a `std::span`, and
 `buffer[map]` an `XMapView`. These results are `const`, or `constant[text] = "Ada"` would compile and change nothing.
@@ -313,7 +313,7 @@ given back after the last read. `buffer[text]` of a constant one is a `std::stri
 - `XOptional<T>` with containers in `T` is changed through the buffer (`buffer[optional].emplace()`, `.reset()`), one without
   directly.
 - `XStatus`, `XWire`, `XReceiver`, `XLink`, `XView`, `prepare()`, `commit()`, `load()`, `view()`, `pack_into()`, `reserve()`,
-  `copy_from()`, `clear()`, `set_limit()`: as on `rewrite/core`. `prepare(reuse, bytes)` takes the memory of `reuse` into the
+  `copy_from()`, `clear()`, `set_limit()`: as on `v3/native`. `prepare(reuse, bytes)` takes the memory of `reuse` into the
   `XIncoming`, so nobody sees a message that is half there. `XView<T>` has `operator->` and `operator[]` like a constant buffer.
   For an untrusted sender it checks what it checks there: every block inside the message, and all blocks together not larger
   than the message, so that a walk ends in a time that depends on its size.
@@ -371,7 +371,7 @@ has 0, and a program without deltas pays nothing:
 | `change` | a sender: are these the bytes that I have sent? | `next()`, if somebody has come in since the last one; and everything in the next row, but see `copy_from()` below |
 | `base` | a receiver: is this still the image that my frames change? | every call that writes the content or lays it out anew: `load()`, `commit()`, `clear()`, `copy_from()`, `apply()`, a tidying, a transaction that is committed. Not joining pieces, which changes no byte of the image |
 
-- `change` means what the number of [`rewrite/core`](API.md#change-numbers) means, the same number, the same bytes, as long as
+- `change` means what the number of [`v3/native`](API.md#change-numbers) means, the same number, the same bytes, as long as
   the note "nobody has come in" is there. `copy_from()` copies the number and the note if there is one. Otherwise the copy gets
   a number of its own. It copies `base` and that the content is a receiver's whenever it copies the image as it is, so an
   `XDeltaReceiver` can be copied together with its buffer. Moving a buffer takes everything along.
@@ -422,15 +422,15 @@ A release build ends the program when an offset lies outside of the message, and
 
 **Code for each type.** Only what runs in a round is made for each type: reading, pushes, `pack()`, the check. Tidying,
 `copy()`, giving back what is below an element, counting and debug checks go through the table of the type (`image::Type`, as on
-`rewrite/core`). One more message type may add 16 KB of code (`limits.toml`), and 12 KB is the aim; the prototype, which had no
-tables, needs 19.6 KB, `rewrite/core` 9.9 KB.
+`v3/native`). One more message type may add 16 KB of code (`limits.toml`), and 12 KB is the aim; the prototype, which had no
+tables, needs 19.6 KB, `v3/native` 9.9 KB.
 
 ## 6. C sharp
 
 C# does by itself what is a few instructions: find a view, read, write numbers, find a key, add to a list that has room. For
 everything that takes or gives up memory it calls the core, one native library for all message types, through a C interface
 ([csharp/native/xbuffer_core.h](../csharp/native/xbuffer_core.h)), with tables of the types made at start. This is the division
-of `rewrite/core`, and nearly all of its interface stays; `xc_begin`, `xc_end`, `quiet`, `untold` and `sendable` go. A plain
+of `v3/native`, and nearly all of its interface stays; `xc_begin`, `xc_end`, `quiet`, `untold` and `sendable` go. A plain
 call costs 1.3 to 1.6 ns. Texts were no faster when C# set them itself, so they are a call. `SuppressGCTransition` saves 0.3 ns
 and is not used: a call can take memory.
 
@@ -483,7 +483,7 @@ measured, also with place and length. What gives back or shortens a block, or wr
 While a transaction is open, the slow way saves the lines of 64 bytes that the asked bytes lie in, each the first time and no
 further than its piece of memory: the field, the whole element for a `ref T`, all elements for a `Span`. After that C# sees in a
 map of these lines that it need not call: 3 ns for such an access, 10 ns and more for the first one. So **C# has
-transactions without declaring anything**, which `rewrite/core` does not have:
+transactions without declaring anything**, which `v3/native` does not have:
 
 ```csharp
 bool bought = player.Transact(p => {
@@ -504,7 +504,7 @@ control block. `XBuffer<T>.Attach(address)` compares `version` and the fingerpri
 round, `XBuffer<World>::from(control)` reaches in C++ a message that C# owns, or returns null.
 
 There is no copy, no message between the two and nothing to synchronize: both use the same object, and no state is kept twice.
-That is the difference to `rewrite/core`, where the two sides have to tell each other when a scope opens and ends.
+That is the difference to `v3/native`, where the two sides have to tell each other when a scope opens and ends.
 
 - **One thread at a time**, C# and C++ together; if threads differ, a lock or anything else that orders them hands the message
   over. While nobody changes it, any number of threads on both sides read it, C# through `Root` as well, unless the buffer is
@@ -552,13 +552,13 @@ What a server does with a message that it receives, changes a little and sends o
 - To decide where a message goes, `view<T>(bytes)` on a trusted link reads fields of the root without receiving it; then the
   same bytes go on.
 - `rich.hop`, a character of 16 KB received, changed at a dozen places and sent on, takes 0.65 / 0.62 of 2.x (GCC / Clang),
-  against 0.83 / 0.79 on `rewrite/core`. Most of that comes from 9% fewer bytes while three copies of the message just fit into
+  against 0.83 / 0.79 on `v3/native`. Most of that comes from 9% fewer bytes while three copies of the message just fit into
   the first cache.
 
 ### In a server
 
 Little of that is left in a server. [bench/forward](../bench/forward) passes messages on over TCP, each changed at a few places,
-the way this section describes. Against 2.x / against `rewrite/core`, GCC, x86-64 in the cloud, where a run can be off by a
+the way this section describes. Against 2.x / against `v3/native`, GCC, x86-64 in the cloud, where a run can be off by a
 tenth:
 
 | | unit, 0.3 KB | player, 9 KB | region, 86 KB |
@@ -575,11 +575,11 @@ tenth:
 - An image has more bytes than `pack()` of the same message, 1.2 to 1.3 times as many for the players: lists and maps that grow
   where they are leave no dead block, so `borrow()` rarely lays the message out anew, and their room travels with it. When they
   still moved to grow, it was 1.15. A message that several servers pass on and few change is cheaper packed where it comes from.
-- A small object takes more memory than on `rewrite/core`: the control block has 328 bytes, against 128 there.
+- A small object takes more memory than on `v3/native`: the control block has 328 bytes, against 128 there.
 
 The [game server](../demo/gameserver), which gets commands and sends deltas, two nodes with 20,000 commands per second:
 
-| | to 2.x | to `rewrite/core` |
+| | to 2.x | to `v3/native` |
 | --- | --- | --- |
 | CPU of a node per command | 0.85 | 0.98 |
 | of it the rules, the change and the delta | 0.60 | 0.95 |
@@ -591,7 +591,7 @@ The strategy game server of [bench/slg](../bench/slg), whose 15 cells may take 1
 view) and 0.95 of the faster of zpp::bits and cista. Medians of 7 batches, GCC / Clang; another run can be off by a tenth. All
 cells are within both limits but these, **about which the owner has not decided yet**:
 
-| | to 2.x | to `rewrite/core` | to the faster rival | Why |
+| | to 2.x | to `v3/native` | to the faster rival | Why |
 | --- | --- | --- | --- | --- |
 | `A`, a battle on another server | 1.19 / 1.17 | 1.27 / 1.32 | 0.56 / 0.51 | `borrow()` tidies what the battle has left. The others tidy at the end of the `edit()` in which the armies fight, and no clock runs there. With the fight in the time: 1.08 / 0.85 of 2.x |
 | `B`, a player moves to another server | 1.14 / 1.11 | 1.40 / 1.29 | 0.25 / 0.26 | the same. With the changes that are made there in the time: 0.89 / 0.83 |
@@ -600,7 +600,7 @@ cells are within both limits but these, **about which the owner has not decided 
 | `LD.send`, `UP.send`, changes for players | 1.02, 0.98 / 1.07, 1.07 | 1.22, 1.10 / 1.06, 0.97 | 0.60, 0.81 / 0.48, 0.78 | many short texts and lists, each a call that looks at the bounds of the memory: 14% more instructions for a unit |
 | `UL.recv`, the order of a player is checked and read | 1.12 / 1.15 | 1.22 / 1.14 | 1.16 / 0.92 | some 5 ns of 40, for a message with one list |
 
-The whole server as one process takes 1.05 of 2.x with glibc and 1.14 with jemalloc, 0.98 and 0.96 of `rewrite/core`, and 0.91
+The whole server as one process takes 1.05 of 2.x with glibc and 1.14 with jemalloc, 0.98 and 0.96 of `v3/native`, and 0.91
 and 1.00 of the most frugal rival, which may be 1.10. It holds 4,500 views of clients, which only change and never send:
 `tidy()` after each change saves a fifth of all memory.
 
@@ -613,10 +613,10 @@ servers lose nothing by it.
 | | |
 | --- | --- |
 | Handshake, evolution, fixed messages, reflection | taken over; they work on types and not on content |
-| `transact(buffer, f)` | the function gets `const T&` and an `XWriter`. Numbers are named first, as on `rewrite/core`: `w.write(p.gold) -= price`. `w[...]` saves by itself what it changes, and an element before it gives a reference to it, with everything below it saved: `w[p.items][item] += 1`; a walk gives constants |
+| `transact(buffer, f)` | the function gets `const T&` and an `XWriter`. Numbers are named first, as on `v3/native`: `w.write(p.gold) -= price`. `w[...]` saves by itself what it changes, and an element before it gives a reference to it, with everything below it saved: `w[p.items][item] += 1`; a walk gives constants |
 | How it puts back | It saves old bytes with their addresses. While it is open no old block dies for good, none is extended where it is, dead blocks are not taken, and the end does not come back below where it was. So putting back is: the saved bytes in reverse order, the old end, the new pieces gone. The [change numbers](#coming-in) are the old ones again. What lies behind the old end is new and is not saved |
 | Without memory | for the saved bytes: the program's handler is asked, and what it throws leaves `transact()` like any other exception, with everything put back. That holds for all functions of an `XWriter`. Those of `buffer[...]` that are `noexcept` end the program if the handler throws inside a transaction. No memory to note down a dead block: `no_memory`, and everything is put back |
-| `XDeltaSender<T>`, `XDeltaReceiver<T>` | as on `rewrite/core`, with [nearly the same frames](#3-the-bytes), by the two [change numbers](#coming-in): `next()` skips an object that nobody has touched; compares only the named places after `XDeltaSender::transact()`, if nobody has come in before, meanwhile or since; and the whole message after any other change. `apply()` returns `need_whole` if `base` is another one. An `XDeltaSender` counts a frame of a message over its limit: it was written, and the status says `over_limit` |
+| `XDeltaSender<T>`, `XDeltaReceiver<T>` | as on `v3/native`, with [nearly the same frames](#3-the-bytes), by the two [change numbers](#coming-in): `next()` skips an object that nobody has touched; compares only the named places after `XDeltaSender::transact()`, if nobody has come in before, meanwhile or since; and the whole message after any other change. `apply()` returns `need_whole` if `base` is another one. An `XDeltaSender` counts a frame of a message over its limit: it was written, and the status says `over_limit` |
 
 ## 11. Speed
 
@@ -643,10 +643,10 @@ medians of 9 and of 25 pairs of runs, the higher one:
 A cell where a loop does nothing but follow handles stays above 2.x, because each one costs a comparison and an addition
 that a distance does not need, some tenths of a nanosecond.
 
-C# has to be at least as fast as C# on `rewrite/core` in every cell of [Bench.cs](../csharp/tests/bench/Bench.cs). So far, with
+C# has to be at least as fast as C# on `v3/native` in every cell of [Bench.cs](../csharp/tests/bench/Bench.cs). So far, with
 20 / 1,000 units, the best of ten runs on the cloud machine:
 
-| C#, against C# on `rewrite/core` | 20 units | 1,000 units |
+| C#, against C# on `v3/native` | 20 units | 1,000 units |
 | --- | --- | --- |
 | receive, read all | 0.98 | 0.95 |
 | receive with the full check, read all | 1.00 | 0.94 |
@@ -678,7 +678,7 @@ takes 1.3 times as long. Public numbers come from an Apple M4 only.
 | What the review found | its small programs, now as tests: dropped records, a server that only packs, a trade between two messages, moved buffers, a write after its list grew, a transaction over a field behind the first 64 bytes, C++ called inside a transaction of C#, a receiver whose content is read between two frames, one that borrows between two frames, an `XTaken` that outlives a tidying |
 | Transactions | a random one that is refused leaves every byte as it was; with content, pieces and chains in every state |
 | C# and Python | the random changes of the C++ tests with the same numbers give the same compact message |
-| One message, two languages | C# and C++ take turns at random changes, also in the middle of each other's, against one model. The tests of `feature/csharp-shared-memory` (`test_share.cpp`, `Shared.cs`) are the start |
+| One message, two languages | C# and C++ take turns at random changes, also in the middle of each other's, against one model. The tests of `v3/native-shared` (`test_share.cpp`, `Shared.cs`) are the start |
 | Speed, memory, code size | `bench/core` and `bench/slg` with both compilers, and one more cell: `next()` of an object that nobody has changed |
 | Platforms | once at the end: MSVC, macOS on ARM, Windows and Linux with 32 bits, the NuGet package |
 
@@ -686,7 +686,7 @@ One pass of each. No run of hours, no repetition of what has passed.
 
 ## 13. The plan
 
-Each part is one thread, with its own branch and pull requests into `rewrite/offsets`. A part is done when its tests pass, its
+Each part is one thread, with its own branch and pull requests into `v3/handle`. A part is done when its tests pass, its
 cells are within the limits or the owner has decided, and its section here says what was built. If something here turns out
 wrong, change it here in the same pull request and tell the design thread.
 
@@ -733,7 +733,7 @@ format and its samples. Starts after the declarations and writes against them; w
 **Part 3, C# and sharing.** Sections 6 and 7. `csharp/`, the generator, `XShared`, `from()`. The C interface comes first and
 early, since part 5 needs it.
 - Done: the C# tests, the two-language test, a debug build of C++ with the released library, the example in which C++ and C#
-  change one world, no cell slower than C# on `rewrite/core` ("rename every tenth" and "add an int" are the close ones).
+  change one world, no cell slower than C# on `v3/native` ("rename every tenth" and "add an int" are the close ones).
 - Built so far: the C interface, [xbuffer_core.h](../csharp/native/xbuffer_core.h), with `ext/untyped.hpp`, which makes the tables
   of types that a program describes at run time; `ext/share.hpp` and `from()`. `test_native_core` makes the same random changes
   through it and through `XBuffer<T>`. The C# library, its generator and `docs/CSHARP.md`. The tests make the same changes in C#,
@@ -768,10 +768,10 @@ evolution, fixed messages and reflection are a first small pull request.
 
 **Part 6, forwarding.** Section 9. `demo/` and `bench/slg` on this version, `prepare()` and `borrow()` in a real loop with
 sockets.
-- Done: numbers for the servers against 2.x and `rewrite/core`: CPU, memory, bytes. They say whether this version is worth it
+- Done: numbers for the servers against 2.x and `v3/native`: CPU, memory, bytes. They say whether this version is worth it
   for the second use of section 1, and that goes to the owner.
 - Built: [bench/forward](../bench/forward) and `forward.py`, one program for the three versions that passes messages on over TCP
-  and checks each of them; `demo/gameserver` and `bench/slg` on this version, with `rewrite/core` as a further column. The numbers
+  and checks each of them; `demo/gameserver` and `bench/slg` on this version, with `v3/native` as a further column. The numbers
   are in [section 9](#in-a-server). For them a copy over existing content keeps the blocks that are there, nothing is measured
   before it is copied, maps for players grow where they are, `tidy()` of a message in pieces joins them, and `clear()` of an empty
   list is one comparison. `tests/public/test_copies.cpp` tests the copies.
@@ -790,5 +790,5 @@ pass on every platform.
 | No change numbers, and types that own a buffer with its sender or receiver | nothing could tell that an object was not touched: a microsecond instead of 20 ns for each of 10,000 objects in every round |
 | Ending the program when C++ changes something inside a transaction of C# | calling C++ from the rules of a game is what this version is for; saving the message once is cheaper than the bug |
 | Bump allocation in C# | no faster than a call, and a second copy of the rules for blocks |
-| An adapter that shares the memory of `rewrite/core` | that is the other version, on `feature/csharp-shared-memory` |
+| An adapter that shares the memory of `v3/native` | that is the other version, on `v3/native-shared` |
 | Checking bounds at every access in every language | the check at the border is one piece of code that has to be right once |

@@ -1,4 +1,4 @@
-# Tests of the core through its public interface. The files here that no line below names still use the library of rewrite/core;
+# Tests of the core through its public interface. The files here that no line below names still use the library of v3/native;
 # they come back one by one.
 
 # The tests count in 64 bits, which is only right on 64-bit hosts: no warnings about conversions on others. tests/api compiles
