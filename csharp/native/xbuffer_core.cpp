@@ -5,8 +5,10 @@
 #include <xbuffer/content.hpp>
 #include <xbuffer/debug.hpp>
 #include <xbuffer/entries.hpp>
+#include <xbuffer/ext/delta.hpp>
 #include <xbuffer/ext/handshake.hpp>
 #include <xbuffer/ext/share.hpp>
+#include <xbuffer/ext/transact.hpp>
 #include <xbuffer/ext/untyped.hpp>
 #include <xbuffer/message.hpp>
 #include <xbuffer/search.hpp>
@@ -19,6 +21,7 @@
 #include <cstring>
 #include <mutex>
 #include <new>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -184,6 +187,111 @@ constexpr Watches CHECKS{
 
 Checks* checks_of(XCtl* c) noexcept { return static_cast<Checks*>(shared_of(c).checks); }
 
+}  // namespace
+
+// ---------------------------------------------------------------- transactions
+
+struct XSender {
+    XSender() noexcept = default;
+    XSender(const XSender&) = delete;
+    XSender& operator=(const XSender&) = delete;
+    ~XSender() { std::free(memory); }
+
+    DeltaSender sender;
+    std::byte* memory = nullptr;   // the last frame
+    std::size_t room = 0;
+    std::uint32_t transactions = 0;   // that are open
+};
+
+namespace {
+
+// A transaction of C#. What a view gives out can be written to afterwards, so it is saved first: the lines of 64 bytes that it
+// lies in, each of them once, however often a program looks there. The functions that change containers save by themselves.
+class OpenTransaction {
+public:
+    OpenTransaction(SharedSpace& shared, XSender* sender) noexcept
+        : mShared(shared),
+          mSender(sender),
+          mChange(sender != nullptr ? sender->sender.expect_change(shared.space) : 0),
+          mTransaction(shared.space),
+          mEnd(shared.space.end) {
+        if (is_open()) {
+            shared.transaction = this;
+            if (sender != nullptr) {
+                ++sender->transactions;
+            }
+            const std::size_t words = mEnd / (LINE * 64) + std::size_t{1};
+            mSeen = words <= std::size(mFirst) ? mFirst : static_cast<std::uint64_t*>(std::calloc(words, sizeof(std::uint64_t)));
+        }
+    }
+    OpenTransaction(const OpenTransaction&) = delete;
+    OpenTransaction& operator=(const OpenTransaction&) = delete;
+    ~OpenTransaction() {
+        if (mSeen != mFirst) {
+            std::free(mSeen);
+        }
+    }
+
+    bool is_open() const noexcept { return mTransaction.root() != nullptr; }
+    XErrc end(bool keep) noexcept {
+        if (is_open()) {
+            mShared.transaction = nullptr;
+            if (mSender != nullptr) {
+                --mSender->transactions;
+            }
+        }
+        if (!keep) {
+            return mTransaction.refuse().code();
+        }
+        return mTransaction.commit(mSender != nullptr ? mSender->sender.changed(mChange) : nullptr).code();
+    }
+
+    // With checks each access has to be seen.
+    XSaved saved() const noexcept { return {mShared.checks == nullptr && XBUFFER_POISON == 0 ? mSeen : nullptr, mEnd}; }
+    void gives_out(std::byte* place, std::uint32_t bytes) {
+        Space& space = mShared.space;
+        const std::uintptr_t offset = address_of(place) - address_of(space.windows.first);
+        if (offset >= mEnd || bytes == 0) {
+            return;   // it is new
+        }
+        // With AddressSanitizer the rest of a line can be a dead block, which nobody may read. Without memory for the bits
+        // everything is saved each time.
+        if (XBUFFER_POISON || mSeen == nullptr) {
+            return will_write(space, place, bytes);
+        }
+        const std::uint32_t last = static_cast<std::uint32_t>(std::min<std::uint64_t>(offset + bytes, mEnd) - 1) / LINE;
+        for (std::uint32_t line = static_cast<std::uint32_t>(offset) / LINE; line <= last; ++line) {
+            const std::uint32_t first = line;
+            while (line <= last && !is_seen(line)) {
+                mSeen[line / 64] |= std::uint64_t{1} << line % 64;
+                ++line;
+            }
+            if (line != first) {
+                will_write(space, space.windows.first + std::size_t{first} * LINE, std::min(line * LINE, mEnd) - first * LINE);
+            }
+        }
+    }
+
+private:
+    static constexpr std::uint32_t LINE = 64;
+    bool is_seen(std::uint32_t line) const noexcept { return (mSeen[line / 64] >> line % 64 & 1) != 0; }
+
+    SharedSpace& mShared;
+    XSender* mSender;
+    std::uint64_t mChange;       // before the transaction
+    Transaction mTransaction;
+    std::uint32_t mEnd;          // of the message before it. It does not move meanwhile
+    std::uint64_t* mSeen = nullptr;   // a bit for each line
+    std::uint64_t mFirst[32]{};       // for messages of up to 128 KB
+};
+OpenTransaction* transaction_of(XCtl* c) noexcept { return static_cast<OpenTransaction*>(shared_of(c).transaction); }
+// The memory comes from another language, which may align it less.
+OpenTransaction* transaction_at(void* memory) noexcept {
+    static_assert(sizeof(OpenTransaction) + alignof(OpenTransaction) <= XC_TRANSACTION);
+    std::byte* const place = at(memory);
+    return reinterpret_cast<OpenTransaction*>(place + (-address_of(place) & (alignof(OpenTransaction) - 1)));
+}
+
 // ---------------------------------------------------------------- receiving
 
 XErrc take_as_it_is(XBytes, std::size_t) noexcept { return XErrc::ok; }   // it has been looked at
@@ -320,7 +428,12 @@ uint32_t XC_CALL xc_look(XCtl* c, const void* place, uint32_t bytes, uint32_t nu
     if (result == 0) {
         return 0;
     }
-    will_write(space, const_cast<std::byte*>(at(place)), bytes);
+    std::byte* const asked = const_cast<std::byte*>(at(place));
+    if (OpenTransaction* const transaction = transaction_of(c)) {
+        transaction->gives_out(asked, bytes);
+    } else {   // nobody watches but the checks, or C++ has opened a transaction
+        will_write(space, asked, bytes);
+    }
     return result;
 }
 
@@ -372,6 +485,73 @@ uint32_t XC_CALL xc_copy(XCtl* to, XCtl* from) { return code_of(copy_message(cha
 void XC_CALL xc_set_limit(XCtl* c, uint32_t limit) { space_of(c).limit = std::min(limit, MAX_USED); }
 uint32_t XC_CALL xc_size(XCtl* c) { return space_of(c).end; }
 uint32_t XC_CALL xc_memory(XCtl* c) { return space_of(c).room; }
+
+// ---------------------------------------------------------------- transactions and deltas
+
+uint32_t XC_CALL xc_begin_transaction(XCtl* c, XSender* sender, void* memory, XSaved* saved) {
+    clean_registers();
+    OpenTransaction* const made = new (transaction_at(memory)) OpenTransaction(shared_of(c), sender);
+    if (made->is_open()) {
+        *saved = made->saved();
+        return code_of(XErrc::ok);
+    }
+    const XErrc why = made->end(true);
+    made->~OpenTransaction();
+    return code_of(why);
+}
+uint32_t XC_CALL xc_end_transaction(void* memory, uint32_t keep) {
+    clean_registers();
+    OpenTransaction* const made = transaction_at(memory);
+    const XErrc result = made->end(keep != 0);
+    made->~OpenTransaction();
+    return code_of(result);
+}
+
+namespace {
+
+// `write` makes a frame in the room that it gets, or says how much it needs.
+template <class Write>
+std::uint32_t frame_of(XSender& sender, XFrame* out, Write write) noexcept {
+    xbuffer::XDeltaFrame frame = write(std::span(sender.memory, sender.room));
+    if (frame.status().code() == XErrc::no_space) {
+        const std::size_t room = frame.size() + frame.size() / 2;
+        std::free(sender.memory);
+        sender.memory = static_cast<std::byte*>(std::malloc(room));
+        sender.room = sender.memory != nullptr ? room : 0;
+        frame = sender.memory != nullptr ? write(std::span(sender.memory, sender.room)) : xbuffer::XDeltaFrame(XErrc::no_memory, 0);
+    }
+    *out = {reinterpret_cast<const std::uint8_t*>(sender.memory), static_cast<std::uint32_t>(frame.size()), frame.whole(), frame.empty()};
+    return code_of(frame.status().code());
+}
+
+}  // namespace
+
+XSender* XC_CALL xc_new_sender(void) { return new (std::nothrow) XSender; }
+uint32_t XC_CALL xc_free_sender(XSender* sender) {
+    if (sender != nullptr && sender->transactions != 0) {
+        return code_of(XErrc::busy);
+    }
+    delete sender;
+    return code_of(XErrc::ok);
+}
+uint32_t XC_CALL xc_next(XSender* sender, XCtl* c, XFrame* frame) {
+    Space& space = changing(c);
+    return frame_of(*sender, frame, [&](std::span<std::byte> room) { return sender->sender.next(space, room); });
+}
+uint32_t XC_CALL xc_whole(XSender* sender, XFrame* frame) {
+    clean_registers();
+    return frame_of(*sender, frame, [&](std::span<std::byte> room) { return sender->sender.whole(room); });
+}
+void XC_CALL xc_restart(XSender* sender) { sender->sender.restart(); }
+
+static_assert(std::is_standard_layout_v<DeltaReceiver> && sizeof(DeltaReceiver) == sizeof(XStream));
+static_assert(offsetof(DeltaReceiver, stream) == offsetof(XStream, id) && offsetof(DeltaReceiver, base) == offsetof(XStream, base));
+static_assert(offsetof(DeltaReceiver, hash) == offsetof(XStream, hash) && offsetof(DeltaReceiver, next) == offsetof(XStream, next));
+static_assert(offsetof(DeltaReceiver, used) == offsetof(XStream, used));
+uint32_t XC_CALL xc_apply(XCtl* c, XStream* stream, const void* frame, uint32_t bytes, uint32_t limit, uint32_t checks) {
+    DeltaReceiver& receiver = *reinterpret_cast<DeltaReceiver*>(stream);
+    return code_of(receiver.apply(changing(c), XBytes(at(frame), bytes), limit, checks != 0).code());
+}
 
 // ---------------------------------------------------------------- the handshake
 

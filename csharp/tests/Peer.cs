@@ -15,7 +15,11 @@ internal sealed unsafe class Peer : IDisposable {
     [DllImport(Library, CallingConvention = Call)] static extern void peer_change(void* p, Change* changes, int count, byte* texts);
     [DllImport(Library, CallingConvention = Call)] static extern byte* peer_borrow(void* p, int* bytes, XError* error);
     [DllImport(Library, CallingConvention = Call)] static extern byte* peer_pack(void* p, int* bytes, XError* error);
-    [DllImport(Library, CallingConvention = Call)] static extern ulong peer_digest(void* p);
+    [DllImport(Library, CallingConvention = Call)] static extern ulong peer_digest(void* p, int follower);
+    [DllImport(Library, CallingConvention = Call)] static extern XError peer_begin(void* p);
+    [DllImport(Library, CallingConvention = Call)] static extern XError peer_end(void* p, int keep);
+    [DllImport(Library, CallingConvention = Call)] static extern byte* peer_next(void* p, int* bytes, XError* error);
+    [DllImport(Library, CallingConvention = Call)] static extern XError peer_apply(void* p, byte* frame, int bytes);
     [DllImport(Library, CallingConvention = Call)] static extern int peer_load(void* p, int trusted, int inPlace, byte* message, int bytes);
     [DllImport(Library, CallingConvention = Call)] static extern int peer_hello(byte* to, int room);
     [DllImport(Library, CallingConvention = Call)] static extern int peer_check_hello(byte* hello, int bytes);
@@ -41,7 +45,7 @@ internal sealed unsafe class Peer : IDisposable {
         fixed (Change* c = changes)
         fixed (byte* t = texts) peer_change(p, c, changes.Length, t);
     }
-    internal XError Error;      // of the last Borrow or Pack
+    internal XError Error;      // of the last Borrow, Pack or Next
     internal ReadOnlySpan<byte> Borrow() {
         int bytes;
         fixed (XError* e = &Error) return new ReadOnlySpan<byte>(peer_borrow(p, &bytes, e), bytes);
@@ -50,7 +54,19 @@ internal sealed unsafe class Peer : IDisposable {
         int bytes;
         fixed (XError* e = &Error) return new ReadOnlySpan<byte>(peer_pack(p, &bytes, e), bytes);
     }
-    internal ulong Digest => peer_digest(p);
+    internal ulong Digest => peer_digest(p, 0);
+    // A transaction of C++, in which C# can make some of the changes.
+    internal XError Begin() => peer_begin(p);
+    internal XError End(bool keep) => peer_end(p, keep ? 1 : 0);
+    // The delta of this message; and what a receiver in C++ makes of those of C#.
+    internal ReadOnlySpan<byte> Next() {
+        int bytes;
+        fixed (XError* e = &Error) return new ReadOnlySpan<byte>(peer_next(p, &bytes, e), bytes);
+    }
+    internal XError Apply(ReadOnlySpan<byte> frame) {
+        fixed (byte* f = frame) return peer_apply(p, f, frame.Length);
+    }
+    internal ulong FollowerDigest => peer_digest(p, 1);
     internal XError Load(XLink link, ReadOnlySpan<byte> message, bool inPlace = false) {
         fixed (byte* m = message) return (XError)peer_load(p, link == XLink.Trusted ? 1 : 0, inPlace ? 1 : 0, m, message.Length);
     }

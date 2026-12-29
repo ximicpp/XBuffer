@@ -2,7 +2,7 @@
 
 .NET programs read, change and send the messages of C++ programs in place: no serialization step, no objects for the
 content, no garbage. The bytes are the C++ ones, so the server needs no change. C# and C++ in one process can also work on
-[one message](#7-one-message-with-c).
+[one message](#9-one-message-with-c).
 
 ```csharp
 static readonly XReceiver FromServer = new XReceiver(XLink.Trusted, limit: 1 << 20);
@@ -82,12 +82,13 @@ world.gold.GetOrAdd(id) += 10;                                  // a new entry i
 As in C++ ([docs/DESIGN.md](DESIGN.md#when-references-end)):
 
 1. **A call for the whole message ends all of them**: `Borrow`, `Tidy`, `Clear`, `Reserve`, `CopyFrom`, `Load`, `Prepare`,
-   `Commit` and `Dispose`. `Pack` and `SizeBytes` do not. Take the views from `Root` again.
+   `Commit`, `Next`, `Apply` and `Dispose`, and `Transact` when it begins and when it ends. `Pack` and `SizeBytes` do not. Take
+   the views from `Root` again.
 2. **An element ends when its own list or map takes it away or has to move it**: when elements in front of it come or go, or the
    list has to grow. Views and references of everything else stay valid.
 
 A view that has ended by rule 1 always throws `InvalidOperationException`. One that has ended by rule 2 throws in a development
-build ([`XChecks`](#8-memory-errors-and-checks)); otherwise it reads and writes what lies there now.
+build ([`XChecks`](#10-memory-errors-and-checks)); otherwise it reads and writes what lies there now.
 
 **A `ref` or a `Span` that you hold is not looked at again.** C# takes the left side of an assignment before it works out the
 right one:
@@ -124,7 +125,53 @@ ReadExactly(socket, room);
 if (receiver.Commit(buffer, length) != XError.Ok) return;
 ```
 
-## 6. Handshake
+## 6. Transactions
+
+`Transact` keeps all that a function changes, or nothing: if it returns false or throws, or if the message has become larger than
+its limit, everything is as before. Nothing has to be named, and C++ code that the function calls belongs to it too.
+
+```csharp
+bool bought = player.Transact((item, price), static (p, order) => {
+    p.gold -= order.price;
+    p.items.GetOrAdd(order.item) += 1;
+    return p.gold >= 0;
+});
+```
+
+- `Transact(state, static (p, state) => ...)` makes no garbage; the state can be a tuple or a span. `Transact(p => ...)` makes an
+  object for what it captures.
+- False says that the function did not want it. An exception of the function goes on to the caller, and a message above its limit
+  throws `XBufferException`. `TryTransact` returns an `XError` for all but the first: `Ok`, `Refused`, `OverLimit`, `NoMemory` or
+  `Busy`.
+- The function gets the root. Inside it, all calls that end views are `Busy`, and so are `Pack`, `Dispose` and another `Transact`
+  of this buffer. Other buffers can have their own.
+- A small one takes some tens of nanoseconds, whatever the size of the message. What the function looks at is saved, also if it
+  only reads it, and each access takes some nanoseconds. So search first, and then change in the transaction what you have found.
+  Only one thread may use the buffer meanwhile.
+
+## 7. Deltas
+
+`XDeltaSender<R>` sends the bytes that have changed since its last frame, and `XDeltaReceiver<R>` applies the frames in their
+order. The frames are those of C++. They are for **trusted links only**, such as those between your servers:
+
+```csharp
+using var sender = new XDeltaSender<WorldView>();               // one per buffer and audience
+socket.Send(sender.Next(world).Bytes);                          // the first frame is the whole message
+
+var receiver = new XDeltaReceiver<WorldView>();                 // one per buffer
+if (receiver.Apply(view, frame, Limit) != XError.Ok) AskForWhole();
+```
+
+- `sender.Whole()` is for a receiver that joins. If one returns `NeedWhole`, it has missed a frame, or its buffer was changed: the
+  sender calls `Restart()`, and the next frame is whole.
+- **Only read the buffer of a receiver.** With `XChecks` a program that has written into it ends with a message.
+- `Next` of a buffer that was not touched since the last one takes some nanoseconds. Otherwise it compares the whole message,
+  about a microsecond for 48 KB. After `sender.Transact(world, ...)` it compares only what that has looked at, if nobody has used
+  `Root`.
+- `Next` throws for a message above its limit, and the next frame is whole then. `TryNext` returns `XError.OverLimit` together with
+  the frame, which counts.
+
+## 8. Handshake
 
 `XHandshake` finds out at login whether both ends know the same messages, with the same bytes as `handshake_hello()` in C++:
 
@@ -135,7 +182,7 @@ socket.Send(Handshake.Hello());
 if (Handshake.Check(theirHello, out string[] different) != XError.Ok) return;
 ```
 
-## 7. One message with C++
+## 9. One message with C++
 
 C++ code in the same process can read and change the same message: no copy, and nothing to synchronize
 ([example](../csharp/examples/shared)). The side that makes the message owns it:
@@ -153,7 +200,7 @@ C++ code in the same process can read and change the same message: no copy, and 
 - Both sides need the same version of XBuffer. Their compilers and settings can differ, except AddressSanitizer: both or none.
 - A call into C++ costs more than a field. Let one call do the work for many units.
 
-## 8. Memory, errors and checks
+## 10. Memory, errors and checks
 
 - `Dispose` buffers; there is no finalizer. A buffer belongs to one thread at a time; while nobody changes it, any number of
   threads may read it. A new buffer takes its memory with the first `Root`, which is a change.

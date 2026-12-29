@@ -5,8 +5,8 @@ using System.Threading;
 using Game;
 using XBufferNet;
 
-// The rules of docs/CSHARP.md: changes, when a view is valid, wrong use, a message that two sides share, receiving, the handshake,
-// the checks of development builds, and that nothing makes garbage.
+// The rules of docs/CSHARP.md: changes, when a view is valid, wrong use, a message that two sides share, transactions, deltas,
+// receiving, the handshake, the checks of development builds, and that nothing makes garbage.
 internal static class Use {
     internal static void Run() {
         foreach (bool checks in new[] { false, true }) {
@@ -19,6 +19,8 @@ internal static class Use {
             States();
             WrongUse();
             Shared();
+            Transactions();
+            Deltas();
             Receiving();
             Asynchronous();
         }
@@ -29,7 +31,7 @@ internal static class Use {
         XChecks.Enabled = false;
         NoGarbage();
         Errors();
-        Console.WriteLine("ok  changes, views, wrong use, sharing, receiving, handshake, no garbage");
+        Console.WriteLine("ok  changes, views, wrong use, sharing, transactions, deltas, receiving, handshake, no garbage");
     }
     const string Long = "text that takes a block of its own";
 
@@ -88,6 +90,17 @@ internal static class Use {
         k.lines.Insert(1, k.lines[0].Utf8);
         k.lines[2].Append(k.lines[0].Utf8.Slice(4));
         Test.Require(k.lines[1].ToString() == Long && k.lines[2].ToString() == "x" + Long.Substring(4), "texts");
+        int lengths = 0;
+        foreach (var line in k.lines) {
+            lengths += line.Length;
+            if (k.lines.Count < 40) k.lines.Add("ten bytes!");
+        }
+        Test.Require(k.lines.Count == 40 && lengths == 2 * Long.Length + Long.Length - 3 + 37 * 10, "a loop over texts that grows");
+        foreach (var line in k.lines) {
+            if (k.lines.Count > 3) k.lines.RemoveRange(3, k.lines.Count - 3);
+            ++lengths;
+        }
+        Test.Require(k.lines.Count == 3 && lengths == 3 * Long.Length - 3 + 370 + 3, "a loop over texts that shrinks");
         var item = k.items.Add();
         Test.Require(item.count == 1 && !item.price.HasValue, "the start of an element");
         item.price.Set(7);
@@ -392,6 +405,164 @@ internal static class Use {
         Test.Throws<ArgumentNullException>(() => XBuffer<Kitchen>.Attach(0), "no address");
     }
 
+    static void Transactions() {
+        Test.Doing = "transactions";
+        using var buffer = new XBuffer<Kitchen>(20000);
+        Test.Require(!buffer.Transact(static k => { k.i32 = 1; return false; }) && buffer.Root.i32 == -5, "undone in an empty buffer");
+        var root = buffer.Root;
+        root.title.Set(Long);
+        for (int i = 0; i < 50; ++i) root.heroes.Add().id = (uint)i;
+        root.scores.Resize(100);
+        byte[] before = buffer.Pack().ToArray();
+        root = buffer.Root;
+        ReadOnlySpan<byte> few = stackalloc byte[] { (byte)'h', (byte)'i' };
+        bool isKept = buffer.Transact(few, static (k, text) => {
+            k.title.Set(text);
+            k.heroes[49].power = 3;
+            return true;
+        });
+        Test.Require(isKept, "Transact");
+        Ends(() => _ = root.i32, "a view from before");
+        root = buffer.Root;
+        Test.Require(root.title.ToString() == "hi" && root.heroes[49].power == 3, "what is kept");
+        byte[] after = buffer.Pack().ToArray();
+
+        // Every way to write: a field, a `ref`, a Span, in a loop, through a view that was taken before.
+        Func<Kitchen, bool> change = k => {
+            var heroes = k.heroes;
+            ChangeText(heroes[30]);
+            foreach (ref int x in k.scores.Span) x = 7;
+            ref long i64 = ref k.i64;
+            i64 = 9;
+            k.title.Set(Long);
+            heroes.RemoveAt(3);
+            heroes.Insert(7).id = 5;
+            k.stats.GetOrAdd("a key") = 4;
+            k.pair[1].name.Set("a name that takes a block");
+            foreach (var hero in heroes) hero.alive = !hero.alive;
+            return false;
+        };
+        Test.Require(!buffer.Transact(change) && Same(buffer, after), "a transaction that is refused");
+        Test.Require(buffer.TryTransact(change) == XError.Refused && Same(buffer, after), "TryTransact");
+        Kitchen kept = default;
+        Test.Throws<NotSupportedException>(() => buffer.Transact(k => {
+            kept = k;
+            change(k);
+            throw new NotSupportedException();
+        }), "what the function throws");
+        Test.Require(Same(buffer, after), "a function that throws");
+        Ends(() => _ = kept.i32, "a view from inside");
+
+        // Over the limit; and calls that are not possible inside.
+        Fails(XError.OverLimit, () => buffer.Transact(static k => { k.scores.Resize(10000); return true; }), "the limit");
+        Test.Require(Same(buffer, after), "a transaction over the limit");
+        using var other = new XBuffer<Kitchen>();
+        Test.Require(buffer.Transact(k => {
+            Test.Require(buffer.TryTransact(static _ => true) == XError.Busy, "a transaction inside another one");
+            Fails(XError.Busy, () => buffer.Borrow(), "Borrow inside");
+            Fails(XError.Busy, () => buffer.Clear(), "Clear inside");
+            Fails(XError.Busy, () => buffer.Dispose(), "Dispose inside");
+            Fails(XError.Busy, () => buffer.CopyFrom(other), "CopyFrom inside");
+            Test.Require(new XReceiver(XLink.Untrusted, 1 << 20).Load(buffer, before) == XError.Busy, "Load inside");
+            Fails(XError.Busy, () => other.CopyFrom(buffer), "a copy of what is not decided yet");
+            Fails(XError.Busy, () => buffer.Pack(), "Pack inside");
+            Test.Require(!other.Transact(o => { o.i32 = 8; k.i32 = 6; return false; }), "a transaction of another buffer");
+            buffer.Root.u32 = 3;
+            return k.i32 == 6 && other.Root.i32 == -5;
+        }), "calls inside");
+        Test.Require(buffer.Root.i32 == 6 && buffer.Root.u32 == 3, "changes between the calls");
+
+        // C++ is called inside, and changes the same message.
+        using var cpp = Peer.From(buffer.Address);
+        ReadOnlySpan<Change> add = stackalloc Change[] { new Change { op = 0, v = 77 }, new Change { op = 41, v = 9 } };
+        after = buffer.Pack().ToArray();
+        foreach (bool keep in new[] { false, true }) {
+            var result = buffer.TryTransact(add, (k, changes) => {
+                k.i32 = 1;
+                cpp.Make(changes, default);
+                Test.Require(k.i32 == 77 && k.heroes[^1].id == 9, "what C++ has changed");
+                k.heroes[^1].id = 10;
+                return keep;
+            });
+            Test.Require(result == (keep ? XError.Ok : XError.Refused) && Same(buffer, after) != keep, "C++ inside");
+        }
+        Test.Require(cpp.Begin() == XError.Ok && buffer.TryTransact(static _ => true) == XError.Busy, "inside a transaction of C++");
+        buffer.Root.i32 = 5;
+        Test.Require(cpp.End(false) == XError.Refused && buffer.Root.i32 == 77, "C++ undoes what C# has written");
+        Test.Throws<ArgumentNullException>(() => buffer.Transact(null), "no function");
+    }
+    static void ChangeText(Hero hero) {
+        hero.power += 1;
+        hero.name.Append(" and more of it");
+        hero.bag.Add().id = 3;
+    }
+    static bool Same(XBuffer<Kitchen> buffer, byte[] packed) => buffer.Pack().SequenceEqual(packed);
+
+    static void Deltas() {
+        Test.Doing = "deltas";
+        const int Limit = 100000;
+        using var source = new XBuffer<Kitchen>();
+        var sender = new XDeltaSender<Kitchen>();
+        using var target = new XBuffer<Kitchen>();
+        var receiver = new XDeltaReceiver<Kitchen>();
+        Fails(XError.NeedWhole, () => sender.Whole(), "Whole before Next");
+        source.Root.title.Set(Long);
+        var frame = sender.Next(source);
+        Test.Require(frame.IsWhole && !frame.IsEmpty, "the first frame is whole");
+        Test.Require(receiver.Apply(target, frame.Bytes, 100) == XError.OverLimit && target.Root.title.Length == 0, "the limit");
+        Test.Require(receiver.Apply(target, frame.Bytes, Limit) == XError.Ok && target.Root.title.ToString() == Long, "a whole frame");
+
+        source.Root.u32 = 77;
+        var title = target.Root.title;
+        frame = sender.Next(source);
+        Test.Require(!frame.IsWhole && !frame.IsEmpty && frame.Bytes.Length < 40, "a small change");
+        var bytes = frame.Bytes.ToArray();
+        Test.Require(receiver.Apply(target, bytes.AsSpan(0, bytes.Length - 1), Limit) == XError.Damaged && target.Root.u32 != 77, "a part");
+        Test.Require(receiver.Apply(target, bytes, Limit) == XError.Ok && target.Root.u32 == 77, "a small change");
+        Ends(() => _ = title.Length, "a view of the receiver");
+        Test.Require(sender.Next(source).IsEmpty, "nothing has changed");
+
+        // A transaction of the sender, or one that is undone.
+        Test.Require(sender.Transact(source, static k => { k.scores.Add(5); return true; }), "Transact");
+        Test.Require(!sender.Transact(source, 7, static (k, i) => { k.i32 = i; k.scores.Clear(); return false; }), "Transact");
+        Test.Require(receiver.Apply(target, sender.Next(source).Bytes, Limit) == XError.Ok && target.Root.scores[0] == 5, "transactions");
+        Test.Require(target.Root.i32 == -5, "a transaction that was refused");
+        Test.Require(sender.Transact(source, k => {
+            Fails(XError.Busy, () => sender.Next(source), "Next inside a transaction");
+            Fails(XError.Busy, () => sender.Dispose(), "Dispose inside a transaction");
+            return true;
+        }), "a transaction without a change");
+
+        // Somebody joins.
+        using var joined = new XBuffer<Kitchen>();
+        var second = new XDeltaReceiver<Kitchen>();
+        Test.Require(second.Apply(joined, sender.Whole().Bytes, Limit) == XError.Ok && joined.Root.scores[0] == 5, "Whole");
+        source.Root.scores[0] = 6;
+        bytes = sender.Next(source).Bytes.ToArray();
+        Test.Require(receiver.Apply(target, bytes, Limit) == XError.Ok && second.Apply(joined, bytes, Limit) == XError.Ok, "two receivers");
+        Test.Require(target.Root.scores[0] == 6 && joined.Root.scores[0] == 6, "what two receivers have");
+        Test.Require(second.Apply(joined, bytes, Limit) == XError.NeedWhole, "a frame that came before");
+
+        target.Clear();
+        source.Root.u32 = 2;
+        Test.Require(receiver.Apply(target, sender.Next(source).Bytes, Limit) == XError.NeedWhole, "a buffer that was changed in between");
+        sender.Restart();
+        frame = sender.Next(source);
+        Test.Require(frame.IsWhole && receiver.Apply(target, frame.Bytes, Limit) == XError.Ok && target.Root.u32 == 2, "after Restart");
+
+        // Over the limit: Next begins again, TryNext goes on.
+        source.SetLimit(500);
+        source.Root.scores.Resize(1000);
+        Test.Require(sender.TryNext(source, out frame) == XError.OverLimit && !frame.IsWhole, "TryNext over the limit");
+        Test.Require(receiver.Apply(target, frame.Bytes, Limit) == XError.Ok && target.Root.scores.Count == 1000, "what TryNext gives");
+        Fails(XError.OverLimit, () => sender.Next(source), "Next over the limit");
+        source.SetLimit(Limit);
+        Test.Require(sender.Next(source).IsWhole, "Next after one over the limit");
+        sender.Dispose();
+        sender.Dispose();
+        Test.Throws<ObjectDisposedException>(() => sender.Next(source), "a sender that is disposed");
+    }
+
     // Rule 2, with checks: an element that is gone, or that its container has moved.
     static void EndedElements() {
         Test.Doing = "elements that end";
@@ -591,6 +762,9 @@ internal static class Use {
         var message = source.Pack().ToArray();
         using var buffer = new XBuffer<Kitchen>();
         var receiver = new XReceiver(XLink.Untrusted, 1 << 20);
+        using var sender = new XDeltaSender<Kitchen>();
+        using var follower = new XBuffer<Kitchen>();
+        var follows = new XDeltaReceiver<Kitchen>();
         long total = 0;
         for (int round = 0; round < 3; ++round) {   // the first ones make types and compile
             long start = GC.GetAllocatedBytesForCurrentThread();
@@ -601,6 +775,8 @@ internal static class Use {
                 Ops.Digest(buffer.Root);
                 Ops.Make(buffer, changes, texts);
                 Test.Require(buffer.Root.stats.ContainsKey("a key") || buffer.Root.stats.GetOrAdd("a key") == 0, "a C# string as key");
+                sender.Transact(buffer, texts.AsSpan(), static (k, text) => { k.title.Set(text); return true; });
+                Test.Require(follows.Apply(follower, sender.Next(buffer).Bytes, 1 << 20) == XError.Ok, "a delta");
                 total += buffer.BorrowMemory().Length + buffer.Pack().Length;
             }
             total = GC.GetAllocatedBytesForCurrentThread() - start;

@@ -187,26 +187,34 @@ namespace XBufferNet {
         [MethodImpl(XT.Inline)]
         public Enumerator GetEnumerator() => new Enumerator(this);
         public struct Enumerator {
-            readonly XVectorOf<V> list;
-            int next;
-            uint now, at;
-            byte* place;
+            readonly XCtl* c;
+            readonly byte* p;
+            uint v;
+            ulong seen;                     // the handle of the list
+            byte* place, end;
             [MethodImpl(XT.Inline)]
-            internal Enumerator(XVectorOf<V> list) { this.list = list; next = 0; now = at = 0; place = null; }
-            public readonly V Current { [MethodImpl(XT.Inline)] get => V.At(list.c, place, now); }
+            internal Enumerator(XVectorOf<V> list) {
+                c = list.c;
+                p = list.p;
+                v = list.v;
+                seen = 0;
+                end = null;
+                place = end - V.Stride;
+            }
+            public readonly V Current { [MethodImpl(XT.Inline)] get => V.At(c, place, v); }
             [MethodImpl(XT.Inline)]
             public bool MoveNext() {
-                now = XCtl.See(list.c, list.p, list.v, sizeof(XHandle));
-                var handle = (XHandle*)list.p;
-                if ((uint)next >= handle->size) return false;
-                if (handle->at == at) {
-                    place += V.Stride;
-                } else {                    // the first element, or the list has another block now
-                    at = handle->at;
-                    place = XCtl.Content(list.c, at) + (nint)next * V.Stride;
+                v = XCtl.See(c, p, v, sizeof(XHandle));
+                place += V.Stride;
+                ulong handle = Unsafe.ReadUnaligned<ulong>(p);
+                if (handle != seen) {       // the first element, or the list has changed
+                    nint before = (nint)(place - end) + (nint)(seen >> 32) * V.Stride;
+                    seen = handle;
+                    byte* content = XCtl.Content(c, ((XHandle*)p)->at);
+                    place = content + before;
+                    end = content + (nint)(handle >> 32) * V.Stride;
                 }
-                ++next;
-                return true;
+                return place < end;
             }
         }
     }
