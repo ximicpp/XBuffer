@@ -2,15 +2,14 @@
 
 This page defines every byte that programs exchange: messages, and the four smaller things around them, which are fixed
 messages, the hello of the handshake, the frames of deltas, and the [fingerprint](FINGERPRINT.md), which has its own page. An
-implementation in another language can be written from these two pages. What the library does with the bytes, and which code it
-returns, is in [API.md](API.md).
+implementation in another language can be written from these two pages.
 
-The version of the message format is **1**. With the messages in [tests/format/samples](../tests/format/samples) it is
-frozen: see [Changes](#changes) for what may still change without another version. The rules have names such as **C4**, so that
-a test or a report can say which one it means.
+The version of the message format is **1**. It is frozen when the [plan](DESIGN.md#13-the-plan) of this branch is done; until then
+the messages in `tests/format/samples` are those of `rewrite/core`. [Changes](#changes) says what may change after that without
+another version. The rules have names such as **C4**, so that a test or a report can say which one it means.
 
 - All integers have their lowest byte first, all floating-point numbers are IEEE 754 in the same byte order.
-- *Offsets* count bytes from the start of the message, *distances* bytes from the place that holds them.
+- *Offsets* count bytes from the start of the message.
 - `u8`, `u16`, `u32`, `u64` are unsigned integers of 1, 2, 4 and 8 bytes. *Bit 0* is the lowest one.
 - `up8(n)` is `n` rounded up to a multiple of 8.
 
@@ -25,81 +24,77 @@ largest one of its fields.
 | integer, enum, `float`, `double` | 1, 2, 4 or 8 | its size | the number; signed ones in two's complement |
 | `bool` | 1 | 1 | 0 or 1 |
 | `char` | 1 | 1 | the character |
-| `XString`, `XVector<T>`, `XMap<K, V>` | 12 | 4 | a [head](#heads) |
+| `XString`, `XVector<T>`, `XMap<K, V>` | 8 | 4 | a [handle](#handles) |
 | `XOptional<T>` | that of `T` + its alignment | that of `T` | the value, one byte that says whether there is one, zeros: see C5 |
 | `std::array<T, N>` | N times that of `T` | that of `T` | the elements |
 | `XSpare<N>` | N | 1 | any; kept for fields of a later version, see [Versions of a record](#versions-of-a-record) |
 | record | see above | see above | its fields |
 
-Bytes between two fields and behind the last one are *padding*. In a record of the program padding can have any value: a sender
-copies what is there, and no receiver looks at it. The entries of a map are records `{K first; V second;}` which the library
-makes itself; between their two parts and behind them all bytes are 0 (**R1**, in every form). The types that a record can
-contain are listed in [FINGERPRINT.md](FINGERPRINT.md#what-a-record-may-contain). A message exchanged with players has no
-padding in its records.
+Bytes between two fields and behind the last one are *padding*. Padding can have any value: a sender copies what is there, and
+no receiver looks at it. The types that a record can contain are listed in
+[FINGERPRINT.md](FINGERPRINT.md#what-a-record-may-contain). A message exchanged with players has no padding in its records.
 
 ## The header
 
 | Offset | Size | Name | |
 | --- | --- | --- | --- |
-| 0 | 2 | mark | `X` `B` |
+| 0 | 2 | mark | `X` `O` |
 | 2 | 1 | version | 1 |
 | 3 | 1 | flags | bit 0 is `CLEAN`, the others are 0 |
 | 4 | 4 | used | the bytes of the whole message, with the header |
 | 8 | 8 | type | the fingerprint of the message |
-| 16 | 4 | dead | the bytes in blocks that are not in use, see [Free blocks](#free-blocks) |
-| 20 | 4 | free | the first free block that can be used again, as its offset / 8, or 0 |
+| 16 | 4 | dead | the bytes in blocks that the sender knows to be no longer in use, see [Dead blocks](#dead-blocks) |
+| 20 | 4 | free | 0 |
 | 24 | 8 | reserved | 0 |
 
 The root starts at offset 32 and takes `up8(size of the root)` bytes; the bytes behind it are 0 in a message with `CLEAN`. The
 rest of the message consists of *blocks*. Every block starts at a multiple of 8 and has a multiple of 8 bytes. A block has no
-header of its own: what it is follows from the head that points to it.
+header of its own: what it is follows from the handle that leads to it.
 
 For every message holds:
 
-- **M1** It has at least 32 bytes and starts with `X`, `B` and the version.
+- **M1** It has at least 32 bytes and starts with `X`, `O` and the version.
 - **M2** `type` is the fingerprint of the type that the receiver expects.
 - **M3** `used` is the number of bytes received, a multiple of 8, at least `32 + up8(size of the root)`, and at most
   2^31 - 8.
 
-`CLEAN` says that every byte that is not part of the content is 0, except the padding in records of the program, the header, and
-in an image what describes its blocks: rooms, signposts in use and the first word of a free block in a chain. It is set in every
+`CLEAN` says that every byte that is not part of the content is 0, except the padding in records, the header, and in an image what
+describes its blocks: rooms, the places of maps, the first 4 bytes of a hole and the first 8 of a dead block. It is set in every
 compact message and in every image of a type that is marked for players, and clear in all other images.
 
-## Heads
+## Handles
 
-A string, a vector or a map is a head of 12 bytes in its record: a `u64`, the *word*, and a `u32`, the *size*. The two lowest
-bits of the word are the *state*. For the states 1 and 3 the rest of the word is the distance from the head to the first
-element, a signed number that is a multiple of 4.
+A string, a vector or a map is a *handle* of 8 bytes in its record: a `u32`, `at`, and a `u32`, the *size*. The three lowest bits
+of `at` say which of these it is:
 
-| State | Meaning | Word | Size |
+| `at` modulo 8 | Meaning | The content | Size |
 | --- | --- | --- | --- |
-| 0 | empty | 0 | 0 |
-| 1 | *exact*: a block with exactly these elements | distance + 1 | the number of elements |
-| 2 | *inline*: a string of 1 to 10 characters in the head | see below | see below |
-| 3 | *roomy*: a block with space for more elements | distance + 3 | the number of elements |
+| 0, and `at` is 0 | empty | none | 0 |
+| 0 | *roomy*: a block with space for more elements | starts at the offset `at` | the number of elements |
+| 1 | *exact*: a block with exactly these elements | starts at the offset `at - 1` | the number of elements |
+| 2 or 6 | *in place*: a string of 1 to 7 characters | in the handle itself | see below |
 
-An inline string uses all 12 bytes as bytes: byte 0 is `2 + 4 * length`, the characters start at byte 1, and all bytes behind
-them are 0. So the last characters of a long one lie where other heads have their size, and the last byte is always 0.
+A string in place uses all 8 bytes as bytes: byte 0 is `2 + 4 * length`, the characters start at byte 1, and all bytes behind
+them are 0. So the last characters of a long one lie where other handles have their size.
 
-The elements of a string are its characters, of which the size does not count the 0 that always follows them. Characters can
-have any value, also 0. The elements of a map are its entries.
+The elements of a string are its characters. They can have any value, also 0, and nothing marks their end. The elements of a map
+are its entries.
 
 | Block of | Bytes, in this order |
 | --- | --- |
-| an exact string | characters, one 0, filled up to a multiple of 8 |
-| any other exact container | elements, filled up to a multiple of 8 |
-| a roomy container | `front` bytes that only [maps](#maps) have; a *room*, which is a `u32` capacity and a `u32` that is 0 for all but maps; then capacity times the size of an element, filled up to a multiple of 8 |
+| an exact string or vector | elements, filled up to a multiple of 8 |
+| a roomy string or vector | a *room*: a `u32` capacity and a `u32` that is 0; then capacity times the size of an element, filled up to a multiple of 8 |
+| a map | see [Maps](#maps) |
 
-The capacity counts elements. For a string it counts bytes, is a multiple of 8, and includes the final 0. The head points to the
-first element, so in a roomy block to the place behind the room. A 32-bit host writes the whole 64 bits of the word too.
+The capacity counts elements. For a string it is a multiple of 8. `at` leads to the first element, so in a roomy block to the
+place behind the room.
 
-- **B1** A head has one of the four forms. State 2 is only for strings, its length is 1 to 10, and what is behind the characters
-  is 0. In state 0 all 12 bytes are 0.
+- **B1** A handle has one of the four forms. Only a string can be in place, its length is then 1 to 7, and what is behind the
+  characters is 0. In an empty one all 8 bytes are 0.
 - **B2** Every block lies behind the root and inside the message, starts at a multiple of 8, and shares no byte with another
   block.
-- **B3** An exact block of a vector or a map has at least one element.
-- **B4** The capacity of a roomy block is not less than the size; for a string not less than the size + 1.
-- **B5** The character behind the last one of a string is 0.
+- **B3** An exact block has at least one element.
+- **B4** The capacity of a roomy block is not less than the size, and not 0.
 
 ## Maps
 
@@ -110,86 +105,73 @@ The keys of a map are all different. Their order is:
   first;
 - records by their first different field, in the order of the fields.
 
-**In an exact block the entries stand in ascending order of their keys.** The same holds for a roomy block whose room does not
-say otherwise.
+The block of a map has an array with the keys, in ascending order, and behind it another one with the values. A value *stays* if
+its type contains a string, a vector or a map, or has more than 32 bytes: when keys come or go, such a value keeps its place. For
+that a roomy block has a third array between the two, with the *place* of the value of each key: a `u32`, the distance from the
+first value to this one in bytes.
 
-A map whose *values* contain a string, a vector or a map can have its entries in any order. Then *signposts* in front of the
-room say which one comes first. A signpost is a copy of the key and a `u32`, the distance from the first entry to this one in
-bytes. The copy is
+| Block | Bytes, in this order. Each array is filled up to a multiple of 8 |
+| --- | --- |
+| exact | keys, values: as many as there are entries |
+| roomy, the values do not stay | room; keys, values: as many as the capacity says |
+| roomy, the values stay | room; keys, places, values: as many as the capacity says |
 
-- for a string its first 8 characters, with zeros behind a shorter one,
-- for any other key its bytes, with zeros up to a multiple of 4.
+`at` leads to the first key. The second number of the room, `free`, says whether the places are in use:
 
-So a signpost has `S = 4 + 8` or `S = 4 + (size of the key rounded up to a multiple of 4)` bytes. Signpost 0, that of the
-smallest key, ends where the room starts; signpost `i` starts `(i + 1) * S` bytes in front of the room.
+| `free` | |
+| --- | --- |
+| 0 | They are not: value `i` belongs to key `i`, and nothing is said about the bytes in the places. It is always so in a map whose values do not stay |
+| 1 | They are, and the first `size` values all belong to a key |
+| `2 * i + 3` | They are, and value `i` is a *hole*: it belongs to no key. Its first 4 bytes have a number like this one, for the next hole, or 1 if there is none |
 
-The second number of the room of a map is `front + in_use`. `front` is 0, or `up8(capacity * S)`: the bytes in front of the room
-that belong to the block. If `in_use` is 0, the entries are in order, and nothing is said about the bytes in `front`. If it is
-1, the signposts give the order.
+- **P1** `free` is 0 in a map whose values do not stay.
+- **P2** With places in use the first `size` of them lead to different values, each at a multiple of the size of a value. These
+  values and the holes together are the first ones of the array, without a gap.
+- **P3** The keys ascend.
 
-- **S1** Only a map whose values contain a string, a vector or a map has a second number that is not 0, and then `front` is
-  `up8(capacity * S)`.
-- **S2** With `in_use` the first `size` signposts lead to `size` different entries, each at a multiple of the entry size
-  and among the first `size` ones, and each copy is that of the key of its entry.
-- **S3** The keys ascend: from entry to entry, or with `in_use` from signpost to signpost.
-
-A block of an `XMap<std::uint16_t, XString>` with place for 4 entries and the keys 7, 3 and 5, in the order in which they came.
-The entries have 16 bytes, the signposts 8:
+A block of an `XMap<std::uint16_t, XString>` with a capacity of 4, into which the keys 7, 3 and 5 came in this order:
 
 ```text
- 0   00 00 00 00 00 00 00 00                            place for signpost 3
- 8   07 00 00 00 00 00 00 00                            signpost 2: key 7, entry at 0
-16   05 00 00 00 20 00 00 00                            signpost 1: key 5, entry at 32
-24   03 00 00 00 10 00 00 00                            signpost 0: key 3, entry at 16
-32   04 00 00 00 21 00 00 00                            room: capacity 4, front 32, in use
-40   07 00 00 00 16 73 65 76 65 6e 00 00 00 00 00 00    entry 7: "seven". The head of the map points here
-56   03 00 00 00 16 74 68 72 65 65 00 00 00 00 00 00    entry 3: "three"
-72   05 00 00 00 12 66 69 76 65 00 00 00 00 00 00 00    entry 5: "five"
-88   00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00    place for entry 3
+ 0   04 00 00 00 01 00 00 00    room: capacity 4, places in use, no hole
+ 8   03 00 05 00 07 00 00 00    keys: 3, 5, 7, and space for one. The handle of the map leads here
+16   08 00 00 00 10 00 00 00    places: of key 3 at 8, of key 5 at 16
+24   00 00 00 00 00 00 00 00    of key 7 at 0, and space for one
+32   16 73 65 76 65 6e 00 00    values: "seven"
+40   16 74 68 72 65 65 00 00    "three"
+48   12 66 69 76 65 00 00 00    "five"
+56   00 00 00 00 00 00 00 00    space for one
 ```
 
-## Free blocks
+When key 5 goes, value 2 becomes a hole: `free` is 7, the keys are 3, 7, the places 8, 0, and the bytes at 48 start with
+`01 00 00 00`.
 
-An image can contain blocks that nothing points to any more. `dead` is the number of their bytes:
+## Dead blocks
 
-- **F1** 32, `up8(size of the root)`, the bytes of all blocks in use, and `dead` add up to `used`.
+An image can contain blocks that nothing leads to any more. `dead` is the number of their bytes as far as the sender has counted
+them, which does not have to be all.
 
-Those of up to 512 bytes can stand in *chains*, one chain for each size, so that whoever changes the image next finds them. Not
-every free block has to be in a chain. The first 8 bytes of a block in a chain are a `u64`:
-
-| Bits | |
-| --- | --- |
-| 0 to 27 | the next block of this chain, as its offset / 8, or 0 |
-| 28 to 55 | only in the first block of a chain: the first block of the next chain, as its offset / 8, or 0 |
-| 56 to 63 | only in the first block of a chain: the size of its blocks / 8, minus 1 |
-
-`free` in the header leads to the first block of the first chain.
-
-- **F2** From chain to chain the size of the blocks grows. In every block but the first one of a chain the bits from 28 on are 0.
-- **F3** The blocks of the chains lie behind the root and inside the message, are not in use, share no byte, and each stands in
-  one chain only once.
+- **F1** 32, `up8(size of the root)`, the bytes of all blocks in use, and `dead` add up to no more than `used`.
 
 ## The two forms
 
 An **image** is the memory of a buffer, as `borrow()` gives it. All rules above hold. Its blocks stand in any order, roomy or
-exact, with free blocks between them, and a string of up to 10 characters, also an empty one, can lie in a block. The same
+exact, with dead blocks between them, and a string of up to 7 characters, also an empty one, can lie in a roomy block. The same
 content has many images, and a receiver must not expect a certain one.
 
-A **compact message** is what `pack()` writes. For one content there is exactly one, except for the padding in records of the
-program and the bytes of an `XSpare`, which are copied. So compact messages without padding can be compared, hashed and
-signed as bytes. In addition to M1 to M3 and B1 to S3 holds:
+A **compact message** is what `pack()` writes. For one content there is exactly one, except for the padding in records and the
+bytes of an `XSpare`, which are copied. So compact messages without padding can be compared, hashed and signed as bytes. In
+addition to M1 to M3, B1 to B3 and P3 holds:
 
 - **C1** The flags are `CLEAN` alone; `dead`, `free` and `reserved` are 0.
-- **C2** Every byte that is not content is 0: behind the root, behind the last element of each block, behind the characters of a
-  string.
-- **C3** All blocks are exact. A string has a block only if it has more than 10 characters.
+- **C2** Every byte that is not content is 0: behind the root, and behind the elements, the keys and the values of each block.
+- **C3** All blocks are exact. A string has a block only if it has more than 7 characters.
 - **C4** The blocks stand one behind the other without a gap, in the order of this walk, and the last one ends the message:
 
 ```text
 place(record):    for each field in order, elements of a std::array one by one, the value of an XOptional that has one:
                       a record:                  place(it)
                       a container with a block:  put the block at the end of what was written
-                                                 for each element in order, for an entry its key and then its value:
+                                                 for each element in order, of a map first all keys and then all values:
                                                      place(it)
 ```
 
@@ -198,21 +180,21 @@ place(record):    for each field in order, elements of a std::array one by one, 
 - **C5** Every `bool` and the byte of every `XOptional` that says whether there is a value is 0 or 1. An `XOptional` without a
   value is 0 as a whole. The bytes behind that byte are 0 in every one.
 
-C5 holds in images too. In a compact message every head has only one right value, so a receiver can check the place of a block
-with one comparison.
+In images the first sentence of C5 holds too, and the value of an `XOptional` without a value has no handle but empty ones. In a
+compact message every handle has only one right value, so a receiver can check the place of a block with one comparison.
 
 ### What a receiver has to check
 
 From a sender that is not trusted a receiver takes compact messages only, and refuses every message that breaks one of the rules
-M1 to M3, R1, B1 to B5, S3 or C1 to C5. It may take a message that it only reads after a smaller check: that all blocks are
-exact and lie inside the message, that together they have no more bytes than it, and M1 to M3, B1, B5 and the first sentence of
-C5. Then nothing outside the message is read and no walk takes long, but blocks can overlap and keys can be out of order.
+M1 to M3, B1 to B3, P3 or C1 to C5. It may take a message that it only reads after a smaller check: that all blocks are exact and
+lie inside the message, that together they have no more bytes than it, and M1 to M3, B1 and the first sentence of C5. Then nothing
+outside the message is read and no walk takes long, but blocks can overlap and keys can be out of order.
 
 From a trusted sender a receiver takes both forms, and has to check no more than M1 to M3. It takes every image that follows the
 rules, whichever sizes, places and orders the sender has chosen. A receiver of a type that is marked for players lays out an
 image without `CLEAN` again before it sends it on.
 
-Nobody checks the value of an enum, the bytes of an `XSpare`, padding in the records of a program, or whether text is UTF-8.
+Nobody checks the value of an enum, the bytes of an `XSpare`, padding in records, or whether text is UTF-8.
 
 ### An example
 
@@ -220,31 +202,33 @@ Nobody checks the value of an enum, the bytes of an `XSpare`, padding in the rec
 struct Unit {
     std::uint32_t id;                                    // at 0
     xbuffer::XString name;                               // at 4
-    xbuffer::XVector<std::uint16_t> path;                // at 16
-    xbuffer::XMap<std::uint8_t, xbuffer::XString> notes; // at 28, entries of 16 bytes
-    xbuffer::XOptional<std::uint32_t> target;            // at 40, 8 bytes
-};                                                       // 48 bytes
-XBUFFER_MESSAGE(Unit, "example.Unit")                    // fingerprint 0xaefb138b3023c1ca
+    xbuffer::XVector<std::uint16_t> path;                // at 12
+    xbuffer::XMap<std::uint8_t, xbuffer::XString> notes; // at 20
+    xbuffer::XOptional<std::uint32_t> target;            // at 28, 8 bytes
+};                                                       // 36 bytes
+XBUFFER_MESSAGE(Unit, "example.Unit")                    // fingerprint 0xa6d75e8e5c4560fd
 ```
 
 The compact message for the id 7, the name "Ada", the path 1, 2, 768, the notes 1: "short" and 2: "a note that is long", and the
 target 9:
 
 ```text
-  0  58 42 01 01                                        X B, version 1, CLEAN
-  4  90 00 00 00                                        144 bytes
-  8  ca c1 23 30 8b 13 fb ae                            the fingerprint
+  0  58 4f 01 01                                        X O, version 1, CLEAN
+  4  80 00 00 00                                        128 bytes
+  8  fd 60 45 5c 8e 5e d7 a6                            the fingerprint
  16  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00    dead, free, reserved
  32  07 00 00 00                                        id
- 36  0e 41 64 61 00 00 00 00 00 00 00 00                name: 2 + 4 * 3, "Ada"
- 48  21 00 00 00 00 00 00 00 03 00 00 00                path: 32 bytes on, exact; 3 elements
- 60  1d 00 00 00 00 00 00 00 02 00 00 00                notes: 28 bytes on, exact; 2 entries
- 72  09 00 00 00 01 00 00 00                            target: 9, there is a value
- 80  01 00 02 00 00 03 00 00                            block of path
- 88  01 00 00 00 16 73 68 6f 72 74 00 00 00 00 00 00    block of notes: 1, "short"
-104  02 00 00 00 0d 00 00 00 00 00 00 00 13 00 00 00    2, 12 bytes on, exact; 19 characters
-120  61 20 6e 6f 74 65 20 74 68 61 74 20 69 73 20 6c    block of the second note: "a note that is l"
-136  6f 6e 67 00 00 00 00 00                            "ong", 0
+ 36  0e 41 64 61 00 00 00 00                            name: 2 + 4 * 3, "Ada"
+ 44  49 00 00 00 03 00 00 00                            path: at 72, exact; 3 elements
+ 52  51 00 00 00 02 00 00 00                            notes: at 80, exact; 2 entries
+ 60  09 00 00 00 01 00 00 00                            target: 9, there is a value
+ 68  00 00 00 00                                        behind the root
+ 72  01 00 02 00 00 03 00 00                            block of path
+ 80  01 02 00 00 00 00 00 00                            block of notes: the keys 1, 2
+ 88  16 73 68 6f 72 74 00 00                            the values: "short"
+ 96  69 00 00 00 13 00 00 00                            at 104, exact; 19 characters
+104  61 20 6e 6f 74 65 20 74 68 61 74 20 69 73 20 6c    block of the second note: "a note that is l"
+120  6f 6e 67 00 00 00 00 00                            "ong"
 ```
 
 ## Versions of a record
@@ -276,7 +260,7 @@ The record `{x i32, y i32, safe bool, level u8, rest XSpare<2>}` with the messag
 added by its second version, and the values -1, 2, true and 4:
 
 ```text
- 0  58 46 01 00 0c 00 00 00 fc 07 1f d0 4e de ee 29
+ 0  58 46 01 00 0c 00 00 00 13 3d 04 31 63 9b de 65
 16  ff ff ff ff 02 00 00 00 01 04 00 00
 ```
 
@@ -322,10 +306,10 @@ The hello of a program with the message above and the one before it:
 ```text
  0  58 48 01 01 02 00 00 00                                   X H, versions 1 and 1, two messages
  8  0d 65 78 61 6d 70 6c 65 2e 50 6c 61 63 65                 example.Place
-22  fc 07 1f d0 4e de ee 29                                   its fingerprint
+22  13 3d 04 31 63 9b de 65                                   its fingerprint
 30  01 00 00 00 5d c5 e0 46 84 e7 03 e8                       one added field: level
 42  0c 65 78 61 6d 70 6c 65 2e 55 6e 69 74                    example.Unit
-55  ca c1 23 30 8b 13 fb ae                                   its fingerprint
+55  fd 60 45 5c 8e 5e d7 a6                                   its fingerprint
 63  00 00 00 00                                               no added field
 ```
 
@@ -373,18 +357,6 @@ bytes    those that the masks name, of the first word, then of the second one, a
 - If `words` is 0, no masks follow but all 64 bytes of the block. A sender writes it so when masks and bytes would take 64 bytes
   or more.
 - The bytes are those of the new image. A mask of 0 changes nothing; no sender writes it.
-- Five masks have another meaning. Many heads can change the sign of their distance at once, which inverts most of its
-  bytes. So these masks say which bytes follow, always as many as they have bits, and which others are inverted:
-
-| Mask | Bytes that follow | Bytes that are inverted |
-| --- | --- | --- |
-| `0x81` | `0x03` | `0xfc` |
-| `0x83` | `0x07` | `0xf8` |
-| `0x90` | `0x30` | `0xc0` |
-| `0x91` | `0x31` | `0xc0` |
-| `0x82` | `0x30` | `0x0f` |
-
-  If exactly the bytes of one of these masks changed, the sender sets bit 6 in addition, so a byte follows that did not change.
 
 - **D1** The mark and the version are right, no other flag is set, `WHOLE` comes with `SIZE`, and with the fingerprint of the
   type.
@@ -402,7 +374,7 @@ A receiver has the message of the example above, and the second number of the pa
  4  a1 31 40 3f 59 2a 29 b6        the stream
 12  01                             frame 1
 13  02                             one block did not change, none follows
-14  04                             word 2, bytes 80 to 87 of the image
+14  02                             word 1, bytes 72 to 79 of the image
 15  0c                             its bytes 2 and 3
 16  05 04
 ```
@@ -411,7 +383,7 @@ A receiver has the message of the example above, and the second number of the pa
 
 These can change without another version, because every reader of version 1 already takes the result:
 
-- where a sender puts its blocks, when it leaves room and how much, which free blocks it chains, when a map gets signposts;
+- where a sender puts its blocks, when it leaves room and how much, when a map uses its places, which dead bytes it counts;
 - which blocks of an image a delta names, as long as the image is right afterwards;
 - new kinds of fields with new numbers in the fingerprint: no older program has a type with this fingerprint.
 
@@ -421,5 +393,4 @@ The flags and the 8 bytes that are reserved get a meaning only with a new versio
 does not know, and never tries to read it.
 
 The compact message of a content is part of the format. A program that packs the same content into other bytes is wrong, even if
-every receiver can read them. In [tests/format/samples](../tests/format/samples) are messages, images, frames and hellos that
-every later version of the library has to read, and compact messages that it has to write again byte for byte.
+every receiver can read them.

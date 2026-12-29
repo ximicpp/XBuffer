@@ -1,5 +1,5 @@
 // The core of XBuffer: messages that lie in memory the way they are sent.
-// docs/API.md describes the interface. The extensions are in xbuffer/ext/, one header each.
+// docs/DESIGN.md describes this version. The extensions are in xbuffer/ext/, one header each.
 #pragma once
 
 #include <xbuffer/buffer.hpp>

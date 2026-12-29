@@ -4,10 +4,12 @@ include(CMakePackageConfigHelpers)
 set(XBUFFER_PACKAGE_DIR "${CMAKE_INSTALL_LIBDIR}/cmake/XBuffer")
 
 install(DIRECTORY "${PROJECT_SOURCE_DIR}/include/xbuffer" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
-    FILES_MATCHING PATTERN "*.hpp")
+    FILES_MATCHING PATTERN "*.hpp" PATTERN "ext" EXCLUDE)
+foreach(extension IN LISTS XBUFFER_EXTENSIONS)
+    install(FILES "${PROJECT_SOURCE_DIR}/include/xbuffer/ext/${extension}.hpp"
+        DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/xbuffer/ext")
+endforeach()
 install(FILES "${PROJECT_SOURCE_DIR}/LICENSE" DESTINATION "${CMAKE_INSTALL_DATADIR}/XBuffer")
-install(DIRECTORY "${PROJECT_SOURCE_DIR}/contrib/debugger" DESTINATION "${CMAKE_INSTALL_DATADIR}/XBuffer"
-    PATTERN "__pycache__" EXCLUDE)
 target_include_directories(XBuffer_CORE INTERFACE "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
 install(TARGETS ${XBUFFER_TARGETS} EXPORT XBufferTargets)
 install(EXPORT XBufferTargets NAMESPACE XBuffer:: DESTINATION "${XBUFFER_PACKAGE_DIR}")

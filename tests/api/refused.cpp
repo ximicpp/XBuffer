@@ -1,20 +1,12 @@
 // What must not compile. Each case is one build with -DCASE_<name>; CMakeLists.txt has the error it must print.
 // -DCASE_none builds, which shows that the other cases fail for their reason only.
-#ifdef CASE_without_big_endian
-#undef XBUFFER_BIG_ENDIAN
-#endif
-#include <xbuffer/ext/delta.hpp>
 #include <xbuffer/ext/evolution.hpp>
-#include <xbuffer/ext/fixed.hpp>
-#include <xbuffer/ext/transact.hpp>
 #include <xbuffer/xbuffer.hpp>
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <span>
 #include <string>
-#include <string_view>
 
 using namespace xbuffer;
 
@@ -27,9 +19,10 @@ struct Unit {
     std::int64_t gold;
     XVector<Hero> heroes;
     XMap<std::uint32_t, std::int32_t> items;
+    XOptional<Hero> captain;
 };
 XBUFFER_RECORD(Hero, id, name)
-XBUFFER_RECORD(Unit, id, gold, heroes, items)
+XBUFFER_RECORD(Unit, id, gold, heroes, items, captain)
 XBUFFER_MESSAGE(Unit, "test.Unit")
 
 #ifdef CASE_float_key
@@ -237,7 +230,7 @@ XBUFFER_EVOLVES(Padded2, Padded1)
 #ifdef CASE_evolved_container
 struct WithoutName {
     std::uint32_t attack;
-    XSpare<20> spare;
+    XSpare<16> spare;
     std::uint32_t last;
 };
 struct WithName {
@@ -271,21 +264,6 @@ struct GapInside {
 XBUFFER_RECORD(Part, number, kind)
 XBUFFER_RECORD(GapInside, attack, parts)
 XBUFFER_EVOLVES(GapInside, Stats1)
-#endif
-
-#ifdef CASE_fixed_container
-std::size_t write_hero(std::span<std::byte> out, const Hero& hero) { return write_fixed(out, hero); }
-#endif
-#ifdef CASE_fixed_no_message
-std::size_t write_stats(std::span<std::byte> out, const Stats1& stats) { return write_fixed(out, stats); }
-#endif
-#ifdef CASE_fixed_on_big_endian
-XBUFFER_MESSAGE(Stats1, "test.Stats")
-std::size_t write_stats(std::span<std::byte> out, const Stats1& stats) { return write_fixed(out, stats); }
-#endif
-#ifdef CASE_fixed_temporary
-XBUFFER_MESSAGE(Stats1, "test.Stats")
-const Stats1* view_stats() { return view_fixed<XLink::trusted, Stats1>(std::string("bytes")); }
 #endif
 
 #ifdef CASE_missing_field
@@ -444,75 +422,79 @@ XBUFFER_MESSAGE(DefaultAtRunTime, "test.DefaultAtRunTime")
 XBuffer<DefaultAtRunTime> default_at_run_time;
 #endif
 
-void use(XBuffer<Unit>& unit, const XBuffer<Unit>& constant, const XReceiver<XLink::trusted>& receiver,
-         XDeltaSender<Unit>& sender, std::string& text) {
+void use(XBuffer<Unit>& unit, const XBuffer<Unit>& constant, const XReceiver<XLink::trusted>& receiver, std::string& text) {
 #ifdef CASE_none
-    (void)unit.edit([](Unit& u) { u.heroes[0] = u.heroes[1]; });
-    (void)transact(unit, [](const Unit& u, XWriter& w) { return (w.write(u.gold) -= 1) >= 0; });
-    text = unit.read([](const Unit& u) { return std::string(u.heroes[0].name); });
+    unit[unit->heroes].push_back(unit[unit->heroes].extract(unit[unit->heroes].begin()));
+    unit[unit->heroes].erase(unit[unit->heroes].begin());
+    unit[unit->items].begin()->second = 3;
+    unit[unit->captain].emplace();
+    text = constant[constant[constant->heroes][0].name];
+    (void)unit.borrow();
     (void)constant.pack(text);
     (void)receiver.view<Unit>(text);
-    (void)sender.next(unit, text);
 #endif
 #ifdef CASE_copy_out
-    (void)unit.edit([](Unit& u) { Hero hero = u.heroes[0]; (void)hero; });
+    const Hero hero = unit[unit->heroes][0];
 #endif
 #ifdef CASE_copy_string
-    (void)unit.edit([](Unit& u) { auto name = u.heroes[0].name; (void)name; });
+    const auto name = unit[unit->heroes][0].name;
+#endif
+#ifdef CASE_copy_record
+    unit[unit->heroes][0] = unit[unit->heroes][1];
+#endif
+#ifdef CASE_push_record
+    unit[unit->heroes].push_back(Hero{});
+#endif
+#ifdef CASE_copy_list
+    unit[unit->heroes] = unit[unit->heroes];
 #endif
 #ifdef CASE_copy_buffer
     XBuffer<Unit> other = constant;
 #endif
-#ifdef CASE_copy_sender
-    XDeltaSender<Unit> other = sender;
+#ifdef CASE_text_without_buffer
+    unit[unit->heroes][0].name = "Ada";
 #endif
-#ifdef CASE_edit_result
-    (void)unit.edit([](Unit& u) { return u.id != 0; });
+#ifdef CASE_optional_without_buffer
+    unit->captain.emplace();
 #endif
-#ifdef CASE_read_view
-    (void)unit.read([](const Unit& u) { return u.heroes[0].name.view(); });
+#ifdef CASE_const_number
+    constant->gold = 5;
 #endif
-#ifdef CASE_read_pointer
-    (void)unit.read([](const Unit& u) { return u.heroes.begin(); });
+#ifdef CASE_const_text
+    constant[constant[constant->heroes][0].name] = "Ada";
 #endif
-#ifdef CASE_read_iterator
-    (void)unit.read([](const Unit& u) { return u.items.begin(); });
+#ifdef CASE_const_list_assigned
+    constant[constant->heroes] = {};
 #endif
-#ifdef CASE_read_reference
-    (void)unit.read([](const Unit& u) -> const Hero& { return u.heroes[0]; });
+#ifdef CASE_const_list
+    constant[constant->heroes].emplace_back();
 #endif
-#ifdef CASE_read_writes
-    unit.read([](const Unit& u) { u.items[3] = 1; });
+#ifdef CASE_const_element
+    constant[constant->heroes][0].id = 1;
+#endif
+#ifdef CASE_const_map
+    constant[constant->items][3] = 1;
+#endif
+#ifdef CASE_const_value
+    constant[constant->items].begin()->second = 1;
 #endif
 #ifdef CASE_const_borrow
     (void)constant.borrow();
-#endif
-#ifdef CASE_const_edit
-    (void)constant.edit([](Unit&) {});
 #endif
 #ifdef CASE_temporary_view
     (void)receiver.view<Unit>(std::string("bytes"));
 #endif
 #ifdef CASE_erase_index
-    (void)unit.edit([](Unit& u) { u.heroes.erase(0); });
+    unit[unit->heroes].erase(0);
 #endif
 #ifdef CASE_const_key
-    (void)unit.edit([](Unit& u) { u.items.begin()->first = 3; });
-#endif
-#ifdef CASE_transact_undeclared
-    (void)transact(unit, [](const Unit& u, XWriter&) { u.gold -= 1; return true; });
-#endif
-#ifdef CASE_transact_result
-    (void)transact(unit, [](const Unit& u, XWriter& w) { w.write(u.gold) -= 1; });
-#endif
-#ifdef CASE_transact_temporary
-    (void)transact(unit, [](const Unit& u, XWriter& w) { w.write(u.gold - 1); return true; });
-#endif
-#ifdef CASE_transact_erase_index
-    (void)transact(unit, [](const Unit& u, XWriter& w) { w.erase(u.heroes, 0); return true; });
+    unit[unit->items].begin()->first = 3;
 #endif
 #ifdef CASE_ignored_status
-    unit.edit([](Unit& u) { u.id = 1; });
+    unit.copy_from(constant);
 #endif
-    (void)unit, (void)constant, (void)receiver, (void)sender, (void)text;
+#ifdef CASE_ignored_element
+    unit[unit->heroes].extract(unit[unit->heroes].begin());
+#endif
+    (void)unit, (void)constant, (void)receiver, (void)text;
 }

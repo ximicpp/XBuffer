@@ -5,8 +5,9 @@ a C++ core, and for servers that spend most of their time on passing whole messa
 **handle**: where its content starts, counted from the beginning of the message, and how long it is. The version on
 `rewrite/core` stays as it is; the two are developed side by side and their messages are different.
 
-Until a part of the [plan](#13-the-plan) has replaced it, everything else in this branch, the library, its tests and the other
-documents, is still the version of `rewrite/core`. [explore/offsets](../explore/offsets/README.md) has the prototype that this
+The core, [FORMAT.md](FORMAT.md) and [FINGERPRINT.md](FINGERPRINT.md) are those of this version. Until its part of the
+[plan](#13-the-plan) has replaced it, everything else in this branch, the extensions, C#, tests, examples and the other documents,
+is still what `rewrite/core` has, and is not built. [explore/offsets](../explore/offsets/README.md) has the prototype that this
 design was tried with, and all measurements behind it.
 
 ## 1. What it has to do
@@ -111,12 +112,13 @@ using var world = XBuffer<World>.Attach(game_world());
 
 ## 3. The bytes
 
-Little-endian. Offsets count from the first byte of the message. Everything that this section does not mention is as in
-[FORMAT.md](FORMAT.md): records and padding (R1), numbers, `bool`, `std::array`, `XSpare`, fixed messages, the hello. Part 1
-rewrites that document for this version.
+Little-endian. Offsets count from the first byte of the message. [FORMAT.md](FORMAT.md) defines every byte; this section has what
+is new and why. Records, numbers, `bool`, `std::array`, `XSpare`, fixed messages, the hello and the frames of deltas are as on
+`rewrite/core`, but for five special masks in a frame, which were for distances that change their sign.
 
-**Header**, 32 bytes, with the fields of `rewrite/core`. The mark is `X` `O`, the version 1, and the fingerprint starts from
-another number, so each version refuses the messages of the other one as `wrong_type`. `free` is always 0.
+**Header**, 32 bytes, with the fields of `rewrite/core`. The mark is `X` `O` and the version 1. The hash of the fingerprint begins
+with the mark, so each version refuses the messages of the other one as `wrong_type`, also fixed messages and whole frames, whose
+own marks are the same. `free` is always 0, and `dead` counts only what the sender knows of.
 
 **Handle**, 8 bytes, alignment 4: `u32 at`, `u32 size`. It is the whole of an `XString`, `XVector` or `XMap` in a record. The
 content lies in a block, which starts at a multiple of 8 and has a multiple of 8 bytes. That leaves the three lowest bits of
@@ -182,10 +184,12 @@ read, so its first fields are fixed, in this order (offsets for 64-bit hosts):
 | 36 | `stamp` | what a view compares, see [section 6](#6-c-sharp), or 0 while somebody watches |
 | 40 | `current` | the number of the views that are valid. It counts on when the object is used for another message, and is never 0 |
 | 44 | `enter` | 0, or the reason why the next one who wants to change something has to [come in](#coming-in) first |
-| 48 | `interface` | `u64`: the version of what the languages share, the size of the whole object, and whether AddressSanitizer is on |
+| 48 | `version` | `u64`: the version of what the languages share, the size of the whole object, and whether AddressSanitizer is on |
+
+A 32-bit host has the same fields, with 4 bytes for each address.
 
 `XBuffer<T>` adds no member to `XSpace`, which a `static_assert` checks, and the object has the same layout with every setting
-of a build: `interface` stands for all of it, for both sides change the ends, chains and limits behind the fields above as well.
+of a build: `version` stands for all of it, for both sides change the ends, chains and limits behind the fields above as well.
 
 **Pieces.** The first piece holds the message. When it is full, a new piece continues the offsets; no block is moved and no
 reference ends. A new piece is as large as twice the message so far, or as the block that needs it plus 1 KB. `borrow()` puts
@@ -265,7 +269,8 @@ All of them were measured, and none is obvious from the source:
 `buffer[field]` returns an *access*: two addresses, that of the space and that of the field. It is meant for one expression or
 one loop. Accesses have the member functions that the containers have on `rewrite/core`, with the same names and the same
 meaning ([API.md](API.md#containers)), also when an argument is an element or a part of the container itself: the old block is
-given back after the last read. `buffer[text]` of a constant one is a `std::string_view`, `buffer[list]` a `std::span`.
+given back after the last read. `buffer[text]` of a constant one is a `std::string_view`, `buffer[list]` a `std::span`,
+and `buffer[map]` an `XMapView`. These results are `const`, or `constant[text] = "Ada"` would compile and change nothing.
 
 | Instead of | |
 | --- | --- |
@@ -287,12 +292,14 @@ given back after the last read. `buffer[text]` of a constant one is a `std::stri
 ### Records outside of a message
 
 A record of a message can be sorted, swapped and moved within its message: its handles stay right, because offsets count from
-the message. `extract()` returns an `XTaken<T>`, which holds the record and knows the message it came from:
+the message. `extract()` of a record with containers returns an `XTaken<T>`, which holds the record and knows the message it came
+from:
 
-- `push_back()`, `insert()` and `emplace()` of the same message move it in, those of another message copy its content and give
+- `push_back()` and `insert()` of the same message move it in, those of another message copy its content and give
   the blocks back where they came from. So `bob[bob->units].push_back(alice[alice->units].extract(it))` is a trade between two
   players.
 - If it is dropped, its blocks go back to its message.
+- After a call of rule 1 it can only be dropped. Putting it into a list then ends the program.
 - There is no `push_back(T&&)` for records with containers: `emplace_back()` makes one in its place.
 
 ### When references end
@@ -309,7 +316,7 @@ This is the whole rule, for C++, C# and Python:
 
 ### Coming in
 
-Whoever wants to change something starts at the root: `buffer->`, `buffer.root()`, in C# `Root`. References do not outlive a
+Whoever wants to change something starts at the root: `buffer->`, `*buffer`, in C# `Root`. References do not outlive a
 call of rule 1, so this is the one place where a change can be noticed before it happens. The way to a root that is not constant
 looks at `enter`, one comparison, and if it is not 0 a function runs first:
 
@@ -438,7 +445,7 @@ something saves the whole message once; its changes are undone with those of C#.
 ## 7. C++ and C#: one message
 
 `XShared<T>` is an `XBuffer<T>` whose object lies in memory that is never given back to the system; `address()` is that of its
-control block. `XBuffer<T>.Attach(address)` compares `interface` and the fingerprint and throws if they differ. The other way
+control block. `XBuffer<T>.Attach(address)` compares `version` and the fingerprint and throws if they differ. The other way
 round, `XBuffer<World>::from(control)` reaches in C++ a message that C# owns, or returns null.
 
 There is no copy, no message between the two and nothing to synchronize: both use the same object, and no state is kept twice.
@@ -494,7 +501,7 @@ What a server does with a message that it receives, changes a little and sends o
 | Handshake, evolution, fixed messages, reflection | taken over; they work on types and not on content |
 | `transact(buffer, f)` | the function gets `const T&` and an `XWriter`. Numbers are named first, as on `rewrite/core`: `w.write(p.gold) -= price`. `w[...]` saves by itself what it changes, and an element before it gives a reference to it: `w[p.items][item] += 1`; a walk gives constants |
 | How it puts back | It saves old bytes with their addresses. While it is open no old block dies for good, none is extended where it is, dead blocks are not taken, and the end does not come back below where it was. So putting back is: the saved bytes in reverse order, the old end, the new pieces gone. The change number is the old one again |
-| `XDeltaSender<T>`, `XDeltaReceiver<T>` | as on `rewrite/core`, with the same frames, because [change numbers](#coming-in) work as there: `next()` skips an object that nobody has touched, compares only the named places after `XDeltaSender::transact()`, and the whole message after any other change; `apply()` returns `need_whole` if somebody else has changed the buffer |
+| `XDeltaSender<T>`, `XDeltaReceiver<T>` | as on `rewrite/core`, with [nearly the same frames](#3-the-bytes), because [change numbers](#coming-in) work as there: `next()` skips an object that nobody has touched, compares only the named places after `XDeltaSender::transact()`, and the whole message after any other change; `apply()` returns `need_whole` if somebody else has changed the buffer |
 
 ## 11. Speed
 
@@ -565,6 +572,9 @@ containers on this branch (`type`, `config`, `status`, `memory`, `layout`, `keys
   of section 11. It moves the tests that it needs itself.
 - Done: `tests/public` for buffers, containers, maps, receiving and damaged messages passes; every cell within its limit or
   decided; at most 7,000 lines, 800 in a file (5,000 should do). The prototype is removed.
+- Built so far: the first pull request. `space.hpp` has the control block, `content.hpp` and `message.hpp` what C# and Python will
+  call too, `string`, `vector`, `map`, `optional`, `buffer` and `receiver.hpp` the interface;
+  [calls.cpp](../tests/api/calls.cpp) uses all of it.
 
 **Part 2, tests and benchmarks.** Section 12 without C#, Python and platforms; `bench/core` and its limits; the reader of the
 format and its samples. Starts after the declarations and writes against them; what cannot run yet waits for part 1.

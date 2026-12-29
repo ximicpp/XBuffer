@@ -43,7 +43,7 @@ def record(old=None, **fields):
 def layout(kind):
     """Size and alignment."""
     if kind == "string" or kind[0] in ("vector", "map"):
-        return 12, 4
+        return 8, 4
     if isinstance(kind, str):
         return SCALARS[kind][1], SCALARS[kind][1]
     if kind[0] == "optional":
@@ -153,7 +153,7 @@ def main():
     if sys.argv[1:2] != ["--bytes"]:
         print("// Written by fingerprints.py: type, size of the record, fingerprint.")
     for example, (message, kind) in EXAMPLES.items():
-        data = text(message) + fields_of(kind)
+        data = b"XO" + text(message) + fields_of(kind)
         if sys.argv[1:2] != ["--bytes"]:
             print(f"EXAMPLE({example}, {layout(kind)[0]}, 0x{fnv1a(data):016x})")
         elif example in wanted:

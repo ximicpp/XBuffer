@@ -1,0 +1,253 @@
+// The memory of one message, and XSpace, the way to it. The first part of it is the control block that C++, C# and Python share.
+#pragma once
+
+#include <xbuffer/config.hpp>
+#include <xbuffer/format.hpp>
+#include <xbuffer/layout.hpp>
+#include <xbuffer/memory.hpp>
+#include <xbuffer/type.hpp>
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <string_view>
+#include <type_traits>
+
+namespace xbuffer {
+
+class XStringAccess;
+template <class T>
+class XVectorAccess;
+template <class K, class V>
+class XMapAccess;
+template <class K, class V>
+class XMapView;
+template <class T>
+class XOptionalAccess;
+
+namespace image {
+
+// ---------------------------------------------------------------- the control block
+
+// Types that no field of a record has, see Own.
+enum class Units : std::uint32_t {};    // bytes / 8
+enum class Stamp : std::uint32_t {};
+enum class Chains : std::uint64_t {};
+enum class Change : std::uint64_t {};
+enum class Enter : std::uint32_t {};    // a reason to come in first, see enter() below
+
+// The memory of a message is one piece, until it is full. Then another piece continues the offsets, so that no block moves and
+// no reference ends while a program changes the message; borrow() puts all of it into one again. An offset is looked for in the
+// first piece and then in the last one, which between them hold nearly everything that a program touches.
+//
+// A message that is only read has these 32 bytes too, with one piece: XView.
+struct Windows {
+    std::byte* first;      // the first piece: byte 0 of the message
+    std::byte* last;       // the last piece, or null while there is only one
+    Units first_units;     // bytes of the first piece / 8
+    Units last_from;       // the offset at which the last piece begins / 8, and its bytes / 8. Both 0 while there is only one
+    Units last_units;
+    Units room_first;      // first_units, or 0 while somebody watches: a push compares with this one
+};
+
+struct Watcher;
+struct Ledger;
+struct Piece;
+
+// What there is to a buffer besides its type. C# and Python read the fields up to `version`, at these places. The rest is only for
+// this library, in C++ and below C#, which changes the same messages with the same code: so all of it is the same with every
+// compiler and every setting of a build, and `version` stands for the whole.
+struct Space {
+    Windows windows;
+    Units room_last;               // last_units, or 0 while somebody watches
+    Stamp stamp;                   // what a view of C# compares with its own at each access: `current`, or 0 while somebody
+                                   // watches. No view has the stamp 0, so each access then goes its slow way
+    Stamp current;                 // the stamp of the views that are valid. Another one whenever all references end
+    Enter enter;                   // 0, or why somebody who wants to change something has to come in first
+    std::uint64_t version;         // SHARED_VERSION
+
+    Own end;                       // of the message so far: a new block goes here
+    Own room;                      // where the memory ends. 0: there is none, and `first` leads to the constant T{}
+    Own dead;                      // the bytes in blocks that are known to be no longer in use
+    Own lowest;                    // the end comes back only to here: blocks in front of it die where they are
+    Own limit;
+    Own held;                      // 1 inside a transaction, see hold() in message.hpp
+    Own drops_seen;                // `*drops` when what is in use was counted the last time
+    Chains chains;                 // which chains of dead blocks are not empty
+    Change change;                 // see change_of() in message.hpp
+    const Table* table;            // of the root
+    const MemoryFunctions* memory;
+    Watcher* watchers;             // the one that came last
+    Ledger* ledger;                // of a debug build, or null
+    Piece* pieces;                 // all but the first one, the last one first
+    void* owned;                   // the memory of the first piece, as it was taken
+    const std::atomic<std::uint32_t>* drops;   // `dropped` of the C++ side, or null
+    static constexpr std::uint32_t CHAIN_COUNT = 64;
+    Own heads[CHAIN_COUNT];        // the first block of each chain
+};
+static_assert(std::is_standard_layout_v<Space> && std::is_trivially_copyable_v<Space>);
+static_assert(offsetof(Windows, first) == 0 && offsetof(Windows, last) == sizeof(void*));
+static_assert(offsetof(Windows, first_units) == 2 * sizeof(void*) && offsetof(Windows, last_from) == 2 * sizeof(void*) + 4);
+static_assert(offsetof(Windows, last_units) == 2 * sizeof(void*) + 8 && offsetof(Windows, room_first) == 2 * sizeof(void*) + 12);
+static_assert(offsetof(Space, windows) == 0 && offsetof(Space, room_last) == 2 * sizeof(void*) + 16);
+static_assert(offsetof(Space, stamp) == 2 * sizeof(void*) + 20 && offsetof(Space, current) == 2 * sizeof(void*) + 24);
+static_assert(offsetof(Space, enter) == 2 * sizeof(void*) + 28 && offsetof(Space, version) == 2 * sizeof(void*) + 32);
+
+// Two libraries can change one message only if they have this number in common. The lowest byte is raised with every change of
+// Space, of a class that it points to, or of the bytes of a message. With AddressSanitizer the number is another one: code
+// without it does not know that dead blocks are poisoned.
+inline constexpr std::uint64_t SHARED_VERSION = 1 | std::uint64_t{sizeof(Space)} << 8 | std::uint64_t{XBUFFER_POISON} << 32;
+
+// ---------------------------------------------------------------- where things are
+
+// Each of these ends the program if the offset lies outside of the message: the handle belongs to another one.
+std::byte* at(const Windows& windows, std::uint32_t offset) noexcept;
+std::byte* content_of(const Windows& windows, const Handle& handle) noexcept;
+std::string_view text_of(const Windows& windows, const Handle& text) noexcept;
+
+// ---------------------------------------------------------------- blocks
+
+// A block of this many bytes, a multiple of 8: its offset. From the chain of its size, or from the end; adds a piece if need be.
+// In a message for players it is all zeros.
+std::uint32_t take(Space& space, std::uint32_t bytes);
+// A block that nobody uses any more, or the end of one.
+void give(Space& space, std::uint32_t offset, std::uint32_t bytes) noexcept;
+
+// Views of C# and references of C++ have all ended: a new stamp. The first step of every call that says so.
+void end_references(Space& space) noexcept;
+
+// ---------------------------------------------------------------- coming in
+
+// Every way to a root that is not constant begins here, and every reference that can change something begins at such a root. So
+// this is the one place where a change can be noticed before it happens, and a plain `world->gold = 5` stays plain.
+inline constexpr Enter FREE_TO_CHANGE{0};
+// There is no memory yet, and `first` leads to the constant message T{}. Takes memory.
+inline constexpr Enter EMPTY_BUFFER{1};
+// Nobody has come in since the content got its change number. Stores 0 and no more, so threads of C# that only read may all do it.
+inline constexpr Enter UNTOUCHED{2};
+// A transaction is open. Tells its watcher that every byte may change, because nobody sees what C++ writes after this.
+inline constexpr Enter HELD{3};
+
+void enter_slowly(Space& space);
+XBUFFER_INLINE void enter(Space& space) {
+    if (space.enter != FREE_TO_CHANGE) [[unlikely]] {
+        enter_slowly(space);
+    }
+}
+
+// ---------------------------------------------------------------- records outside of their message
+
+// `unit = Unit{}` leaves blocks that nobody uses and nobody has counted. The destructor of a container that still has a block
+// notes it here, for all messages of the program. borrow(), next() and tidy() of a buffer that somebody has changed since then
+// walk through the content once and count what is in use.
+inline constinit std::atomic<std::uint32_t> dropped{0};
+XBUFFER_COLD void note_drop() noexcept { dropped.fetch_add(1, std::memory_order_relaxed); }
+XBUFFER_INLINE constexpr void let_go(const Handle& container) noexcept {
+    if (container.in_block()) [[unlikely]] {
+        note_drop();
+    }
+}
+
+// ---------------------------------------------------------------- watching
+
+// Somebody who has to see what happens to the content: a transaction, the checks of C#, those of a debug build. While there is
+// one, `stamp`, `room_first` and `room_last` are 0. Then each access of a view and each push goes its slow way, in every
+// language, and the slow way calls these functions and then does what it was asked for. What gives back or shortens a block, or
+// writes a text into the block that it has, asks for `stamp` itself. What C++ writes into numbers calls nothing: see HELD.
+//
+// All of this is in every build: a release build of C++ can change a message that a debug build of C# watches.
+struct Watches {
+    // These bytes are about to change: a handle, a Room, elements that move, a text that is written over. Or a view of C# gives
+    // out a reference to them, with which the program can change them.
+    void (*writes)(Watcher& self, Space& space, std::byte* place, std::uint32_t bytes) noexcept;
+    // References to these bytes end: rule 2 in docs/DESIGN.md.
+    void (*ends)(Watcher& self, Space& space, std::byte* place, std::uint32_t bytes) noexcept;
+    void (*takes)(Watcher& self, Space& space, std::uint32_t offset, std::uint32_t bytes) noexcept;
+    // True: the watcher keeps the block for now. Nobody writes into it or takes it, and the watcher gives it back later itself.
+    bool (*gives)(Watcher& self, Space& space, std::uint32_t offset, std::uint32_t bytes) noexcept;
+};
+struct Watcher {
+    const Watches* calls;
+    Watcher* before = nullptr;
+};
+void watch(Space& space, Watcher& watcher) noexcept;
+void stop_watching(Space& space, Watcher& watcher) noexcept;   // the one that came last
+
+// What a debug build knows about the blocks of a message, to find the mistakes that docs/DESIGN.md names. Every build calls it, also
+// a release build, so that both can work on one message. While there is one, nothing else is slower.
+struct LedgerCalls {
+    // A block that has grown is taken again, with its new size.
+    void (*takes)(Ledger& self, const Space& space, std::uint32_t offset, std::uint32_t bytes) noexcept;
+    // True: the ledger keeps the block for a while, as a watcher does.
+    bool (*gives)(Ledger& self, Space& space, std::uint32_t offset, std::uint32_t bytes) noexcept;
+    // The blocks have moved, or the buffer has another content. The next one who looks something up walks through it.
+    void (*forgets)(Ledger& self) noexcept;
+    void (*ends)(Ledger& self) noexcept;   // with the buffer
+};
+struct Ledger {
+    const LedgerCalls* calls;
+};
+
+struct Inside;
+struct HandleOf;
+
+}  // namespace image
+
+// ---------------------------------------------------------------- the interface
+
+// The message that a record belongs to: the base class of every XBuffer. A function that works on a part of any message takes
+// this and the part: void rename(XSpace& in, Unit& unit).
+//
+// in[field] is the way to everything that is not a number. For a field that can be changed it gives an access: two addresses, of
+// the message and of the field, meant for one expression or one loop. For a constant field, and in a constant message, it gives
+// the content itself: a std::string_view, a std::span or an XMapView.
+class XSpace {
+public:
+    XSpace(const XSpace&) = delete;
+    XSpace& operator=(const XSpace&) = delete;
+
+    XStringAccess operator[](XString& text) noexcept;
+    template <class T>
+    XVectorAccess<T> operator[](XVector<T>& list) noexcept;
+    template <class K, class V>
+    XMapAccess<K, V> operator[](XMap<K, V>& map) noexcept;
+    template <class T>
+    XOptionalAccess<T> operator[](XOptional<T>& optional) noexcept;
+
+    // The results are const so that `constant[name] = "Ada"` does not compile: it would change nothing but the result.
+    const std::string_view operator[](const XString& text) const noexcept;
+    template <class T>
+    const std::span<const T> operator[](const XVector<T>& list) const noexcept;
+    template <class K, class V>
+    XMapView<K, V> operator[](const XMap<K, V>& map) const noexcept;
+
+    // Gives `to` the content of `from`: a record, or a field of any type. `from` belongs to `source`, which can be this message
+    // or another one, and can be a part of what `to` has now.
+    template <class T>
+    void copy(T& to, const XSpace& source, const T& from);
+
+protected:
+    XSpace(const image::Table& table, std::size_t limit) noexcept;
+    XSpace(XSpace&& other) noexcept;              // `other` is empty then
+    XSpace& operator=(XSpace&& other) noexcept;
+    ~XSpace();
+
+private:
+    friend struct image::Inside;
+
+    image::Space mSpace;
+};
+
+namespace image {
+
+// The way from the interface to what is behind it, for the library and its extensions.
+struct Inside {
+    static Space& of(XSpace& space) noexcept { return space.mSpace; }
+    static const Space& of(const XSpace& space) noexcept { return space.mSpace; }
+};
+inline Space& space_of(XSpace& space) noexcept { return Inside::of(space); }
+inline const Space& space_of(const XSpace& space) noexcept { return Inside::of(space); }
+
+}  // namespace image
+}  // namespace xbuffer

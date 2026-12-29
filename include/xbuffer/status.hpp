@@ -1,6 +1,6 @@
 // What a call reports, and the bytes it takes and gives: XErrc, XStatus, XBytes, XWire.
 // The core and the extensions share one list of codes. The library itself never throws.
-// docs/API.md says which call returns which code, and what is in the buffer then.
+// Unless the comment of a code says something else, a call that reports one has changed nothing.
 #pragma once
 
 #include <cstddef>
@@ -14,10 +14,10 @@ namespace xbuffer {
 
 enum class XErrc : std::uint8_t {
     ok,
-    over_limit,   // edit(): done and kept, but the content is larger than the limit. Any other call: nothing changed
-    no_memory,    // nothing changed
-    busy,         // nothing changed: the buffer is inside its own edit() or transact()
-    refused,      // transact(): the function returned false, and nothing changed
+    over_limit,   // sending: the content stays as it is, and is larger than the limit. Receiving: the message is
+    no_memory,
+    busy,         // the buffer is inside its own transact()
+    refused,      // transact(): the function returned false
     no_space,     // the caller's memory is too small; size() says how much is needed
     wrong_type,   // another message, another version of its fields, or no XBuffer message
     not_compact,  // an image came over an untrusted link: the sender has to use pack()
@@ -28,19 +28,15 @@ enum class XErrc : std::uint8_t {
 
 class [[nodiscard]] XStatus {
 public:
-    constexpr XStatus(XErrc code = XErrc::ok) noexcept : mCode(code), mApplied(code == XErrc::ok) {}
-    constexpr XStatus(XErrc code, bool applied) noexcept : mCode(code), mApplied(applied) {}
+    constexpr XStatus(XErrc code = XErrc::ok) noexcept : mCode(code) {}
 
     constexpr explicit operator bool() const noexcept { return mCode == XErrc::ok; }
     constexpr XErrc code() const noexcept { return mCode; }
-    // Is the work of the call in the buffer? Yes for ok, and for over_limit of edit().
-    constexpr bool applied() const noexcept { return mApplied; }
     // One English sentence for a log. Never null.
     const char* message() const noexcept;
 
 private:
     XErrc mCode;
-    bool mApplied;
 };
 
 namespace image {
@@ -80,13 +76,14 @@ private:
 class [[nodiscard]] XWire {
 public:
     constexpr XWire() noexcept : mStatus(XErrc::wrong_type) {}  // no message
-    constexpr explicit XWire(XBytes bytes) noexcept : mData(bytes.data()), mSize(static_cast<std::uint32_t>(bytes.size())) {}
+    constexpr explicit XWire(XBytes bytes, XErrc code = XErrc::ok) noexcept
+        : mData(bytes.data()), mSize(static_cast<std::uint32_t>(bytes.size())), mStatus(code) {}
     constexpr explicit XWire(XErrc error, std::size_t needed = 0) noexcept
         : mSize(static_cast<std::uint32_t>(needed)), mStatus(error) {}
 
     constexpr explicit operator bool() const noexcept { return bool(mStatus); }
     constexpr XStatus status() const noexcept { return mStatus; }
-    constexpr const std::byte* data() const noexcept { return mData; }  // null without a message
+    constexpr const std::byte* data() const noexcept { return mData; }  // null without a message; over_limit has one
     constexpr std::size_t size() const noexcept { return mSize; }       // with no_space the bytes needed
     constexpr operator XBytes() const noexcept { return {mData, mData ? mSize : 0}; }
 
@@ -101,12 +98,11 @@ inline const char* XStatus::message() const noexcept {
     case XErrc::ok:
         return "ok";
     case XErrc::over_limit:
-        return mApplied ? "the change is done, but the content is larger than the limit of the buffer"
-                        : "the message is larger than the limit";
+        return "the message is larger than the limit";
     case XErrc::no_memory:
         return "there is not enough memory; nothing has changed";
     case XErrc::busy:
-        return "the buffer is inside its own edit() or transact(); nothing has changed";
+        return "the buffer is inside its own transact(); nothing has changed";
     case XErrc::refused:
         return "the function of transact() returned false; nothing has changed";
     case XErrc::no_space:

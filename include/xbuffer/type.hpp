@@ -126,6 +126,7 @@ struct Type {
     const Type* element = nullptr;          // vector, optional, array: the element. map: the key
     const Type* value = nullptr;            // map: the value
     const Field* fields = nullptr;          // record: `count` fields, in the order of their offsets
+    const void* start = nullptr;            // record, array: the bytes of T{}. All others start as zeros
     bool evolves = false;                   // record: there is a version before it, `evolves_from`
     const Type* evolves_from = nullptr;
 
@@ -267,6 +268,10 @@ struct FieldsOf {
     }
 };
 
+// What a new record has: the default values in its declaration, which have to be constants.
+template <class T>
+inline constexpr T START{};
+
 template <class T>
 struct Described {
     static consteval Type describe() {
@@ -281,6 +286,7 @@ struct Described {
                           "bit-fields, no packing and no alignas");
             result.count = static_cast<std::uint32_t>(Fields::value.size());
             result.fields = Fields::value.data();
+            result.start = &START<T>;
             if constexpr (!std::is_void_v<VersionBefore<T>>) {
                 result.evolves = true;
                 result.evolves_from = &Described<VersionBefore<T>>::type;
@@ -295,6 +301,7 @@ struct Described {
         if constexpr (kind == Kind::array) {
             static_assert(Container<T>::count > 0, "XBuffer: a std::array in a record has at least one element");
             result.count = Container<T>::count;
+            result.start = &START<T>;
         }
         return result;
     }
@@ -508,8 +515,12 @@ struct Fingerprint {
     }
 };
 
+// The messages of the version of XBuffer with distances instead of offsets have fingerprints of the same kind. The two
+// characters of the mark in front make all of them different: there a name stands first, and none is so long.
 constexpr std::uint64_t fingerprint_of(const Message& message) {
     Fingerprint result;
+    result.number('X', 1);
+    result.number('O', 1);
     result.name(message.name);
     result.record(*message.type);
     return result.hash;
