@@ -1,6 +1,6 @@
 # The native library of the C# version: one library for every message type. In
-# this repository's build it is built with the tests. Alone, as the packages
-# carry it (.github/workflows/native.yml), with the tests that run on its target:
+# the build of this repository it comes with the tests. Alone, as the packages
+# have it (.github/workflows/native.yml), with a test that runs on its target:
 #   cmake -S csharp/native -B build-native -DCMAKE_BUILD_TYPE=Release [-DXBUFFER_CORE_TESTS=ON]
 # Up to 3.30: with the older policies project() drops the processor that the iOS
 # toolchain files set (CMP0126).
@@ -16,24 +16,22 @@ set(XBUFFER_CORE_LIBRARY ${library} CACHE STRING "SHARED or STATIC")
 
 # xbuffer_headers: the C++ library for this one and its tests.
 add_library(xbuffer_headers INTERFACE)
-if(TARGET xbuffer_common)
-    target_link_libraries(xbuffer_headers INTERFACE xbuffer_common)
-else()
+find_package(Threads REQUIRED)
+target_link_libraries(xbuffer_headers INTERFACE Threads::Threads)
+set(alone OFF)
+if(NOT TARGET XBuffer::core)
+    set(alone ON)
+    add_subdirectory(../../include include)
+endif()
+target_link_libraries(xbuffer_headers INTERFACE XBuffer::untyped XBuffer::handshake XBuffer::delta)
+if(alone)
     set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-    get_filename_component(root "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
-    target_include_directories(xbuffer_headers INTERFACE "${root}")
-    target_compile_features(xbuffer_headers INTERFACE cxx_std_20)
-    find_package(Threads REQUIRED)
-    target_link_libraries(xbuffer_headers INTERFACE Threads::Threads)
 
     # Nothing a player's machine may lack: the C and C++ run-time libraries go
     # into the library (Android: -DANDROID_STL=c++_static).
     if(MSVC)
         set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-        target_compile_options(xbuffer_headers INTERFACE /utf-8 /EHsc /Zc:__cplusplus)
-        if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-            target_compile_options(xbuffer_headers INTERFACE /Zc:preprocessor)
-        endif()
+        target_compile_options(xbuffer_headers INTERFACE /utf-8 /EHsc)
     elseif(APPLE)
         target_link_options(xbuffer_headers INTERFACE "LINKER:-dead_strip")
     else()
@@ -85,7 +83,7 @@ if(XBUFFER_CORE_LIBRARY STREQUAL "SHARED")
     endif()
 endif()
 
-option(XBUFFER_CORE_TESTS "The tests of the native library, in a build of its own" OFF)
+option(XBUFFER_CORE_TESTS "The test of the native library, in a build of its own" OFF)
 if(XBUFFER_CORE_TESTS)
     enable_testing()
     add_subdirectory(../tests/native tests)

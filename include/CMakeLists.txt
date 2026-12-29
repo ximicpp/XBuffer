@@ -1,8 +1,10 @@
 # The targets of the headers in include/xbuffer/: XBuffer::core for a program that uses the core alone, and one target for
-# each extension in include/xbuffer/ext/, which brings the core along. docs/rewrite/API.md lists them.
+# each extension in include/xbuffer/ext/, which brings the core along. docs/API.md lists them.
+set(XBUFFER_TARGETS "")
 function(xbuffer_header_target name)
     string(TOUPPER ${name} suffix)
     set(target XBuffer_${suffix})
+    set(XBUFFER_TARGETS ${XBUFFER_TARGETS} ${target} PARENT_SCOPE)
     add_library(${target} INTERFACE)
     add_library(XBuffer::${name} ALIAS ${target})
     set_target_properties(${target} PROPERTIES EXPORT_NAME ${name})
@@ -26,3 +28,21 @@ xbuffer_header_target(delta transact)
 xbuffer_header_target(handshake core)
 xbuffer_header_target(evolution core)
 xbuffer_header_target(fixed core)
+xbuffer_header_target(untyped core)
+xbuffer_header_target(csharp core)
+xbuffer_header_target(big_endian core)
+target_compile_definitions(XBuffer_BIG_ENDIAN INTERFACE XBUFFER_BIG_ENDIAN=1)
+if(XBUFFER_HAS_REFLECTION)   # cmake/XBufferToolchain.cmake
+    xbuffer_header_target(reflection core)
+    target_compile_features(XBuffer_REFLECTION INTERFACE cxx_std_26)
+    target_compile_options(XBuffer_REFLECTION INTERFACE ${XBUFFER_REFLECTION_OPTIONS})
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        target_link_options(XBuffer_REFLECTION INTERFACE -stdlib=libc++)
+    endif()
+    if(XBUFFER_REFLECTION_LIBCXX)
+        target_include_directories(XBuffer_REFLECTION SYSTEM INTERFACE
+            "$<BUILD_INTERFACE:${XBUFFER_REFLECTION_LIBCXX}/include/c++/v1>")
+        target_link_directories(XBuffer_REFLECTION INTERFACE "$<BUILD_INTERFACE:${XBUFFER_REFLECTION_LIBCXX}/lib>")
+    endif()
+endif()
+set(XBUFFER_TARGETS ${XBUFFER_TARGETS} PARENT_SCOPE)

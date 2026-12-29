@@ -7,6 +7,7 @@
 #include "heap.hpp"
 #include "verify.hpp"
 
+#include <bit>
 #include <cstdint>
 #include <cstring>
 #include <set>
@@ -22,7 +23,12 @@ constexpr std::string_view SIGN = "#T";  // begins every text, with seven digits
 constexpr std::size_t TEXT = 9;
 constexpr std::uint32_t NUMBER = 0x71000000;  // the first byte of every number
 
-[[gnu::noinline]] void make_stack_dirty() {
+#if defined(_MSC_VER) && !defined(__clang__)
+__declspec(noinline)
+#else
+[[gnu::noinline]]
+#endif
+void make_stack_dirty() {
     volatile unsigned char bytes[20000];
     for (volatile unsigned char& byte : bytes) {
         byte = DIRT;
@@ -163,7 +169,8 @@ std::set<std::string> values_in(std::string_view bytes) {
     for (std::size_t at = 0; at + 4 <= bytes.size(); at += 4) {
         std::uint32_t number;
         std::memcpy(&number, bytes.data() + at, 4);
-        if (number >> 24 == NUMBER >> 24) {
+        // Not those that end in 00 or ff: on a host with the highest byte first a distance can look like one.
+        if (number >> 24 == NUMBER >> 24 && (number + 1) % 256 > 1) {
             found.insert(std::to_string(number));
         }
     }
@@ -258,15 +265,18 @@ private:
     }
 
     void check(std::string_view message) {
-        // One such byte can be a part of a distance or a size, two cannot in a message this small.
+        // One such byte can be a part of a distance or a size, two cannot in a message this small. With the highest byte first
+        // the last one of a number and the first one of a distance can stand side by side.
+        constexpr std::size_t TOO_MANY = std::endian::native == std::endian::big ? 3 : 2;
         EXPECT(message.size() < DIRT * 256);
-        EXPECT_THAT(message.find(std::string(2, static_cast<char>(DIRT))) == std::string_view::npos,
+        EXPECT_THAT(message.find(std::string(TOO_MANY, static_cast<char>(DIRT))) == std::string_view::npos,
                     "bytes from elsewhere in the process");
         if (!test::IS_MARKED<Message>) {
             return;
         }
         static const checker::Message TYPE = game::unit_type();
-        const std::set<std::string> content = values_in(checker::pack(TYPE, 0, test::content_of(mModel)));
+        const std::string clean = checker::pack(TYPE, checker::fingerprint(TYPE), test::content_of(mModel));
+        const std::set<std::string> content = values_in(test::from_wire<Message>(clean));
         for (const std::string& value : values_in(message)) {
             EXPECT_THAT(content.contains(value), value + " was removed");
         }

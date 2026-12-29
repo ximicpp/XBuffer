@@ -1,4 +1,4 @@
-// Game server demo: frame types and limits of every link (protocol 2).
+// Game server demo: frame types and limits of every link (protocol 3).
 //
 //   client <-> gateway   untrusted: the gateway checks tickets, caps frames and
 //                        rate-limits. Frame: u32 length | u8 type | body.
@@ -8,7 +8,7 @@
 //                        aligned in the receive buffer (net.hpp).
 //
 // Bodies are fixed-width little-endian fields followed by XBuffer bytes (a
-// schema hello or ack, a command wire, a delta, a save). On the server links
+// schema hello, a command wire, a delta, a save). On the server links
 // the fixed fields add up to a multiple of 8, so the XBuffer bytes are 8-byte
 // aligned too. The XBuffer bytes travel unchanged from the process that wrote
 // them to the one that reads them.
@@ -58,18 +58,18 @@
 
 namespace gs {
 
-constexpr std::uint32_t kProtocolVersion = 2;
+constexpr std::uint32_t kProtocolVersion = 3;
 
 enum Frame : std::uint8_t {
     // client -> gateway
-    c_hello = 1,    // u32 protocol version, then a schema hello (xbuffer_handshake.hpp)
+    c_hello = 1,    // u32 protocol version, then a schema hello (xbuffer/ext/handshake.hpp)
     c_login = 2,    // u64 player, u64 resume token (0: new session), u64 ticket expiry (Unix s), 32 B ticket MAC
     c_command = 3,  // u32 seq, game::Command wire
     c_ping = 4,     // u64 client time
     c_logout = 5,   // (empty)
     c_resync = 6,   // (empty): a delta did not apply; send key deltas
     // gateway -> client
-    g_ack = 20,         // schema ack
+    g_ack = 20,         // the gateway's own schema hello
     g_login_ok = 21,    // u64 resume token, u32 logic node, u32 last_seq, u8 LoginFlags (again while live: rule 3)
     g_error = 22,       // text; the gateway closes the connection after it
     g_pong = 23,        // u64 client time
@@ -77,14 +77,14 @@ enum Frame : std::uint8_t {
     g_result = 25,      // u32 seq, u8 Result
     g_login_fail = 26,  // u8 LoginFail, text; the gateway closes the connection after it
     // gateway -> logic (each body starts with u64 player, except l_hello)
-    l_hello = 40,    // u32 gateway id, u32 shard index (the link is for that shard), then a schema hello (server role)
+    l_hello = 40,    // u32 gateway id, u32 shard index (the link is for that shard), then a schema hello
     l_login = 41,    // u64 player, u8 LoginRequest flags, 3 B 0, u32 seq floor (the highest seq forwarded)
     l_command = 42,  // u64 player, u32 seq, u32 0, command wire
     l_logout = 43,   // u64 player
     l_resync = 44,   // u64 player
     l_migrate = 45,  // u64 player, u32 target node, u32 0 (an operator action: the gateway's POST /migrate)
     // logic -> gateway
-    l_ack = 60,         // u32 node id, u32 shards, u64 incarnation (new at every start), then a schema ack
+    l_ack = 60,         // u32 node id, u32 shards, u64 incarnation (new at every start), then the node's schema hello
     l_downlink = 61,    // u64 player, u8 stream, u8 DeltaFlags, u16 0, u32 seq, delta
     l_moved = 62,       // u64 player, u32 node now holding it, u32 node it came from (both ends of a migration send it)
     l_login_ok = 63,    // u64 player, u32 last_seq, u8 LoginFlags, 3 B 0
@@ -93,8 +93,8 @@ enum Frame : std::uint8_t {
     l_unknown = 66,     // u64 player: this node does not hold it; log the session in again
     l_kick = 67,        // u64 player: it logged in through another gateway
     // logic -> logic
-    n_hello = 80,    // u32 node id, u32 0, then a schema hello (server role)
-    n_ack = 81,      // u32 node id, u32 0, then a schema ack
+    n_hello = 80,    // u32 node id, u32 0, then a schema hello
+    n_ack = 81,      // u32 node id, u32 0, then the answering node's schema hello
     n_join = 82,     // u64 alliance, u64 player, u32 reply node, u32 0
     n_joined = 83,   // u64 player, u64 alliance (0: full; kJoinUnavailable: not loaded now)
     n_migrate = 84,  // u64 player, u64 migration, u32 source node, u32 gateway, u32 last_seq, u32 owner token
@@ -183,16 +183,17 @@ inline const char* login_fail_name(LoginFail f) {
 constexpr std::size_t kClientFrameLimit = 4096;     // client -> gateway
 constexpr std::size_t kCommandLimit = 4096;         // a command wire
 constexpr std::size_t kServerFrameLimit = 1 << 20;  // server links
-// A buffer whose limit fits a slot (XBUFFER_SLOT_MAX_BYTES, 256 KiB, less the
-// slot's 64-byte header) lives in a slot of the library's slab and grows in
-// place, instead of in a mapping of its own: 40,000 players stay far below
-// vm.max_map_count. These limits fill the 128 KiB and 64 KiB slots. A limit
-// above a slot needs a larger vm.max_map_count (README).
-constexpr std::size_t kSlotHeader = 64;
-constexpr std::size_t kPlayerLimit = (128 << 10) - kSlotHeader;
-constexpr std::size_t kCityLimit = (64 << 10) - kSlotHeader;
+// What an entity may grow to. The program's allocator serves the buffers (jemalloc
+// or mimalloc on a server); only sizes that it maps on their own count against
+// vm.max_map_count.
+constexpr std::size_t kPlayerLimit = 128 << 10;
+constexpr std::size_t kCityLimit = 64 << 10;
 constexpr std::size_t kAllianceLimit = 1 << 20;
 constexpr std::size_t kConfigLimit = 64 << 10;
+// What a trusted receiver takes: saves from Redis, images from other nodes, and
+// deltas from the server. It guards against broken bytes and is far above the
+// limit of any entity, so one that went over its limit still loads.
+constexpr std::size_t kTrustedLimit = 4 << 20;
 constexpr std::size_t kTicketMacBytes = 32;
 
 // Unsent bytes a connection may hold in the gateway.

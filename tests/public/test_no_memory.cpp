@@ -1,5 +1,5 @@
 // Running out of memory: every allocation of the library fails once, then the heap is empty for longer times. No content is
-// lost, every call returns what docs/rewrite/API.md says, and everything works again once there is memory.
+// lost, every call returns what docs/API.md says, and everything works again once there is memory.
 //
 //   test_no_memory [SEED [SCOPES]]
 #include "heap.hpp"
@@ -9,6 +9,7 @@
 #include <functional>
 #include <limits>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -20,16 +21,16 @@ using Model = game::Unit<game::Std>;
 using Trusted = lib::XReceiver<lib::XLink::trusted>;
 using Untrusted = lib::XReceiver<lib::XLink::untrusted>;
 
-// Handlers of set_memory_handler().
+// Handlers of set_memory_handler(). Not used where the heap cannot be replaced.
 int gCalls = 0;
-bool gives_memory(std::size_t bytes) {
+[[maybe_unused]] bool gives_memory(std::size_t bytes) {
     EXPECT(bytes != 0);
     ++gCalls;
     test::gNoMemory = false;
     return true;
 }
 struct Thrown {};
-bool throws(std::size_t) {
+[[maybe_unused]] bool throws(std::size_t) {
     ++gCalls;
     throw Thrown{};
 }
@@ -48,7 +49,7 @@ struct Pair {
                 test::change(unit, random);
             }
         });
-        // Only an empty buffer that gets no memory at all does not run the function.
+        // Only an empty buffer that gets no memory at all does not run the function: main() has run edit() before.
         EXPECT(status.code() == (ran ? XErrc::ok : XErrc::no_memory));
         EXPECT(status.applied() == ran);
         EXPECT(ran || buffer.memory_bytes() == 0);
@@ -85,6 +86,53 @@ struct Pair {
         }
     }
 };
+
+// The first edit() of a thread takes memory for itself and three more inside it. The next one inside them needs some too. Each
+// reports it if there is none, does not run the function, and works the next time.
+template <class Message>
+void scopes_inside() {
+    std::vector<Pair<Message>> pairs(6);
+    const std::function<void(std::size_t, std::size_t)> scope = [&](std::size_t i, std::size_t most) {
+        bool ran = false;
+        const lib::XStatus status = pairs[i].buffer.edit([&](Message& unit) {
+            ran = true;
+            unit.level += 1;
+            if (i + 1 != pairs.size()) {
+                scope(i + 1, most);
+            }
+            unit.level += 1;
+        });
+        const bool has_memory = i < most;
+        EXPECT(status.code() == (has_memory ? XErrc::ok : XErrc::no_memory));
+        EXPECT(ran == has_memory && status.applied() == ran);
+        pairs[i].model.level += ran ? 2 : 0;
+    };
+    for (Pair<Message>& pair : pairs) {
+        EXPECT(pair.buffer.reserve(1000));
+    }
+    for (const std::size_t most : {std::size_t{0}, pairs.size(), std::size_t{4}, pairs.size()}) {
+        test::gNoMemory = most != pairs.size();
+        scope(0, most);
+        test::gNoMemory = false;
+        for (Pair<Message>& pair : pairs) {
+            test::verify(pair.buffer, pair.model);
+        }
+    }
+}
+
+// The first edit() of a thread, of a buffer that is empty: there is memory for the content, but not for the scope.
+template <class Message>
+void only_the_content() {
+    Pair<Message> pair;
+    test::fail_at(1);
+    bool ran = false;
+    EXPECT(pair.buffer.edit([&](Message&) { ran = true; }).code() == XErrc::no_memory && !ran);
+    EXPECT(test::gAllocations == 2 && pair.buffer.memory_bytes() != 0);
+    test::gFailAt = -1;
+    pair.borrow();
+    pair.edit({Random(1), Random(2)});
+    test::verify(pair.buffer, pair.model);
+}
 
 // The same calls every time. fail_at() makes the first, the second, ... allocation fail.
 template <class Message>
@@ -123,11 +171,19 @@ void script() {
     first.edit(changes(20));
     first.take(first.buffer.clear(), {});
     first.edit(changes(10));
+    Pair<Message> third;
+    third.edit(changes(20));
+    third.borrow();
+    third.edit(changes(60));
+    third.borrow();
+    third.take(third.buffer.copy_from(second.buffer), second.model);
+    third.edit(changes(40));
     // With memory again.
     test::gFailAt = -1;
     first.edit(changes(1));
     test::verify(first.buffer, first.model);
     test::verify(second.buffer, second.model);
+    test::verify(third.buffer, third.model);
 }
 
 template <class Message>
@@ -254,7 +310,7 @@ void handler() {
         const lib::XStatus status = empty.edit([&](Message&) { ran = true; });
         EXPECT(status.code() == XErrc::no_memory && !status.applied() && !ran);
         EXPECT(empty.memory_bytes() == 0);
-        EXPECT(test::content_in(empty) == test::content_of(Model{}));
+        EXPECT(test::content_in(empty) == test::content_of(test::EMPTY<Model>));
         EXPECT(empty.borrow());  // T{}, for which no memory is needed
         test::gNoMemory = false;
         EXPECT(empty.edit([&](Message&) { ran = true; }) && ran);
@@ -305,7 +361,7 @@ void handler() {
         [](Message& unit) { unit.steps.reserve(500000); },
         [](Message& unit) { unit.steps.insert(unit.steps.begin(), unit.steps.begin(), unit.steps.end()); },
         [](Message& unit) { unit.steps.append(unit.steps); },
-        [](Message& unit) { unit.steps.push_back(1); unit.steps.reserve(1000000); },
+        [](Message& unit) { unit.steps.pop_back(); unit.steps.reserve(1000000); },
         [](Message& unit) { unit.name = std::string(200000, 'x'); },
         [](Message& unit) { unit.name.append(std::string(200000, 'x')); },
         [](Message& unit) { unit.lines.resize(100000); },
@@ -329,7 +385,7 @@ void handler() {
         EXPECT_THAT(thrown && gCalls == 1, "operation " + std::to_string(i));
         pair.model.level += 1;
         if (i == 4) {
-            pair.model.steps.push_back(1);
+            pair.model.steps.pop_back();   // it needs no memory
         }
         if (i == 9) {
             pair.model.title.emplace();
@@ -346,6 +402,9 @@ void handler() {
         for (const std::size_t count : {2 * size + 1000, std::size_t{0x40000000}, std::size_t{0x7fffffff}, std::size_t{0x80000000},
                                         std::size_t{0xffffffff}, std::size_t{0xffffffff} + 1, std::size_t{0xffffffff} + 10,
                                         std::numeric_limits<std::size_t>::max() / 2 + 2, std::numeric_limits<std::size_t>::max()}) {
+            if (count < size) {
+                continue;  // a number of more than 32 bits on a 32-bit host
+            }
             EXPECT(!unit.steps.try_resize(count));
             EXPECT(!unit.lines.try_resize(count));
             EXPECT(!unit.items.try_resize(count));
@@ -376,8 +435,13 @@ int main(int argc, char** argv) {
     const int scopes = static_cast<int>(test::argument(argc, argv, 2, 2000));
     using Unmarked = game::Unit<game::Lib>;
     using Marked = game::Unit<game::Marked>;
-    handler<Unmarked>();
-    handler<Marked>();
+    // Each in a thread of its own, which has no memory left from what ran before.
+    std::thread(handler<Unmarked>).join();
+    std::thread(handler<Marked>).join();
+    std::thread(only_the_content<Unmarked>).join();
+    std::thread(only_the_content<Marked>).join();
+    std::thread(scopes_inside<Unmarked>).join();
+    std::thread(scopes_inside<Marked>).join();
     every_allocation<Unmarked>();
     every_allocation<Marked>();
     random_outages<Unmarked>(seed, scopes);

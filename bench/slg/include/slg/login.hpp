@@ -1,33 +1,21 @@
-// SLG benchmark, demo case set: a player's own data on its client, and dirty-module
-// saves to the storage process.
+// A player's own data on its client, and saves of what changed in a player.
 //
-// L (login): a client logs in and gets its whole player (armies, heroes, city,
-// research, items) once; it keeps it for the session. LD (self delta): after
-// that, the server changes the player (training troops, items, buildings,
-// resources) and sends only the changed parts as a PlayerPatch (changed armies
-// whole by index, changed item counts, the city when it changed); the client
-// applies it to the player it holds. The server knows what changed from its own
-// dirty marks (recorded by the edit, not timed).
-//
-// SD (dirty-module save): the storage process gets only the modules that change
-// often (all armies and items) as a PlayerPatch instead of the whole player.
-//
-// XBuffer native (contrib/delta): LK.* login as a key delta, LN.* self
-// deltas with save_delta_into / apply_delta (one baseline per
-// online client); SN.* saves to storage as a delta against what storage holds.
-// Every native receiver's state is checked equal to the application-level one.
-// After each round of LN deltas the server's players are relayouted where
-// relayout_advised() says so (LN.relayout: the hints and the relayouts, timed
-// as one pass; LN.relayouts counts the relayouts; docs/USER_GUIDE.md 4.4).
+//   L     a client logs in and gets its whole player, which it keeps for the session
+//   LD    after that the server changes the player (troops, items, buildings, resources) and sends a PlayerPatch: changed
+//         armies whole by index, changed item counts, the city when it changed. The client applies it to the player it
+//         holds. The server knows what changed from the edit itself, which is not timed
+//   LDW   the patches of players 0 to 15 of this cycle, once more after it, received and applied on devices that hold one
+//         player each and read it before every patch (not timed), so that it is warm in the cache
+//   SD    storage gets only the parts of a player that change often (all armies and items) in a PlayerPatch
 #pragma once
 #include <algorithm>
 #include <cstdint>
 #include <stdexcept>
-#include <type_traits>
 #include <string>
+#include <type_traits>
 #include <vector>
 #include "generic.hpp"
-#include "view.hpp"   // zstd_size
+#include "runner.hpp"
 
 namespace slg {
 
@@ -37,44 +25,30 @@ struct SelfDirty {
     void clear() { armies.clear(); items.clear(); city = false; }
 };
 
-// One player's own actions in one tick; records what it touched.
-// touch(object) records a changed object or container for native XBuffer
-// deltas (a no-op for the others).
-struct NoTouch { template <class T> void operator()(const T&) const {} };
-template <class M, class K, class V, class Touch> void bump(M& m, K k, V by, Touch& touch) {
-    if constexpr (std::is_same_v<Touch, NoTouch>) m[k] += by;   // the same edit, no lookup first
-    else if (m.find(k) != m.end()) { auto& v = m[k]; v += by; touch(v); }
-    else { m[k] += by; touch(m); }   // an insert moves entries
-}
-template <class P, class Touch = NoTouch> void self_edits(P& p, Rng& rng, int ops, SelfDirty& d, Touch touch = {}) {
+// What one player does in one tick; records what it touched.
+template <class P> void self_edits(P& p, Rng& rng, int ops, SelfDirty& d) {
     for (int i = 0; i < ops; ++i) {
         switch (rng.below(4)) {
-        case 0: { const int32_t k = rng.below(200); bump(p.items, k, rng.range(1, 100), touch); d.items.push_back(k); break; }
+        case 0: { const int32_t k = rng.below(200); p.items[k] += rng.range(1, 100); d.items.push_back(k); break; }
         case 1:
             if (p.armies.size() > 0) {
                 const int32_t a = rng.below(int32_t(p.armies.size()));
                 auto& ar = p.armies[std::size_t(a)];
-                if (ar.troops.size() > 0) {
-                    auto& t = ar.troops[std::size_t(rng.below(int32_t(ar.troops.size())))];
-                    t.count += rng.range(1, 50);
-                    touch(t);
-                }
+                if (ar.troops.size() > 0) ar.troops[std::size_t(rng.below(int32_t(ar.troops.size())))].count += rng.range(1, 50);
                 d.armies.push_back(a);
             }
             break;
-        case 2: bump(p.city.buildings, rng.below(30), 1, touch); d.city = true; break;
-        default: bump(p.city.resources, rng.below(8), rng.range(10, 1000), touch); d.city = true; break;
+        case 2: p.city.buildings[rng.below(30)] += 1; d.city = true; break;
+        default: p.city.resources[rng.below(8)] += rng.range(10, 1000); d.city = true; break;
         }
     }
-    std::sort(d.armies.begin(), d.armies.end()); d.armies.erase(std::unique(d.armies.begin(), d.armies.end()), d.armies.end());
-    std::sort(d.items.begin(), d.items.end()); d.items.erase(std::unique(d.items.begin(), d.items.end()), d.items.end());
+    for (auto* list : {&d.armies, &d.items}) {
+        std::sort(list->begin(), list->end());
+        list->erase(std::unique(list->begin(), list->end()), list->end());
+    }
 }
 
-// Append a copy of an army to a patch's list. A model whose patch holds the
-// same army type copies it whole (the std and cista containers' and XBuffer's
-// copy constructors, or an assignment where records are not copied out of their
-// buffer); the others copy field by field. Every format takes the same path for
-// its own types.
+// Appends a copy of an army to a patch. Where the patch holds the same type of army it is copied whole, else field by field.
 template <class L, class A> void append_army(L& list, const A& army) {
     using Dst = typename std::remove_cvref_t<L>::value_type;
     if constexpr (std::is_same_v<Dst, A> && requires { list.emplace_back(army); })
@@ -103,7 +77,7 @@ template <class M, class P> void fill_patch(M& m, P& p, const SelfDirty& d, int6
     else { m.city.city_id = 0; m.city.level = 0; m.city.buildings.clear(); m.city.resources.clear(); }
 }
 
-// Dirty-module save: all armies and all items.
+// What a save of the changed modules has: all armies and all items.
 template <class M, class P> void fill_modules(M& m, const P& p, int64_t seq) {
     m.player_id = p.player_id; m.seq = seq;
     m.army_index.clear(); m.armies.clear();
@@ -133,211 +107,82 @@ template <class P> uint64_t query_self(const P& p) {
     return h;
 }
 
-// Ops (provided by each runner):
-//   int online()                           players with a client
-//   auto& server(int p)                    the server's player (mutable)
-//   std::size_t login_encode(int p)        encode the whole player into the login wire
-//   void login_recv(int p)                 the client receives it into its held player
-//   auto& held(int p)                      the object, or its buffer (look_at() and change() in generic.hpp)
-//   std::size_t patch_encode(auto fill)    fill(PlayerPatch&) then encode
-//   void patch_recv()                      the client receives it into the reused receive object
-//   const auto& patch()
-// Optional native: n_login_key(p) -> size, n_login_recv(p), n_diff(p) -> size, n_recv(p), n_held(p),
-// n_relayout(p) -> relayouted (the server's player, between rounds).
-// Scoring V3 (2026-11-04): login_wire(), patch_wire(), n_wire() (the last wire each
-// wrote) for the zstd keys (LZ/LKZ/LDZ/LNZ.send timed, *_zstd bytes; compressed
-// after the logins and after the rounds, so the timed stages keep their working
-// set); warm single devices d < kWarmDevices (player d's client, its one player warm
-// in cache): login_recv_w(d, wire), held_w(d), patch_recv_from(wire), n_login_recv_w(d, wire),
-// n_recv_from_w(d, wire), n_held_w(d). LDW.recv / LNW.recv: each device's patches of
-// the cycle replayed into its copy after the rounds (receive + apply, timed per
-// patch like LD.recv + LD.apply; the device reads its player first, untimed);
-// count LDW.patches.
-// Wires kept for the zstd keys: one reused buffer and offsets (no allocation per
-// message once warm, so the untimed copy between timed stages stays small).
-struct WireLog {
-    std::string buf;
-    std::vector<std::size_t> off;
-    void clear() { buf.clear(); off.clear(); }
-    void add(std::string_view w) { off.push_back(buf.size()); buf.append(w.data(), w.size()); }
-    std::size_t size() const { return off.size(); }
-    std::string_view at(std::size_t i) const { return std::string_view(buf).substr(off[i], (i + 1 < off.size() ? off[i + 1] : buf.size()) - off[i]); }
-};
-inline void zstd_timed(CycleStats& st, const char* tkey, const char* bkey, const WireLog& ws) {
-    for (std::size_t i = 0; i < ws.size(); ++i) {
-        std::size_t z = 0;
-        timed(st, tkey, [&] { z = zstd_size(ws.at(i)); });
-        st.bytes[bkey] += z;
-    }
-}
+// What a runner provides (Ops):
+//   int online()                            players with a client
+//   auto& server(int p), held(int p)        the player on the server, and on its client: the object, or its buffer
+//   auto& held_w(int d)                     the player of warm device d
+//   void login_encode(int p)                encode the whole player
+//   std::string_view login_wire()
+//   void login_recv(auto& held, std::string_view)    a client receives it into its player
+//   void patch_encode(auto fill)            fill(PlayerPatch&), then encode
+//   std::string_view patch_wire()
+//   void patch_recv(std::string_view)       receive it into an object that is reused
+//   const auto& patch()                     that object
 template <class Ops> void run_login(Ops& ops, uint64_t seed, int cycle, int rounds, CycleStats& st, std::vector<int64_t>& seq) {
-    constexpr bool native = requires { ops.n_diff(0); };
-    const int online = ops.online();
-    if (seq.size() != std::size_t(online)) seq.assign(std::size_t(online), 0);
+    const int online = ops.online(), devices = warm_devices(online);
     const auto query = [](const auto& player) { return query_self(player); };
+    seq.resize(std::size_t(online));
+    // In the first cycle everybody logs in, later a quarter.
     std::vector<int> logins;
-    if (cycle == 0) for (int p = 0; p < online; ++p) logins.push_back(p);
-    else {
-        Rng rng(mix_seed(seed, 0x1061 + uint64_t(cycle)));
-        for (int i = 0; i < online / 4; ++i) logins.push_back(rng.below(online));
-    }
-    const int nw_dev = warm_devices(online);
-    static thread_local WireLog lz, lkz, dz, nz;
-    static thread_local std::vector<std::vector<std::string>> wq, nwq;
-    static thread_local std::vector<std::pair<int, std::size_t>> wl, wk;   // warm logins: (player, wire)
-    lz.clear(); lkz.clear(); dz.clear(); nz.clear(); wl.clear(); wk.clear();
-    wq.assign(std::size_t(nw_dev), {}); nwq.assign(std::size_t(nw_dev), {});
+    Rng who(mix_seed(seed, 0x1061 + uint64_t(cycle)));
+    for (int i = 0, n = cycle ? online / 4 : online; i < n; ++i) logins.push_back(cycle ? who.below(online) : i);
+    static thread_local WireLog sent;
+    sent.clear();
     for (int p : logins) {
-        std::size_t n = 0;
         uint64_t q = 0;
-        if (xport_on()) {   // W3: the transport model (runner.hpp)
-            timed(st, "L.send+T", [&] { n = ops.login_send_x(p); });
-            timed(st, "L.recv+T", [&] { ops.login_recv_x(p); q = look_at(ops.held(p), query); });
-        } else {
-            timed(st, "L.send", [&] { n = ops.login_encode(p); });
-            timed(st, "L.recv", [&] { ops.login_recv(p); q = look_at(ops.held(p), query); });
-        }
-        st.report_sum += q;
-        st.bytes["L.player"] += n;
-        st.bytes["L.logins"] += 1;
-        if (p < nw_dev) wl.push_back({p, lz.size()});   // the warm device logs in too, after the loop
-        lz.add(xport_on() ? xport_sv() : ops.login_wire());
-        if constexpr (native) if (native_on()) {
-            std::size_t k = 0;
-            timed(st, "LK.send", [&] { k = ops.n_login_key(p); });
-            uint64_t qk = 0;
-            timed(st, "LK.recv", [&] { ops.n_login_recv(p); qk = query_self(ops.n_held(p)); });   // as L.recv
-            if (qk != q) throw std::runtime_error("native login: player differs");
-            st.bytes["LK.player"] += k;
-            if (p < nw_dev) wk.push_back({p, lkz.size()});
-            lkz.add(ops.n_wire());
-        }
+        timed(st, "L.send", [&] { ops.login_encode(p); });
+        timed(st, "L.recv", [&] { ops.login_recv(ops.held(p), ops.login_wire()); q = look_at(ops.held(p), query); });
+        st.read_sum += q;
+        sent.add(ops.login_wire());
     }
-    // Warm devices log in (untimed: an L, not an LD) after every client's player is
-    // received, so the clients' players keep the addresses they had without them.
-    for (const auto& [p, i] : wl) ops.login_recv_w(p, lz.at(i));
-    if constexpr (native) if (native_on()) for (const auto& [p, i] : wk) ops.n_login_recv_w(p, lkz.at(i));
-    zstd_timed(st, "LZ.send", "L.player_zstd", lz);
-    zstd_timed(st, "LKZ.send", "LK.player_zstd", lkz);
+    // The warm devices log in after all clients, whose players so lie where they would without them.
+    for (std::size_t i = 0; i < logins.size(); ++i) if (logins[i] < devices) ops.login_recv(ops.held_w(logins[i]), sent.at(i));
+    count_all(st, "L.player", sent);
+
+    static thread_local std::vector<std::vector<std::string>> replay;   // what each warm device gets in this cycle
+    replay.assign(std::size_t(devices), {});
+    sent.clear();
     SelfDirty dirty;
-    for (int r = 0; r < rounds; ++r) {
+    for (int r = 0; r < rounds; ++r)
         for (int p = 0; p < online; ++p) {
             Rng rng(mix_seed(seed, (uint64_t(cycle) * 64 + uint64_t(r)) * 100003 + uint64_t(p)));
             dirty.clear();
-            if constexpr (requires { ops.n_touch(0, 0); })
-                self_edits(ops.server(p), rng, 2, dirty, [&](const auto& o) { ops.n_touch(p, o); });
-            else
-                change(ops.server(p), [&](auto& player) { self_edits(player, rng, 2, dirty); });
-            const int64_t sq = ++seq[std::size_t(p)];
-            std::size_t n = 0;
+            change(ops.server(p), [&](auto& player) { self_edits(player, rng, 2, dirty); });
+            const int64_t number = ++seq[std::size_t(p)];
             timed(st, "LD.send", [&] {
-                n = ops.patch_encode([&](auto& m) { look_at(ops.server(p), [&](auto& player) { fill_patch(m, player, dirty, sq); }); });
+                ops.patch_encode([&](auto& m) { look_at(ops.server(p), [&](auto& player) { fill_patch(m, player, dirty, number); }); });
             });
-            timed(st, "LD.recv", [&] { ops.patch_recv(); });
+            timed(st, "LD.recv", [&] { ops.patch_recv(ops.patch_wire()); });
             timed(st, "LD.apply", [&] { change(ops.held(p), [&](auto& player) { apply_patch(player, ops.patch()); }); });
-            const uint64_t q = look_at(ops.held(p), query);
-            st.report_sum += q;
-            st.bytes["LD.patch"] += n;
-            st.bytes["LD.patches"] += 1;
-            dz.add(ops.patch_wire());
-            if (p < nw_dev) wq[std::size_t(p)].emplace_back(ops.patch_wire());
-            if constexpr (native) if (native_on()) {
-                std::size_t k = 0;
-                if constexpr (requires { ops.n_diff_dirty(0, dirty); })
-                    timed(st, "LN.diff", [&] { k = ops.n_diff_dirty(p, dirty); });
-                else
-                    timed(st, "LN.diff", [&] { k = ops.n_diff(p); });
-                timed(st, "LN.recv", [&] { ops.n_recv(p); });
-                if (query_self(ops.n_held(p)) != q) throw std::runtime_error("native self delta: player differs");
-                st.bytes["LN.delta"] += k;
-                if (k) nz.add(ops.n_wire());
-                if (p < nw_dev) nwq[std::size_t(p)].emplace_back(ops.n_wire());
-            }
+            st.read_sum += look_at(ops.held(p), query);
+            sent.add(ops.patch_wire());
+            if (p < devices) replay[std::size_t(p)].emplace_back(ops.patch_wire());
         }
-        // Between rounds the server walks its players and relayouts those the
-        // hint names (one timed pass, so the timer is not paid per player).
-        if constexpr (requires { ops.n_relayout(0); }) if (native_on()) {
-            int done = 0;
-            timed(st, "LN.relayout", [&ops, &done, online] {
-                // Locals, so the loop keeps them in registers.
-                Ops& o = ops;
-                const int count = online;
-                int n = 0;
-                for (int p = 0; p < count; ++p) n += o.n_relayout(p);
-                done = n;
-            });
-            st.bytes["LN.relayouts"] += uint64_t(done);
-        }
-    }
-    zstd_timed(st, "LDZ.send", "LD.patch_zstd", dz);
-    zstd_timed(st, "LNZ.send", "LN.delta_zstd", nz);
-    // Streaming compression (report only): each warm device's connection has one
-    // context for its login and then its patches (native: its key and deltas).
-    {
-        ZStreams& za = zstreams<Ops>("LZS");
-        for (const auto& [p, i] : wl) zstream_timed(st, za.at(std::size_t(p)), "LZS.send", "L.player_zs", lz.at(i));
-        for (int d = 0; d < nw_dev; ++d)
-            for (const std::string& w : wq[std::size_t(d)]) zstream_timed(st, za.at(std::size_t(d)), "LDZS.send", "LD.patch_zs", w);
-        st.bytes["LZS.ctx"] = za.ctx_bytes();
-        if constexpr (native) if (native_on()) {
-            ZStreams& zn = zstreams<Ops>("LNZS");
-            for (const auto& [p, i] : wk) zstream_timed(st, zn.at(std::size_t(p)), "LKZS.send", "LK.player_zs", lkz.at(i));
-            for (int d = 0; d < nw_dev; ++d)
-                for (const std::string& w : nwq[std::size_t(d)]) if (!w.empty()) zstream_timed(st, zn.at(std::size_t(d)), "LNZS.send", "LN.delta_zs", w);
-            st.bytes["LNZS.ctx"] = zn.ctx_bytes();
-        }
-    }
-    for (int d = 0; d < nw_dev; ++d) {
-        for (const std::string& w : wq[std::size_t(d)]) {
+    count_all(st, "LD.patch", sent);
+    for (int d = 0; d < devices; ++d) {
+        for (const std::string& bytes : replay[std::size_t(d)]) {
             warm_sink = look_at(ops.held_w(d), query);
             timed(st, "LDW.recv", [&] {
-                ops.patch_recv_from(w);
+                ops.patch_recv(bytes);
                 change(ops.held_w(d), [&](auto& player) { apply_patch(player, ops.patch()); });
             });
-            st.bytes["LDW.patches"] += 1;
         }
-        if (look_at(ops.held_w(d), query) != look_at(ops.held(d), query)) throw std::runtime_error("warm player differs from the client's");
-        if constexpr (native) if (native_on()) {
-            for (const std::string& w : nwq[std::size_t(d)]) {
-                warm_sink = query_self(ops.n_held_w(d));
-                timed(st, "LNW.recv", [&] { ops.n_recv_from_w(d, w); });
-            }
-            if (query_self(ops.n_held_w(d)) != query_self(ops.held(d))) throw std::runtime_error("warm native player differs from the client's");
-        }
+        if (look_at(ops.held_w(d), query) != look_at(ops.held(d), query))
+            throw std::runtime_error("the warm player differs from the client's");
     }
 }
 
-// Ops for the dirty-module save:
-//   auto& player(int p)                    the scene's resident player
-//   std::size_t modules_encode(auto fill)  fill(PlayerPatch&) then encode
-//   void modules_recv()                    storage receives it (checked) and keeps the bytes
-// Optional native: n_store_diff(p) -> size, n_store_recv(p), n_store_held(p),
-// n_store_prime_all(): storage already holds every player (from earlier saves), so in
-// cycle 0 (not pooled) each player's baseline is primed once, untimed; the timed
-// deltas are then the steady state, not first saves.
+//   auto& player(int p)                     the player of the scene server
+//   std::size_t modules_encode(auto fill)   fill(PlayerPatch&), then encode; returns the size
+//   void modules_recv()                     storage receives it with the checks of the format and keeps the bytes
 template <class Ops> void run_dirty_save(Ops& ops, const std::vector<int>& who, int cycle, CycleStats& st) {
-    constexpr bool native = requires { ops.n_store_diff(0); };
-    if constexpr (requires { ops.n_store_prime_all(); }) if (cycle == 0) ops.n_store_prime_all();
     for (int p : who) {
-        const auto fill = [&](auto& m) { look_at(ops.player(p), [&](auto& player) { fill_modules(m, player, cycle); }); };
-        std::size_t n = 0;
-        if (xport_on()) {   // W3: the transport model (runner.hpp)
-            timed(st, "SD.send+T", [&] { n = ops.modules_send_x(fill); });
-            timed(st, "SD.recv+T", [&] { ops.modules_recv_x(); });
-        } else {
-            timed(st, "SD.save_encode", [&] { n = ops.modules_encode(fill); });
-            timed(st, "SD.store_recv", [&] { ops.modules_recv(); });
-        }
-        st.bytes["SD.modules"] += n;
-        if constexpr (native) if (native_on()) {
-            std::size_t k = 0;
-            timed(st, "SN.diff", [&] { k = ops.n_store_diff(p); });
-            timed(st, "SN.store_recv", [&] { ops.n_store_recv(p); });
-            Digest a, b;
-            dig_player(a, ops.player(p)); dig_player(b, ops.n_store_held(p));
-            if (a.h != b.h) throw std::runtime_error("native storage delta: player differs");
-            st.bytes["SN.delta"] += k;
-        }
+        std::size_t size = 0;
+        timed(st, "SD.save_encode", [&] {
+            size = ops.modules_encode([&](auto& m) { look_at(ops.player(p), [&](auto& player) { fill_modules(m, player, cycle); }); });
+        });
+        timed(st, "SD.store_recv", [&] { ops.modules_recv(); });
+        st.count("SD.modules", size);
     }
 }
 

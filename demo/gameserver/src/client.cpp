@@ -59,7 +59,7 @@ bool write_file(const std::string& path, const std::string& bytes) {
 template <typename PlayerT>
 class Client {
 public:
-    Client(const Options& o, const Ticket& ticket) : o_(o), core_(counters_, label(o)) {
+    Client(const Options& o, const Ticket& ticket) : o_(o), core_(counters_) {
         core_.set_ticket(ticket);
         core_.on_done([this](const CommandDone& d) {
             ++outcomes_[std::size_t(d.outcome)];
@@ -69,10 +69,6 @@ public:
     }
 
     int run() {
-        if (!core_.ok() || !writer_.ok()) {
-            std::fprintf(stderr, "gs_client: cannot create the replicas: %s\n", core_.status().error().message.c_str());
-            return 1;
-        }
         if (!connect() || !pump_until([&] { return core_.ready(); })) {
             std::fprintf(stderr, "gs_client: no login within %d s\n", o_.timeout_s);
             return 1;
@@ -82,7 +78,7 @@ public:
         for (std::uint32_t i = 1; i <= o_.commands; ++i) {
             std::string wire;
             if (XStatus s = choose(i, wire); !s) {
-                std::fprintf(stderr, "gs_client: command %u not written: %s\n", i, s.error().message.c_str());
+                std::fprintf(stderr, "gs_client: command %u not written: %s\n", i, s.message());
                 return 1;
             }
             core_.send_command(wire, now_us(), i);
@@ -112,9 +108,8 @@ public:
                     r.vip < 0 ? "not in this release" : std::to_string(r.vip).c_str());
         if (!o_.replica_out.empty()) {
             std::string p, c;
-            if (XStatus s = core_.save_replicas(p, c); !s ||
-                                                         !write_file(o_.replica_out + "/player.bin", p) ||
-                                                         !write_file(o_.replica_out + "/city.bin", c)) {
+            if (!core_.save_replicas(p, c) || !write_file(o_.replica_out + "/player.bin", p) ||
+                !write_file(o_.replica_out + "/city.bin", c)) {
                 std::fprintf(stderr, "gs_client: cannot write the replicas to %s\n", o_.replica_out.c_str());
                 return 1;
             }
@@ -137,11 +132,6 @@ public:
     }
 
 private:
-    static ClientOptions label(const Options& o) {
-        ClientOptions c;
-        c.label = o.release == 1 ? "gs_client-1.0" : "gs_client-2.0";
-        return c;
-    }
     static unsigned long long ull(std::uint64_t v) { return static_cast<unsigned long long>(v); }
 
     bool connect() {

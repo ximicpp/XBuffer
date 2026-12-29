@@ -157,8 +157,8 @@
 # port, default 17000; uses the 60 ports above it), OUT_DIR (logs, reports
 # and summary.tsv; default a new temporary directory), V1_SHARE (the bots of
 # the previous release, 0 to 1), GS_CLIENT_EXE and WINE (windows-client),
-# GS_NODE_ARGS (more arguments for every logic node, such as --baseline
-# touches or --delta-digest on).
+# GS_NODE_ARGS (more arguments for every logic node, such as
+# --new-player-profile slg).
 # Needs bash 5, curl and python3.
 set -uo pipefail
 
@@ -1271,13 +1271,15 @@ sc_perf() {
     start_bots bots 1 --bots 2000 --seconds 20 --rate 10 --hostile 0
     wait_measuring bots || return 1
     sleep 3
-    local cpu0 cmd0 cpu1 cmd1 gw0 gw1 i rss=0 v
+    local cpu0 cmd0 cpu1 cmd1 gw0 gw1 sh0 sh1 i rss=0 v
     cpu0=$(nodes_sum process_cpu_seconds_total)
     gw0=$(metric "$(gw_admin 1)" process_cpu_seconds_total)
+    sh0=$(nodes_sum gs_node_command_seconds_total)
     cmd0=$(nodes_sum gs_node_commands_total)
     sleep 14
     cpu1=$(nodes_sum process_cpu_seconds_total)
     gw1=$(metric "$(gw_admin 1)" process_cpu_seconds_total)
+    sh1=$(nodes_sum gs_node_command_seconds_total)
     cmd1=$(nodes_sum gs_node_commands_total)
     for ((i = 0; i < NODES; i++)); do
         v=$(metric "$(node_admin "$i")" process_resident_memory_bytes)
@@ -1285,19 +1287,20 @@ sc_perf() {
     done
     wait_bots
     check_bots
-    local us gw p50 p99 tput
+    local us gw sh p50 p99 tput
     per_command() {
         awk -v a="$1" -v b="$2" -v c="$cmd0" -v d="$cmd1" \
             'BEGIN { if (a == "NA" || b == "NA" || c == "NA" || d == "NA" || d - c <= 0) print "NA"; else printf "%.3f", (b - a) * 1e6 / (d - c) }'
     }
     us=$(per_command "$cpu0" "$cpu1")
     gw=$(per_command "$gw0" "$gw1")
+    sh=$(per_command "$sh0" "$sh1")
     p50=$(json "$SC_DIR/bots.json" latency_us.p50)
     p99=$(json "$SC_DIR/bots.json" latency_us.p99)
     tput=$(json "$SC_DIR/bots.json" throughput)
-    printf 'cpu_us_per_command\tgateway_cpu_us_per_command\tp50_us\tp99_us\tcmd_per_s\tnode_rss_mib\n%s\t%s\t%s\t%s\t%s\t%s\n' \
-        "$us" "$gw" "$p50" "$p99" "$tput" "$((rss / 1048576))" > "$SC_DIR/perf.tsv"
-    note "node CPU $us us/command ($(awk -v a="$cpu0" -v b="$cpu1" 'BEGIN { printf "%.2f", b - a }') s over $((${cmd1%.*} - ${cmd0%.*})) commands), gateway CPU $gw us/command, p50 $p50 us, p99 $p99 us, $tput cmd/s, nodes RSS $((rss / 1048576)) MiB"
+    printf 'cpu_us_per_command\tshard_us_per_command\tgateway_cpu_us_per_command\tp50_us\tp99_us\tcmd_per_s\tnode_rss_mib\n%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$us" "$sh" "$gw" "$p50" "$p99" "$tput" "$((rss / 1048576))" > "$SC_DIR/perf.tsv"
+    note "node CPU $us us/command ($(awk -v a="$cpu0" -v b="$cpu1" 'BEGIN { printf "%.2f", b - a }') s over $((${cmd1%.*} - ${cmd0%.*})) commands), shard time $sh us/command, gateway CPU $gw us/command, p50 $p50 us, p99 $p99 us, $tput cmd/s, nodes RSS $((rss / 1048576)) MiB"
 }
 
 # Soak (report-only, run by name): faults at random among steady load, and

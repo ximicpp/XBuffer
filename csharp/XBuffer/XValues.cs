@@ -1,9 +1,10 @@
 using System;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace XBufferNet {
-    // C++ bool as an element or a field of a struct. A byte other than 0 and 1 would be an undefined C# bool, so
-    // the byte has its own type; it converts to and from bool.
+    // C++ bool as an element or a field of a struct. A byte other than 0 and 1 would be an undefined C# bool, so the byte has
+    // its own type; it converts to and from bool.
     public readonly struct XBool : IEquatable<XBool>, IComparable<XBool> {
         readonly byte value;
         XBool(bool b) { value = b ? (byte)1 : (byte)0; }
@@ -16,62 +17,73 @@ namespace XBufferNet {
         public override string ToString() => value != 0 ? "True" : "False";
     }
 
-    // XOptional<T> of a value without containers. It is a value itself: read it, change the copy, assign it back;
-    // a T converts to it, and default(XOptional<T>) is the absent one.
+    // XOptional<T> of a value without containers. It is a value itself: read it, change the copy, assign it back; a T converts
+    // to it, and default(XOptional<T>) is the absent one.
     [StructLayout(LayoutKind.Sequential)]
-    public readonly struct XOptional<T> where T : unmanaged {
-        readonly byte state;    // any value but 1 reads as absent
+    public readonly struct XOptional<T> : IXValue where T : unmanaged {
+        static class Made {
+            internal static readonly XTypeRef Type = XT.Value<XOptional<T>>(XT.Optional(XType<T>.Ref));
+        }
+        XTypeRef IXValue.Type => Made.Type;
+
         readonly T value;
+        readonly XBool has;
         public XOptional(T value) {
             this = default;
-            state = 1;
             this.value = value;
+            has = true;
         }
-        public bool HasValue => state == 1;
-        public T Value => state == 1 ? value : throw new InvalidOperationException("XBuffer: no value");
-        public T GetValueOrDefault(T fallback = default) => state == 1 ? value : fallback;
+        public bool HasValue => has;
+        public T Value {
+            get {
+                if (!has) XThrow.NoValue();
+                return value;
+            }
+        }
+        public T GetValueOrDefault(T fallback = default) => has ? value : fallback;
         public bool TryGetValue(out T value) {
             value = GetValueOrDefault();
-            return state == 1;
+            return has;
         }
         public static implicit operator XOptional<T>(T value) => new XOptional<T>(value);
-        public override string ToString() => state == 1 ? value.ToString() : "";
+        public override string ToString() => has ? value.ToString() : "";
     }
 
     // XOptional<T> of a value that holds strings or containers.
     public readonly unsafe struct XOptionalOf<V> : IXView<XOptionalOf<V>> where V : struct, IXView<V> {
-        static class Table {
-            internal static readonly XTypeRef Type =
-                XT.Optional(default(V).Align + default(V).Stride, default(V).Align, default(V).Type);
+        static class Made {
+            internal static readonly XTypeRef Type = XT.Optional(default(V).Type);
         }
         readonly XCtl* c;
-        readonly uint o, v;
-        public XOptionalOf(XCtl* c, uint offset, uint version) { this.c = c; o = offset; v = version; }
-        XOptionalOf<V> IXView<XOptionalOf<V>>.At(XCtl* c, uint offset, uint version) => new XOptionalOf<V>(c, offset, version);
-        int IXView<XOptionalOf<V>>.Stride => default(V).Align + default(V).Stride;
-        int IXView<XOptionalOf<V>>.Align => default(V).Align;
-        XTypeRef IXView<XOptionalOf<V>>.Type => Table.Type;
+        readonly byte* p;
+        readonly uint v;
+        [MethodImpl(XT.Inline)]
+        public XOptionalOf(XCtl* c, byte* place, uint version) { this.c = c; p = place; v = version; }
+        [MethodImpl(XT.Inline)]
+        XOptionalOf<V> IXView<XOptionalOf<V>>.At(XCtl* c, byte* place, uint version) => new XOptionalOf<V>(c, place, version);
+        int IXView<XOptionalOf<V>>.Stride { [MethodImpl(XT.Inline)] get => XT.Up(default(V).Stride + 1, default(V).Align); }
+        int IXView<XOptionalOf<V>>.Align { [MethodImpl(XT.Inline)] get => default(V).Align; }
+        XTypeRef IXView<XOptionalOf<V>>.Type => Made.Type;
 
-        public bool HasValue => *XCtl.At(c, o, v) == 1;
-        public V Value => HasValue ? Held : throw new InvalidOperationException("XBuffer: no value");
+        public bool HasValue => XCtl.Read(c, p, v)[default(V).Stride] != 0;
+        public V Value {
+            get {
+                if (!HasValue) XThrow.NoValue();
+                return default(V).At(c, p, c->version);
+            }
+        }
         public bool TryGetValue(out V value) {
             bool has = HasValue;
-            value = has ? Held : default(V).At(XCtl.Nothing, 0, 0);
+            value = has ? default(V).At(c, p, c->version) : default(V).At(XCtl.Nothing, null, 0);
             return has;
         }
-        V Held => default(V).At(c, o + (uint)default(V).Align, v);
 
-        // A new empty value in place of the old one.
+        // A new value, as C++ starts it, in place of the old one.
         public V Emplace() {
-            Reset();
-            *XCtl.At(c, o, v) = 1;
-            return default(V).At(c, XCtl.Offset(c, o, v) + (uint)default(V).Align, c->version);
+            byte* place = Native.xc_emplace(c, Made.Type.P, XCtl.Write(c, p, v));
+            return default(V).At(c, place, c->version);
         }
-        // No value; what it held is freed.
-        public void Reset() {
-            uint at = XCtl.Offset(c, o, v);
-            XCtl.Reset(c, default(V).Type.P, at + (uint)default(V).Align);
-            c->image[at] = 0;
-        }
+        // No value.
+        public void Reset() => Native.xc_reset(c, Made.Type.P, XCtl.Write(c, p, v));
     }
 }

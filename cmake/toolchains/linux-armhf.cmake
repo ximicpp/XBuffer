@@ -1,14 +1,14 @@
-# 32-bit Linux (ARMv7, hard float) with the distribution's GCC (g++-arm-linux-gnueabihf), C++20 or C++23. The programs
+# 32-bit Linux (ARMv7, hard float) with the distribution's GCC (g++-arm-linux-gnueabihf). The programs
 # are static, and CTest runs them through qemu-arm.
 #
-#   cmake -S . -B build/armhf -G Ninja -DXBUFFER_CXX_STANDARD=20 \
-#         -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/linux-armhf.cmake
+#   cmake -S . -B build/armhf -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/linux-armhf.cmake
 set(CMAKE_SYSTEM_NAME Linux)
 set(CMAKE_SYSTEM_PROCESSOR arm)
 find_program(XBUFFER_ARMHF_CXX NAMES arm-linux-gnueabihf-g++ REQUIRED)
 set(CMAKE_CXX_COMPILER "${XBUFFER_ARMHF_CXX}")
 # GCC notes that 7.1 changed how it passes std::vector iterators: no two compilers meet here.
-set(CMAKE_CXX_FLAGS_INIT "-Wno-psabi")
+# GCC 13 sees the second field of a constant record of two floats as the end of a string that is too short.
+set(CMAKE_CXX_FLAGS_INIT "-Wno-psabi -Wno-array-bounds")
 set(CMAKE_EXE_LINKER_FLAGS_INIT "-static")
 set(XBUFFER_CORE_LIBRARY STATIC CACHE STRING "SHARED or STATIC")   # a static program loads no shared library
 find_program(XBUFFER_QEMU_ARM NAMES qemu-arm-static qemu-arm)

@@ -1,4 +1,4 @@
-// The checker against the examples of docs/rewrite/FINGERPRINT.md, messages written by hand, and itself.
+// The checker against the examples of docs/FINGERPRINT.md, messages written by hand, and itself.
 #include "random_messages.hpp"
 
 #include <cstdio>
@@ -152,6 +152,9 @@ void test_padding() {
         const Result result = check_compact(message, fingerprint(message), other);
         expect((result.verdict == Verdict::ok) == right, "a byte that is no content at " + std::to_string(at));
         expect(!right || (result.content == content && without_padding(result, other) == bytes), "the content without it");
+        other[3] = 0;   // the same bytes as an image
+        expect(check_image(message, fingerprint(message), other, false).faults.empty() == right,
+               "a byte that is no content in an image at " + std::to_string(at));
     }
 }
 
@@ -164,9 +167,10 @@ void test_image_by_hand() {
                       "00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00");                         // 136
     write(image, 4, image.size(), 4);
     write(image, 16, 24, 4);
-    write(image, 20, 136 / 8, 4);
+    write(image, 20, 88 / 8, 4);
     write(image, 48, (120 - 48) | 3, 8);
-    write(image, 136, u64{1} << 56 | u64{88 / 8} << 28, 8);  // the chain of 16 bytes leads to that of 8 bytes
+    write(image, 88, u64{136 / 8} << 28, 8);  // the chain of 8 bytes leads to that of 16 bytes
+    write(image, 136, u64{1} << 56, 8);
     const Image good = check_image(HAND, type, image, true);
     expect(good.faults.empty(), "the image by hand: " + (good.faults.empty() ? "" : good.faults[0]));
     expect(good.content == HAND_CONTENT, "the content of the image");
@@ -178,13 +182,32 @@ void test_image_by_hand() {
     };
     changed("not marked", 0, 'X', 1, false);
     changed("dead bytes that are missing", 16, 16, 4, true);
-    changed("a chain through a live block", 136, u64{1} << 56 | u64{96 / 8} << 28, 8, true);
-    changed("levels that do not descend", 136, u64{1} << 56 | u64{88 / 8} << 28 | 88 / 8, 8, true);
+    changed("a chain through a live block", 136, u64{1} << 56 | 96 / 8, 8, true);
+    changed("levels that do not ascend", 136, u64{1} << 56 | u64{88 / 8} << 28, 8, true);
     changed("capacity below the size", 112, 2, 4, true);
     changed("a block over another one", 60, (112 - 60) | 1, 4, true);
     changed("an old byte in a free block", 145, 1, 1, true);
     changed("an old byte in the room of a vector", 126, 1, 1, true);
     changed("a head that points into the root", 48, ~u64{7} | 1, 8, true);
+
+    // Three free blocks of one size. Only the first one says more than where the next one is.
+    std::string chain = image;
+    chain[3] = 0;
+    write(chain, 88, 136 / 8, 8);
+    write(chain, 136, 144 / 8, 8);
+    const auto chained = [&](const char* what, std::size_t at, u64 value, u32 bytes, bool right) {
+        std::string other = chain;
+        write(other, at, value, bytes);
+        expect(check_image(HAND, type, other, false).faults.empty() == right, what);
+    };
+    chained("a chain of three blocks", 0, 'X', 1, true);
+    chained("the size of blocks in the second one", 143, 1, 1, false);
+    chained("the next chain in the third one", 144, u64{1} << 28, 8, false);
+    // What an image may have where a compact message has zeros, and where not.
+    chained("behind the root", 84, 1, 1, true);
+    chained("padding of the record", 77, 1, 1, true);
+    chained("the room of a vector", 126, 1, 1, true);
+    chained("behind has", 75, 1, 1, false);
 }
 
 void test_with_itself(int rounds) {

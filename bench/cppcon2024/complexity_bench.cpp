@@ -1,13 +1,11 @@
 // Iso-byte structural complexity benchmark across all 8 CppCon 2024 libraries:
 //   - Flat-3KB  : Original 2024 Character (~3.0 KB, ~80% flat POD vectors, 14 containers, depth 2)
-//   - Rich-3KB  : Nested game Character (~3.1 KB zpp / ~4.4 KB XBuffer, 107 containers, depth 4, L1d-resident)
+//   - Rich-3KB  : Nested game Character (~3.1 KB zpp, 107 containers, depth 4, L1d-resident)
 //   - Flat-12KB : 2024 Character scaled k=4 (~11.5 KB, ~82% flat POD vectors, 38 containers, depth 2)
-//   - Rich-12KB : Commercial nested Character (~11.9 KB zpp / ~16.3 KB XBuffer, 373 containers, depth 4)
+//   - Rich-12KB : Commercial nested Character (~11.9 KB zpp, 373 containers, depth 4)
 // Compares trusted_reuse, varied_reuse (16 shapes, fits in L2), checked_reuse, fresh, send/recv split, and view.
 
-#include "xbuffer.hpp"
-#include "xbuffer_receiver.hpp"
-
+#include <type_traits>  // msgpack uses it without including it, which libc++ minds
 #define MSGPACK_NO_BOOST 1
 #include <msgpack.hpp>
 #include "zpp_bits.h"
@@ -130,7 +128,7 @@ XBUFFER_RECORD(xo_rich::QuestObjective, target_id, current, required, desc)
 XBUFFER_RECORD(xo_rich::Quest, quest_id, status, accepted_at, title, objectives)
 XBUFFER_RECORD(xo_rich::RichCharacter, id, name, guild_name, title, level, healthpoint, manapoint, speed, pos,
                items, path, attributes, equips, skills, quests)
-XBUFFER_REGISTER_SCHEMA_NAME(xo_rich::RichCharacter, "bench.cppcon2024.RichCharacter")
+XBUFFER_MESSAGE(xo_rich::RichCharacter, "bench.cppcon2024.RichCharacter")
 
 #define CC24_CISTA_RICH(NS) \
   namespace cista_rich_##NS { \
@@ -607,10 +605,10 @@ static inline uint64_t touch_rich(const Ch& c) {
 
 static size_t count_rich_containers(const rich_std::RichCharacter& c) {
   size_t n = 9; // name, guild, title, items, path, attrs, equips, skills, quests
-  for (const auto& [k, it] : c.items) n += 3; // name, affixes, flags
+  n += 3 * c.items.size(); // name, affixes, flags
   for (const auto& e : c.equips) {
     n += 4; // name, creator, attrs, gems
-    for (const auto& g : e.gems) n += 2; // name, bonuses
+    n += 2 * e.gems.size(); // name, bonuses
   }
   for (const auto& s : c.skills) {
     n += 2; // name, effects
@@ -623,19 +621,17 @@ static size_t count_rich_containers(const rich_std::RichCharacter& c) {
   return n;
 }
 
-static void fill_xo_rich(xo_rich::RichCharacter& r, const rich_std::RichCharacter& c, bool do_reserve = true) {
+static void fill_xo_rich(xo_rich::RichCharacter& r, const rich_std::RichCharacter& c) {
   r.id = c.id; r.name = c.name.c_str(); r.guild_name = c.guild_name.c_str(); r.title = c.title.c_str();
   r.level = c.level; r.healthpoint = c.healthpoint; r.manapoint = c.manapoint; r.speed = c.speed;
   r.pos = {c.pos.x, c.pos.y, c.pos.z};
-  if (do_reserve) {
-    r.items.reserve(c.items.size()); r.path.reserve(c.path.size()); r.attributes.reserve(c.attributes.size());
-    r.equips.reserve(c.equips.size()); r.skills.reserve(c.skills.size()); r.quests.reserve(c.quests.size());
-  }
+  r.items.reserve(c.items.size()); r.path.reserve(c.path.size()); r.attributes.reserve(c.attributes.size());
+  r.equips.reserve(c.equips.size()); r.skills.reserve(c.skills.size()); r.quests.reserve(c.quests.size());
   for (const auto& [k, it] : c.items) {
     auto& d = r.items[k];
     d.id = it.id; d.number = it.number; d.uuid = it.uuid; d.timestamp = it.timestamp;
     d.name = it.name.c_str();
-    if (do_reserve) { d.affixes.reserve(it.affixes.size()); d.flags.reserve(it.flags.size()); }
+    d.affixes.reserve(it.affixes.size()); d.flags.reserve(it.flags.size());
     for (const auto& a : it.affixes) d.affixes.push_back({a.attr_id, a.value});
     for (uint32_t fl : it.flags) d.flags.push_back(fl);
   }
@@ -645,19 +641,19 @@ static void fill_xo_rich(xo_rich::RichCharacter& r, const rich_std::RichCharacte
     auto& d = r.equips.emplace_back();
     d.id = e.id; d.number = e.number; d.uuid = e.uuid; d.timestamp = e.timestamp; d.level = e.level;
     d.name = e.name.c_str(); d.creator = e.creator.c_str();
-    if (do_reserve) { d.attributes.reserve(e.attributes.size()); d.gems.reserve(e.gems.size()); }
+    d.attributes.reserve(e.attributes.size()); d.gems.reserve(e.gems.size());
     for (float a : e.attributes) d.attributes.push_back(a);
     for (const auto& g : e.gems) {
       auto& dg = d.gems.emplace_back();
       dg.id = g.id; dg.tier = g.tier; dg.name = g.name.c_str();
-      if (do_reserve) dg.bonuses.reserve(g.bonuses.size());
+      dg.bonuses.reserve(g.bonuses.size());
       for (const auto& b : g.bonuses) dg.bonuses.push_back({b.attr_id, b.value});
     }
   }
   for (const auto& s : c.skills) {
     auto& ds = r.skills.emplace_back();
     ds.id = s.id; ds.level = s.level; ds.cooldown_ms = s.cooldown_ms; ds.name = s.name.c_str();
-    if (do_reserve) ds.effects.reserve(s.effects.size());
+    ds.effects.reserve(s.effects.size());
     for (const auto& ef : s.effects) {
       auto& def = ds.effects.emplace_back();
       def.effect_id = ef.effect_id; def.magnitude = ef.magnitude; def.duration = ef.duration; def.tag = ef.tag.c_str();
@@ -666,7 +662,7 @@ static void fill_xo_rich(xo_rich::RichCharacter& r, const rich_std::RichCharacte
   for (const auto& [k, q] : c.quests) {
     auto& dq = r.quests[k];
     dq.quest_id = q.quest_id; dq.status = q.status; dq.accepted_at = q.accepted_at; dq.title = q.title.c_str();
-    if (do_reserve) dq.objectives.reserve(q.objectives.size());
+    dq.objectives.reserve(q.objectives.size());
     for (const auto& o : q.objectives) {
       auto& do_ = dq.objectives.emplace_back();
       do_.target_id = o.target_id; do_.current = o.current; do_.required = o.required; do_.desc = o.desc.c_str();
@@ -1359,34 +1355,31 @@ static uint64_t mutate_rich_rw_tick_pb(protobuf_rich::RichCharacter& m, uint64_t
 static void run_flat_workload(const char* tag, size_t k, std::mt19937_64& rng) {
   const stdm::Character src_std = make_flat_scaled(k);
   const uint64_t want = checksum(src_std);
-  const auto cap = XUntypedBuffer::maximum_capacity(1 << 24);
   std::vector<std::function<void()>> tasks;
 
   // XBuffer
   tasks.push_back([&] {
     using C = xo::Character;
-    auto src = XBuffer<C>::create(64 * 1024, cap);
-    (void)src.edit([&](C& r) { xo::fill(r, src_std); });
-    std::string w0 = src.save_verified();
-    XReceiver<XLink::server_peer> rx(cap);
-    auto held = XBuffer<C>::load(w0, cap);
-    expect(tag, checksum(held.plain_root()), want);
-    std::string w = w0;
+    XBuffer<C> src(xo::LIMIT);
+    xo::edit(src, [&](C& r) { xo::fill(r, src_std); });
+    std::string w, w0; xo::send_image(src, w0);
+    XBuffer<C> held(xo::LIMIT); xo::receive(held, w0);
+    expect(tag, held.read(checksum<C>), want);
     put(tag, "wire_raw", "XBuffer", double(w0.size()));
     put(tag, "wire_zstd3", "XBuffer", double(zstd3(w0.data(), w0.size())));
     put(tag, "trusted_reuse", "XBuffer", time_op([&](size_t) {
-      src.save_verified_into(w); if (!rx.reload(held, w)) throw std::runtime_error("xo");
-      return touch_flat(held.plain_root());
+      xo::send_image(src, w); xo::receive(held, w); return held.read(touch_flat<C>);
     }));
     put(tag, "checked_reuse", "XBuffer", time_op([&](size_t) {
-      src.save_verified_into(w); held.raw().reload_verified<C>(w); if (!held.ok()) throw std::runtime_error("xof");
-      return touch_flat(held.plain_root());
+      xo::send_compact(src, w); xo::receive_checked(held, w); return held.read(touch_flat<C>);
     }));
     put(tag, "fresh_trusted", "XBuffer", time_op([&](size_t) {
-      std::string wf = src.save_verified(); auto r = rx.load_untyped<C>(wf); return touch_flat(r->root<C>());
+      std::string wf; xo::send_image(src, wf);
+      XBuffer<C> r(xo::LIMIT); xo::receive(r, wf); return r.read(touch_flat<C>);
     }));
     put(tag, "fresh_checked", "XBuffer", time_op([&](size_t) {
-      std::string wf = src.save_verified(); auto r = XBuffer<C>::load(wf, cap); return touch_flat(r.plain_root());
+      std::string wf; xo::send_compact(src, wf);
+      XBuffer<C> r(xo::LIMIT); xo::receive_checked(r, wf); return r.read(touch_flat<C>);
     }));
   });
 
@@ -1563,125 +1556,91 @@ static void run_rich_workload(const char* tag, const RichProfile& prof, std::mt1
     want_hop0 = checksum_rich(tmp);
   }
 
-  const auto cap = XUntypedBuffer::maximum_capacity(1 << 24);
   std::vector<std::function<void()>> tasks;
 
-  // XBuffer (reserved = best-practice fill; also reports compacted & unreserved)
+  // XBuffer. On a trusted link the message goes as it lies in its buffer, with the spare room that its containers have. The
+  // characters of the first row have been changed once, so there is some; those of the second row were only just filled, with
+  // room for exactly what they have. The third row sends the compact form. A receiver that checks takes that form only.
   tasks.push_back([&] {
     using C = xo_rich::RichCharacter;
-    auto mk = [&](const rich_std::RichCharacter& ch, bool do_reserve, bool do_compact) {
-      auto b = XBuffer<C>::create(128 * 1024, cap);
-      (void)b.edit([&](C& r) { fill_xo_rich(r, ch, do_reserve); });
-      if (!b.ok()) throw std::runtime_error("xo rich fill");
-      if (do_compact) {
-        std::string cw = b.save_compact();
-        return XBuffer<C>::load(cw, cap);
-      }
+    const auto fill = [](const rich_std::RichCharacter& ch) {
+      XBuffer<C> b(xo::LIMIT);
+      xo::edit(b, [&](C& r) { fill_xo_rich(r, ch); });
       return b;
     };
-    auto run_xo_variant = [&](const char* label, bool do_reserve, bool do_compact, bool full_suite) {
-      auto src = mk(src_std, do_reserve, do_compact);
-      std::string w0 = src.save_verified();
-      XReceiver<XLink::server_peer> rx(cap);
-      XReceiver<XLink::from_client> rxc(cap);
-      auto held = XBuffer<C>::load(w0, cap);
-      expect(label, checksum_rich(held.plain_root()), want);
-      std::string w = w0;
-      put(tag, "wire_raw", label, double(w0.size()));
-      put(tag, "wire_zstd3", label, double(zstd3(w0.data(), w0.size())));
+    const auto change = [](XBuffer<C>& b, const rich_std::RichCharacter& ch) {   // and take it back
+      const std::string title = ch.title, desc = ch.quests[0].second.objectives[0].desc;
+      xo::edit(b, [&](C& r) { mutate_rich_rw_tick(r, 0, title.c_str(), desc.c_str()); });
+    };
+    XBuffer<C> src = fill(src_std), held(xo::LIMIT);
+    std::vector<XBuffer<C>> varied; varied.reserve(kVaried);
+    for (const auto& ch : varied_std) varied.push_back(fill(ch));
 
-      put(tag, "send_only", label, time_op([&](size_t) {
-        src.save_verified_into(w); clobber(w.data()); return uint64_t(uint8_t(w[40]));
+    // send: how the sender builds the bytes; receive: how the receiver takes them. t, v, ...: the names of the metrics.
+    const auto link = [&](const char* label, auto&& send, auto&& receive, const char* recv, const char* reuse,
+                          const char* fresh, const char* vary, const char* hop) {
+      std::string w, w0; send(src, w0);
+      receive(held, w0); expect(label, held.read(checksum_rich<C>), want);
+      put(tag, recv, label, time_op([&](size_t) { receive(held, w0); return held.read(touch_rich<C>); }));
+      put(tag, reuse, label, time_op([&](size_t) { send(src, w); receive(held, w); return held.read(touch_rich<C>); }));
+      put(tag, fresh, label, time_op([&](size_t) {
+        std::string wf; send(src, wf);
+        XBuffer<C> r(xo::LIMIT); receive(r, wf); return r.read(touch_rich<C>);
       }));
-      put(tag, "recv_trusted", label, time_op([&](size_t) {
-        if (!rx.reload(held, w0)) throw std::runtime_error("xo r");
-        return touch_rich(held.plain_root());
-      }));
-      put(tag, "recv_checked", label, time_op([&](size_t) {
-        held.raw().reload_verified<C>(w0); if (!held.ok()) throw std::runtime_error("xo rf");
-        return touch_rich(held.plain_root());
-      }));
-      put(tag, "trusted_reuse", label, time_op([&](size_t) {
-        src.save_verified_into(w); if (!rx.reload(held, w)) throw std::runtime_error("xo sr");
-        return touch_rich(held.plain_root());
-      }));
-      put(tag, "checked_reuse", label, time_op([&](size_t) {
-        src.save_verified_into(w); held.raw().reload_verified<C>(w); if (!held.ok()) throw std::runtime_error("xo srf");
-        return touch_rich(held.plain_root());
-      }));
-      put(tag, "fresh_trusted", label, time_op([&](size_t) {
-        std::string wf = src.save_verified(); auto r = rx.load_untyped<C>(wf); return touch_rich(r->root<C>());
-      }));
-      put(tag, "fresh_checked", label, time_op([&](size_t) {
-        std::string wf = src.save_verified(); auto r = XBuffer<C>::load(wf, cap); return touch_rich(r.plain_root());
-      }));
-      if (full_suite) {
-        put(tag, "view_admit", label, time_op([&](size_t) {
-          src.save_verified_into(w); auto v = rx.view<C>(w); return touch_rich(v->root());
-        }));
-        put(tag, "view_bounds", label, time_op([&](size_t) {
-          src.save_verified_into(w); auto v = rxc.view<C>(w); return touch_rich(v->root());
-        }));
-        auto rw_buf = mk(src_std, do_reserve, false);
-        put(tag, "rw_rich", label, time_op([&](size_t i) {
-          uint64_t h = 0;
-          (void)rw_buf.edit([&](C& r) { h = mutate_rich_rw_tick(r, i, orig_title.c_str(), orig_desc.c_str()); });
-          if (!rw_buf.ok()) throw std::runtime_error("xo rw_rich");
-          return h;
-        }));
-        expect("xo_rw_rich", checksum_rich(rw_buf.plain_root()), want);
-      }
-      std::vector<XBuffer<C>> vxo; vxo.reserve(kVaried);
-      std::vector<std::string> vwires; vwires.reserve(kVaried);
-      for (const auto& ch : varied_std) {
-        vxo.push_back(mk(ch, do_reserve, do_compact));
-        vwires.push_back(vxo.back().save_verified());
-      }
-      put(tag, "varied_reuse", label, time_op([&](size_t i) {
-        vxo[i & (kVaried - 1)].save_verified_into(w);
-        if (!rx.reload(held, w)) throw std::runtime_error("xo v");
-        return touch_rich(held.plain_root());
-      }));
-      put(tag, "varied_checked", label, time_op([&](size_t i) {
-        vxo[i & (kVaried - 1)].save_verified_into(w);
-        held.raw().reload_verified<C>(w); if (!held.ok()) throw std::runtime_error("xo vf");
-        return touch_rich(held.plain_root());
+      put(tag, vary, label, time_op([&](size_t i) {
+        send(varied[i & (kVaried - 1)], w); receive(held, w); return held.read(touch_rich<C>);
       }));
       // Server-to-server hop: receive varied player -> gameplay mutate -> send on
-      {
-        auto held_hop = XBuffer<C>(XUntypedBuffer(64 * 1024, cap.with_growth(XGrowPolicy::Automatic)));
-        std::string w_out;
-        if (!rx.reload(held_hop, vwires[0])) throw std::runtime_error("xo hop check");
-        (void)held_hop.edit([&](C& r) { mutate_rich_hop(r, 0, erase_keys[0]); });
-        if (!held_hop.ok()) throw std::runtime_error("xo hop edit");
-        held_hop.save_verified_into(w_out);
-        auto check_buf = XBuffer<C>::load(w_out, cap);
-        expect("xo_hop", checksum_rich(check_buf.plain_root()), want_hop0);
-
-        put(tag, "hop_trusted", label, time_op([&](size_t i) {
-          const size_t k = i & (kVaried - 1);
-          if (!rx.reload(held_hop, vwires[k])) throw std::runtime_error("xo ht");
-          (void)held_hop.edit([&](C& r) { mutate_rich_hop(r, i, erase_keys[k]); });
-          if (!held_hop.ok()) throw std::runtime_error("xo hte");
-          held_hop.save_verified_into(w_out);
-          clobber(w_out.data());
-          return uint64_t(w_out.size()) ^ uint64_t(uint8_t(w_out[40]));
-        }));
-        put(tag, "hop_checked", label, time_op([&](size_t i) {
-          const size_t k = i & (kVaried - 1);
-          held_hop.raw().reload_verified<C>(vwires[k]);
-          if (!held_hop.ok()) throw std::runtime_error("xo hc");
-          (void)held_hop.edit([&](C& r) { mutate_rich_hop(r, i, erase_keys[k]); });
-          if (!held_hop.ok()) throw std::runtime_error("xo hce");
-          held_hop.save_verified_into(w_out);
-          clobber(w_out.data());
-          return uint64_t(w_out.size()) ^ uint64_t(uint8_t(w_out[40]));
-        }));
-      }
+      std::vector<std::string> wires(kVaried);
+      for (size_t i = 0; i < kVaried; ++i) send(varied[i], wires[i]);
+      XBuffer<C> hopping(xo::LIMIT);
+      const auto pass_on = [&](size_t i) {
+        const size_t k = i & (kVaried - 1);
+        receive(hopping, wires[k]);
+        xo::edit(hopping, [&](C& r) { mutate_rich_hop(r, i, erase_keys[k]); });
+        send(hopping, w);
+      };
+      pass_on(0);
+      receive(held, w); expect("xo_hop", held.read(checksum_rich<C>), want_hop0);
+      put(tag, hop, label, time_op([&](size_t i) {
+        pass_on(i); clobber(w.data()); return uint64_t(w.size()) ^ uint64_t(uint8_t(w[40]));
+      }));
     };
-    run_xo_variant("XBuffer", true, false, true);
-    run_xo_variant("XBuffer (compacted)", true, true, false);
-    run_xo_variant("XBuffer (unreserved)", false, false, false);
+    const auto image = [](XBuffer<C>& b, std::string& out) { xo::send_image(b, out); };
+    const auto compact = [](XBuffer<C>& b, std::string& out) { xo::send_compact(b, out); };
+    const auto load = [](XBuffer<C>& b, std::string_view bytes) { xo::receive(b, bytes); };
+    const auto load_checked = [](XBuffer<C>& b, std::string_view bytes) { xo::receive_checked(b, bytes); };
+
+    const auto form = [&](const char* label, auto&& send) {
+      std::string w, w0; send(src, w0);
+      put(tag, "wire_raw", label, double(w0.size()));
+      put(tag, "wire_zstd3", label, double(zstd3(w0.data(), w0.size())));
+      put(tag, "send_only", label, time_op([&](size_t) {
+        send(src, w); clobber(w.data()); return uint64_t(uint8_t(w[40]));
+      }));
+      link(label, send, load, "recv_trusted", "trusted_reuse", "fresh_trusted", "varied_reuse", "hop_trusted");
+    };
+    form("XBuffer (as filled)", image);
+    change(src, src_std);
+    for (size_t i = 0; i < kVaried; ++i) change(varied[i], varied_std[i]);
+    form("XBuffer", image);
+    form("XBuffer (compact)", compact);
+    link("XBuffer", compact, load_checked, "recv_checked", "checked_reuse", "fresh_checked", "varied_checked", "hop_checked");
+
+    std::string w;
+    put(tag, "view_admit", "XBuffer", time_op([&](size_t) {
+      xo::send_image(src, w); const auto v = xo::TRUSTED.view<C>(w); xo::need(bool(v), "view"); return touch_rich(*v);
+    }));
+    put(tag, "view_bounds", "XBuffer", time_op([&](size_t) {
+      xo::send_compact(src, w); const auto v = xo::UNTRUSTED.view<C>(w); xo::need(bool(v), "view"); return touch_rich(*v);
+    }));
+    XBuffer<C> rw = fill(src_std);
+    put(tag, "rw_rich", "XBuffer", time_op([&](size_t i) {
+      uint64_t h = 0;
+      xo::edit(rw, [&](C& r) { h = mutate_rich_rw_tick(r, i, orig_title.c_str(), orig_desc.c_str()); });
+      return h;
+    }));
+    expect("xo_rw_rich", rw.read(checksum_rich<C>), want);
   });
 
   // zpp::bits (also measures shared std rw_rich)

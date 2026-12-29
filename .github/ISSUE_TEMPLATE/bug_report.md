@@ -9,7 +9,7 @@ labels: bug
 
 **What happened, and what did you expect?**
 
-**Version or commit, platform, compiler, C++ standard and `XBUFFER_` switches:**
+**Version or commit, platform, compiler, C++ standard and `XBUFFER_` settings:**
 
 **A small program or commands that show it:**
 

@@ -5,8 +5,8 @@ using System.Diagnostics;
 using Game;
 using XBufferNet;
 
-// The time and the garbage of what a client does with a WorldView: receive it,
-// read it, change it, send it on. MemoryPack does the same with the same units.
+// The time and the garbage of what a client does with a WorldView: receive it, read it, change it, send it on. MemoryPack does
+// the same with the same units.
 internal static class Bench {
     const int Rounds = 12;
     static long sink;       // what was read, so that the reading stays
@@ -45,139 +45,137 @@ internal static class Bench {
     }
 
     static string NameOf(int i) => i % 2 != 0 ? "Archer Captain " + i : "u" + i;
+    static readonly byte[] Renamed = System.Text.Encoding.UTF8.GetBytes("Renamed Commander of the North");
+
+    // What the changes need beside the root; as a state it makes no garbage.
+    struct Work {
+        internal PackedWorld from;
+        internal byte[][] names;
+        internal int at;
+    }
+
+    static void Fill(WorldView world, Work w) {
+        world.tick = w.from.tick;
+        var units = world.units;
+        units.Clear();
+        units.Reserve(w.from.units.Count);
+        for (int i = 0; i < w.from.units.Count; ++i) {
+            var from = w.from.units[i];
+            var unit = units.Add();
+            unit.id = from.id;
+            unit.owner = from.owner;
+            unit.x = from.x;
+            unit.y = from.y;
+            unit.hp = from.hp;
+            unit.name.Set(w.names[i]);
+        }
+    }
 
     static void Units(int units, int milliseconds) {
-        var renamed = new byte[] { 82, 101, 110, 97, 109, 101, 100, 32, 67, 111, 109, 109, 97, 110, 100, 101, 114, 32, 111, 102,
-                                   32, 116, 104, 101, 32, 78, 111, 114, 116, 104 };    // "Renamed Commander of the North"
-        using var source = XBuffer<WorldView>.Create();
         var packed = new PackedWorld { tick = 7, units = new List<PackedUnit>() };
-        source.Root.tick_(7);
+        var names = new byte[units][];
         for (int i = 0; i < units; ++i) {
-            var p = new PackedUnit { id = (uint)i + 1, owner = (uint)i % 50, x = i * 3, y = i * 5, hp = 100 + i % 100, name = NameOf(i) };
-            packed.units.Add(p);
-            var u = source.Root.units.Add();
-            u.id = p.id;
-            u.owner = p.owner;
-            u.x = p.x;
-            u.y = p.y;
-            u.hp = p.hp;
-            u.name.Set(p.name);
+            packed.units.Add(new PackedUnit { id = (uint)i + 1, owner = (uint)i % 50, x = i * 3, y = i * 5, hp = 100 + i % 100, name = NameOf(i) });
+            names[i] = System.Text.Encoding.UTF8.GetBytes(NameOf(i));
         }
-        source.Relayout();
-        var wire = source.Wire.ToArray();
-        int middle = units / 2;
+        var all = new Work { from = packed, names = names };
+        var one = new Work { at = units / 2 };
+        using var source = new XBuffer<WorldView>();
+        source.Edit(all, static (world, w) => Fill(world, w));
+        var wire = source.Pack().ToArray();
         print(units + " units, " + wire.Length + " bytes");
 
-        using var server = new XBuffer<WorldView>(XLink.FromServer);
-        using var client = new XBuffer<WorldView>(XLink.FromClient);
-        void Receive(XBuffer<WorldView> buffer) => Require(buffer.Load(wire) == XError.Ok);
+        // ---- receiving and reading
+        var fromServer = new XReceiver(XLink.Trusted, 1 << 26);
+        var fromClient = new XReceiver(XLink.Untrusted, 1 << 26);
+        using var buffer = new XBuffer<WorldView>();
         double read = Time("receive, read all", milliseconds, () => {
-            Receive(server);
-            ReadAll(server.Root);
+            Require(fromServer.Load(buffer, wire));
+            ReadAll(buffer.Root);
         });
         Time("receive with the full check, read all", milliseconds, () => {
-            Receive(client);
-            ReadAll(client.Root);
-        });
-        wire.CopyTo(server.Prepare(wire.Length));
-        Time("receive in place, read all", milliseconds, () => {
-            server.Prepare(wire.Length);    // the bytes are there from the round before
-            Require(server.Commit(wire.Length) == XError.Ok);
-            ReadAll(server.Root);
+            Require(fromClient.Load(buffer, wire));
+            ReadAll(buffer.Root);
         });
         Time("receive, read one field", milliseconds, () => {
-            Receive(server);
-            sink = server.Root.units[middle].hp;
+            Require(fromServer.Load(buffer, wire));
+            sink = buffer.Root.units[one.at].hp;
         });
+
+        // ---- changing and sending
         Time("receive, change one hp, send", milliseconds, () => {
-            Receive(server);
-            var unit = server.Root.units[middle];
-            unit.hp -= 3;
-            sink = server.Wire.Length;
+            Require(fromServer.Load(buffer, wire));
+            buffer.Edit(one, static (world, w) => {
+                var unit = world.units[w.at];
+                unit.hp -= 3;
+            });
+            sink = buffer.Borrow().Length;
         });
         Time("receive, rename every tenth, send", milliseconds, () => {
-            Receive(server);
-            var all = server.Root.units;
-            for (int i = 0; i < units; i += 10) all[i].name.Set(renamed);
-            sink = server.Wire.Length;
+            Require(fromServer.Load(buffer, wire));
+            buffer.Edit(one, static (world, w) => {
+                var units = world.units;
+                for (int i = 0; i < units.Count; i += 10) units[i].name.Set(Renamed);
+            });
+            sink = buffer.Borrow().Length;
         });
+        Time("fill, send", milliseconds, () => {
+            source.Edit(all, static (world, w) => Fill(world, w));
+            sink = source.Borrow().Length;
+        });
+        Time("pack", milliseconds, () => sink = source.Pack().Length);
+        Time("remove a unit, add one with a long name", milliseconds, () => buffer.Edit(one, static (world, w) => {
+            var units = world.units;
+            for (int i = 0; i < 100; ++i) {
+                units.RemoveAt(units.Count - 1);
+                var unit = units.Add();
+                unit.id = 5;
+                unit.name.Set(Renamed);
+            }
+        }), 100);
 
-        using var baseline = new XDeltaBaseline();
-        using var replica = new XBuffer<WorldView>(XLink.FromServer);
-        Require(replica.ApplyDelta(source.SaveDelta(baseline)) == XError.Ok);
+        // ---- deltas
+        using var sender = new XDeltaSender<WorldView>();
+        using var follower = new XBuffer<WorldView>();
+        var receiver = new XDeltaReceiver<WorldView>();
+        Require(fromServer.Load(source, wire));     // without the room that filling it has left
+        Require(receiver.Apply(follower, sender.Next(source).Bytes, 1 << 26));
         int turn = 0;
         Time("change one hp, make and apply the delta", milliseconds, () => {
-            var unit = source.Root.units[(turn += 7) % units];
-            unit.hp ^= 1;
-            Require(replica.ApplyDelta(source.SaveDelta(baseline)) == XError.Ok);
-        });
-
-        // Which units to show again, of 3 in 100 that changed.
-        using var tracking = new XBuffer<WorldView>(XLink.FromServer);
-        using var second = new XDeltaBaseline();
-        void Change(XBuffer<WorldView> receiver, XDeltaBaseline of) {
-            var all = source.Root.units;
-            for (int i = 0; i < units; i += 33) {
-                var unit = all[i];
-                unit.x ^= 1;
+            source.Edit(turn += 7, static (world, turn) => {
+                var all = world.units;
+                var unit = all[turn % all.Count];
                 unit.hp ^= 1;
-            }
-            Require(receiver.ApplyDelta(source.SaveDelta(of)) == XError.Ok);
-        }
-        Time("change 3% of the units, make and apply the delta", milliseconds, () => Change(replica, baseline));
-        var shown = new Shown[units];
-        Time("  the same, compare every unit with a copy", milliseconds, () => {
-            Change(replica, baseline);
-            var all = replica.Root.units;
-            for (int i = 0; i < all.Count; ++i)
-                if (shown[i].Update(all[i])) ++sink;
+            });
+            Require(receiver.Apply(follower, sender.Next(source).Bytes, 1 << 26));
         });
-        Change(tracking, second);
-        tracking.ClearChanges();
-        Time("  the same, ask Changed", milliseconds, () => {
-            Change(tracking, second);
-            foreach (int i in tracking.Changed(tracking.Root.units)) sink += i;
-            tracking.ClearChanges();
+        Time("change 3% of the units, make and apply the delta", milliseconds, () => {
+            source.Edit(0, static (world, _) => {
+                var all = world.units;
+                for (int i = 0; i < all.Count; i += 33) {
+                    var unit = all[i];
+                    unit.x ^= 1;
+                    unit.hp ^= 1;
+                }
+            });
+            Require(receiver.Apply(follower, sender.Next(source).Bytes, 1 << 26));
         });
 
-        using var kitchen = XBuffer<Kitchen>.Create();
-        Time("add an int", milliseconds, () => {
-            var scores = kitchen.Root.scores;
+        using var kitchen = new XBuffer<Kitchen>();
+        Time("add an int", milliseconds, () => kitchen.Edit(one, static (k, w) => {
+            var scores = k.scores;
             scores.Clear();
             for (int i = 0; i < 1000; ++i) scores.Add(i);
-        }, 1000);
-        for (uint i = 0; i < 1000; ++i) kitchen.Root.quests.Set(i * 3, (int)i);
+        }), 1000);
+        kitchen.Edit(static k => {
+            for (uint i = 0; i < 1000; ++i) k.quests.Set(i * 3, (int)i);
+        });
         Time("find a key in a map of 1000", milliseconds, () => {
             var quests = kitchen.Root.quests;
             for (uint i = 0; i < 1000; ++i) sink = quests[i * 7 % 1000 * 3];
         }, 1000);
-        Time("remove a unit, add one with a long name", milliseconds, () => {
-            var all = server.Root.units;
-            for (int i = 0; i < 100; ++i) {
-                all.RemoveAt(all.Count - 1);
-                var unit = all.Add();
-                unit.id = 5;
-                unit.name.Set(renamed);
-            }
-        }, 100);
 
-        for (int i = 0; i < units; ++i) kitchen.Root.heroes.Add().id = (uint)i;
-        for (int i = 0; i < 10; ++i) kitchen.Root.lines.Add();
-        Time("a step of a loop, an insertion elsewhere", milliseconds, () => {
-            var root = kitchen.Root;
-            foreach (Hero hero in root.heroes) {
-                root.lines.Insert(0);
-                root.lines.RemoveAt(10);
-                sink = hero.id;
-            }
-        }, units);
-        var held = kitchen.Root.heroes[0];
-        for (int i = 0; i < 5000; ++i) {
-            kitchen.Root.lines.Insert(0);
-            kitchen.Root.lines.RemoveAt(10);
-        }
-        Time("read through a view 10,000 moves old", milliseconds, () => sink = held.id);
-
+        // ---- MemoryPack
         var packedWire = PackedWorld.Write(packed);
         var output = new ArrayBufferWriter<byte>(1 << 17);
         PackedWorld kept = null;
@@ -189,29 +187,11 @@ internal static class Bench {
         });
         Time("MemoryPack: receive, change one hp, send", milliseconds, () => {
             PackedWorld.Read(packedWire, ref kept);
-            kept.units[middle].hp -= 3;
+            kept.units[one.at].hp -= 3;
             output.Clear();
             PackedWorld.Write(kept, output);
         });
         print(string.Format("  receive, read all: {0:F1} times as fast as MemoryPack", other / read));
-    }
-
-    // What a program without Changed keeps of a unit.
-    struct Shown {
-        uint id, owner;
-        int x, y, hp;
-        byte[] name;
-        internal bool Update(Unit u) {
-            var now = u.name.Utf8;
-            if (id == u.id && owner == u.owner && x == u.x && y == u.y && hp == u.hp && now.SequenceEqual(name)) return false;
-            id = u.id;
-            owner = u.owner;
-            x = u.x;
-            y = u.y;
-            hp = u.hp;
-            if (!now.SequenceEqual(name)) name = now.ToArray();
-            return true;
-        }
     }
 
     static void ReadAll(WorldView world) {
@@ -222,9 +202,8 @@ internal static class Bench {
         }
         sink = sum;
     }
-    static void tick_(this WorldView world, ulong tick) => world.tick = tick;
 
-    static void Require(bool ok) {
-        if (!ok) throw new InvalidOperationException("a message was refused");
+    static void Require(XError error) {
+        if (error != XError.Ok) throw new XBufferException(error);
     }
 }

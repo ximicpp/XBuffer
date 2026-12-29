@@ -10,7 +10,6 @@ BASE is a checkout of 2.x as for compare.py, which this script shares its progra
 """
 import argparse
 import concurrent.futures
-import itertools
 import pathlib
 import queue
 import random
@@ -91,9 +90,9 @@ class Report:
         print(f"{name:28}" + "".join(f"{v:>12}" for v in values) + ("  OVER" if bad else ""), flush=True)
 
 
-def execute(command, **options):
+def execute(command, check=True, **options):
     result = subprocess.run([str(c) for c in command], capture_output=True, text=True, **options)
-    if result.returncode != 0:
+    if check and result.returncode != 0:
         sys.exit(f"{' '.join(map(str, command))}\n{(result.stderr or result.stdout)[-3000:]}")
     return result.stdout
 
@@ -125,13 +124,13 @@ def memory(options, report):
 
 def bytes_of(options, report):
     build = compare.Build(options, options.cxx[0], False)
-    build_all([build])
+    compare.compile_all([build.job(program, subject) for program in compare.PROGRAMS for subject in compare.SUBJECTS])
     limits = LIMITS["bytes"]
     report.head("bytes", "2.x", "new", "ratio")
     sizes = {}
     for program in compare.PROGRAMS:
-        old, new = (dict(line.split() for line in execute([build.files[program, s], "--sizes"]).splitlines())
-                    for s in ("2x", "new"))
+        old, new = (dict(line.split() for line in execute([build.file(program, subject), "--sizes"]).splitlines())
+                    for subject in compare.SUBJECTS)
         for name in new:
             was, now = int(old[name]), int(new[name])
             sizes[name] = now
@@ -196,16 +195,11 @@ def shared(options, report):
         execute([compiler, main, library, f"-Wl,-rpath,{options.out}", "-o", start])
         report.head(name, "program ns", "library ns", "ratio", "limit")
         for cell in cells:
-            alone, inside = map(statistics.median, compare.time_cell(cell, (program, start), 9, cores, random.Random(cell)))
-            report.row(cell, f"{alone:.1f}", f"{inside:.1f}", f"{inside / alone:.2f}", f"{LIMITS['shared']['ratio']:.2f}",
-                       value=inside / alone, limit=LIMITS["shared"]["ratio"])
-
-
-def build_all(builds):
-    with concurrent.futures.ThreadPoolExecutor(4) as pool:
-        errors = [e for e in pool.map(compare.compile_one, itertools.chain(*(b.jobs for b in builds))) if e]
-    if errors:
-        sys.exit("\n".join(errors))
+            times = compare.time_cell(cell, (program, start), 9, cores, random.Random(cell))
+            alone, inside = map(statistics.median, times)
+            ratio = compare.ratio(times)
+            report.row(cell, f"{alone:.1f}", f"{inside:.1f}", f"{ratio:.2f}", f"{LIMITS['shared']['ratio']:.2f}",
+                       value=ratio, limit=LIMITS["shared"]["ratio"])
 
 
 def main():

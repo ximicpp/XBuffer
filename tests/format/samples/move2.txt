@@ -1,0 +1,2 @@
+sample.Move {unit u32, speed ?u16, run bool, rest spare7} from {unit u32, rest spare12}
+{unit 287454020, speed [1286], run 1, rest c0c1c2c3c4c5c6}

@@ -1,27 +1,29 @@
 # XBuffer in C# (experimental)
 
 .NET programs read, change and send the messages of C++ programs in place: no serialization step, no objects for the
-content, no garbage. The bytes are the C++ ones, so the server needs no change. The API may change in a minor release.
+content, no garbage. The bytes are the C++ ones, so the server needs no change.
 
 ```csharp
-using var buffer = new XBuffer<WorldView>(XLink.FromServer);   // keep it, use it for every message
+static readonly XReceiver FromServer = new XReceiver(XLink.Trusted, limit: 1 << 20);
 
-if (buffer.Load(bytes) != XError.Ok) return;                   // checked; nothing is decoded
-foreach (Unit unit in buffer.Root.units)
-    if (unit.hp < 10) unit.hp += 5;                            // writes into the message
-Unit mine = buffer.Root.units.Add();                           // a view: it follows its unit
-mine.name.Set("Archer");
-socket.Send(buffer.Wire);                                      // ready to send as it lies there
+using var buffer = new XBuffer<WorldView>();                    // keep it, use it for every message
+
+if (FromServer.Load(buffer, bytes) != XError.Ok) return;        // nothing is decoded
+foreach (Unit unit in buffer.Root.units) Show(unit);
+
+buffer.Edit(world => {                                          // the only place where the content changes
+    world.tick += 1;
+    Unit mine = world.units.Add();
+    mine.name.Set("Archer");
+});
+socket.Send(buffer.Borrow());                                   // the message as it lies there
 ```
 
 ## 1. Install
 
-Take `XBuffer.VERSION.nupkg` from the files of a [release](https://github.com/ximicpp/XBuffer/releases), put it into a
-folder that is a package source, and run `dotnet add package XBuffer`. The project needs
-`<AllowUnsafeBlocks>true</AllowUnsafeBlocks>`.
-
-It is built for netstandard2.1, tested on .NET 11 with the just-in-time compiler and NativeAOT, and has the native library for
-Windows x64 and x86, macOS 12+, and Linux x64 and arm64 with glibc 2.28+. For another platform build
+`dotnet pack csharp/XBuffer` makes the package `XBuffer`; `.github/workflows/native.yml` makes one with the native library for
+Windows x64 and x86, macOS 12+, and Linux x64 and arm64 with glibc 2.28+. The project that uses it needs
+`<AllowUnsafeBlocks>true</AllowUnsafeBlocks>`. It is built for netstandard2.1 and tested on .NET 11. For another platform build
 [csharp/native](../csharp/native) with CMake; it is tested on Android and iOS, but no .NET app has been tried there.
 
 ## 2. Generate the C# types
@@ -30,91 +32,110 @@ Your C++ headers stay the only definition of the messages. A small program write
 ([example](../csharp/examples/world/generate.cpp)):
 
 ```cpp
-#include "messages.hpp"        // your types, with their XBUFFER_RECORD lines
-#include "xbuffer_csharp.hpp"  // csharp/ in a checkout, beside xbuffer.hpp when installed
+#include "messages.hpp"             // your types, with their XBUFFER_RECORD lines
+#include <xbuffer/ext/csharp.hpp>
 
 int main(int, char** argv) {
     return xbuffer::csharp::generate<WorldView, PlayerState>(argv[1], {.name_space = "Game"});
 }
 ```
 
-Commit the file it writes, and run the program in the C++ build, so that a type and its C# code change together.
+Commit the file it writes, and run the program in the C++ build, so that a type and its C# code change together. What it cannot
+write it reports by name.
 
 | C++ | C# |
 | --- | --- |
 | Integers, `float`, `double`, enums | The C# type of the same size; `char` and `std::byte` are `byte` |
 | `bool` | `bool`, or `XBool` in structs and lists |
-| Record without containers | A struct: read it, change the copy, assign it back |
+| Record without strings and containers | A struct: read it, change the copy, assign it back. `Item.Default` has the values that a new one has in C++ |
 | Record with strings or containers, and every root | A view: its properties read and write the buffer |
-| `XString`, `XVector`, `XSet`, `XMap`, `XOptional` | The same names; `XVectorOf`, `XMapOf` and `XOptionalOf` hold views, `XStringSet` and `XStringMap` have string keys |
-| Array of `N` | `XArray<T>` or `XArrayOf<V>`; `int_x4` in a struct |
+| `XString`, `XVector`, `XMap`, `XOptional` | The same names; `XVectorOf`, `XMapOf` and `XOptionalOf` hold views, `XStringMap` and `XStringMapOf` have string keys |
+| `std::array` | `XArray<T>` or `XArrayOf<V>`; a struct of its own inside a struct |
 | `XSpare<N>` | Nothing; the bytes are kept |
 
-`XBUFFER_CSHARP_NAME(game::Pair<int>, "IntPair")` renames a type, which templates need.
-`XBUFFER_CSHARP_ENUM(Region, east, west)` lists enum values outside -128 to 127. Not supported, and reported by name:
-`XHashMap`, a `bool` or a record as a key, an array of strings inside another container.
+`XBUFFER_CSHARP_NAME(game::Pair<int>, "IntPair")` renames a type, which templates need. `XBUFFER_CSHARP_ENUM(Region, east, west)`
+lists enum values that the generator does not find: those outside -128 to 127, or 0 to 255 without a sign. The keys of a map
+are integers, enums or strings.
 
-## 3. Receive
+## 3. Read
 
-`Load(bytes)` copies a message in. To save the copy, let the network write into the buffer:
+`buffer.Root` and every string, list, map and record with containers in it is a **view**: a small value that names a place in
+the buffer. **It is valid until the buffer changes: until the next `Edit`, message or delta.** After that it throws
+`InvalidOperationException`; take it from `Root` again.
+
+- `list[i]` and `map[key]` of plain values are copies. `list.Span` is the fastest loop.
+- A string has `Utf8`, which makes no garbage, and `ToString()`. The keys of string maps can be either.
+- A `foreach` over a map comes in the order of the keys.
+- `map[key]` throws if the key is not there; `TryGetValue` asks.
+
+## 4. Change
+
+`buffer.Edit(root => ...)` is the only place where the content changes, as `edit()` in C++. Take views from the root that it
+passes: those from before the `Edit` are invalid, and those from inside end with it. Put changes that belong together into one
+`Edit`: the message is tidied up once, at its end.
+
+- **When a list or map gets or loses elements, the views of its elements end**; take them from it again. `Add`, `Insert`,
+  `GetOrAdd` and `Emplace` return the new element. In a development build a view that has ended throws. Otherwise it is not
+  noticed, and reads and writes what lies there now, as a reference in C++ does.
+- `world.units[3].hp = 7` does not compile (CS1612). Write `var unit = world.units[3]; unit.hp = 7;`.
+- Write plain values of a list with `list.Set(i, value)`, or many with `Assign`, `AddRange` and `EditSpan`.
+- New elements have the values that C++ gives them, also where these are not 0.
+- `to.CopyFrom(from)` copies the content of a view, also from another buffer.
+- `Edit(state, static (root, state) => ...)` makes no garbage; a lambda that captures variables makes some.
+- `Edit` returns `XError.OverLimit` if the message is larger than the limit of the buffer. The change is done all the same. If
+  the function throws, what it has changed until then stays: C# has no transactions.
+
+## 5. Send and receive
+
+| Call | What it gives | For |
+| --- | --- | --- |
+| `buffer.Pack()`, `TryPack(span, out n)` | the compact form: the smallest, without anything that was removed | players, storage, everybody who does not trust the sender |
+| `buffer.Borrow()` | the message as it lies in memory, without a copy | receivers that trust the sender |
+
+Both spans are valid until the buffer changes, the first one also only until the next `Pack`.
+
+An `XReceiver` says who sends and how large a message may be. `XLink.Untrusted` checks every byte and takes only the compact
+form; `XLink.Trusted` looks at the header, for your own servers. Read files as `Untrusted`. A message that is refused changes
+nothing. To save the copy, let the network write into a buffer:
 
 ```csharp
-int length = ReadLength(socket);
-if (length > limit) return;                      // a client names this number: compare it first
-ReadExactly(socket, buffer.Prepare(length));
-if (buffer.Commit(length) != XError.Ok) return;
+if (receiver.Prepare(buffer, length, out Span<byte> room) != XError.Ok) return;    // compares with the limit first
+ReadExactly(socket, room);
+if (receiver.Commit(buffer, length) != XError.Ok) return;
 ```
 
-The constructor's `XLink` says who sends: `FromClient` gets the full check, your own server the header check. Read files with
-`XLink.FromClient`, and keep a checksum beside them. A message of another schema gives `XError.SchemaMismatch`. To
-find out at login, compare `XBuffer<WorldView>.SchemaHash` with `wire_schema_hash_v<WorldView>()` on the server.
-
-## 4. Read and change
-
-`Root` and every record, string and list in it is a *view* that names a place in the buffer.
-
-- A view follows its element while others come and go. When its element is removed, the content is replaced or the buffer
-  is disposed, it throws `InvalidOperationException`. Take views of elements from `Root` again instead of keeping them for long.
-- `buffer.Root.tick = 7` does not compile (CS1612). Write `var world = buffer.Root; world.tick = 7;`.
-- A `foreach` may change the buffer. Over records, strings and lists it visits the elements that were there when it began.
-- `list[i]` of a plain value is a copy; write with `list.Set(i, value)`. `list.Span` is the fastest loop, valid until
-  something is added or removed anywhere in the buffer.
-- **What C# creates is all zero bytes**, also where the C++ type has another default. The generated code marks such fields.
-- A string has `Utf8` and `ToString()`; keys of string maps can be either.
-
-## 5. Send, and follow what changed
-
-`Wire` is the message, valid until the buffer changes. `SaveDelta(baseline)` gives what changed since the last call with that
-baseline, and the receiver calls `ApplyDelta`. After `XError.DeltaBaseMismatch` the sender calls `baseline.Reset()`. C# and
-C++ use the same deltas ([DELTA_SYNC.md](DELTA_SYNC.md)). They come from a server: a buffer made with `XLink.FromClient`,
-or with `Create()`, throws.
-
-A message can carry bytes of removed elements and of earlier messages. Call `Relayout()` before sending to a receiver that
-must not see them; `XBUFFER_CLIENT_VISIBLE` has no effect in C#.
-
-A client can ask which elements the deltas changed:
+`XHandshake` finds out at login whether both ends know the same messages, with the same bytes as `handshake_hello()` in C++:
 
 ```csharp
-while (NextDelta(out var bytes))                               // all that arrived since the last frame
-    if (client.ApplyDelta(bytes) != XError.Ok) return AskForNewStream();
-var world = client.Root;
-foreach (int i in client.Changed(world.units))                 // positions, ascending
-    Refresh(i, world.units[i]);
-if (client.HasChanged(world.title)) ShowTitle(world.title);
-client.ClearChanges();                                         // all shown: start again from here
+static readonly XHandshake Handshake = new XHandshake().Add<WorldView>().Add<PlayerState>();
+
+socket.Send(Handshake.Hello());
+if (Handshake.Check(theirHello, out string[] different) != XError.Ok) return;
 ```
 
-Whatever has another value than at the last `ClearChanges()` is reported, and sometimes a little more. Everything counts as
-changed before the first `ClearChanges()` and after a whole message. Compare `Count` to notice removed elements. A
-plain field is no view: compare its value.
+## 6. Deltas
 
-## 6. Memory and errors
+`XDeltaSender<R>` sends the bytes that changed since its last frame, `XDeltaReceiver<R>` applies them, in order. C++ and C# use
+the same frames, for links that trust the sender.
 
-- `Dispose` buffers and baselines; there is no finalizer. A buffer belongs to one thread at a time, also for reading.
-- A change beyond the maximum capacity throws `XBufferException` and leaves the buffer usable. The maximum is 64 MiB, or 16 MiB
-  in a 32-bit process, unless the constructor gets another.
-- `Relayout()` removes free space, `ShrinkToFit()` gives memory back.
-- `XChecks.Enabled`, on in debug builds, checks every message fully and reports buffers that were not disposed. Do not
-  measure with it.
+```csharp
+using var sender = new XDeltaSender<WorldView>();               // one per buffer and audience
+socket.Send(sender.Next(world).Bytes);                          // the first one is the whole message
 
-C# has no transactions, `XHashMap`, fixed-size messages or handshake: send C# clients ordinary messages or deltas.
+var receiver = new XDeltaReceiver<WorldView>();                 // one per buffer
+XError error = receiver.Apply(view, frame, limit);
+```
+
+`XError.NeedWhole`: a frame is missing, or something else has changed the buffer. The sender calls `Restart()`, and its next
+frame is whole. `sender.Whole()` is for a receiver that joins, and the others do not notice.
+
+## 7. Memory and errors
+
+- `Dispose` buffers and senders; there is no finalizer. A buffer belongs to one thread at a time; while nobody changes it, any
+  number of threads may read it.
+- Receiving returns an `XError`, with the names and numbers of `XErrc` in C++. A call that is not expected to fail, as for lack
+  of memory, throws `XBufferException`, and wrong use throws `InvalidOperationException`.
+- `XChecks.Enabled`, on in debug builds, ends views inside an `Edit` as described above, looks through the messages of trusted
+  senders, and reports buffers that were not disposed. Set it before the first buffer. Do not measure with it.
+
+C# has no transactions, no fixed messages, and no maps with records, `float` or `bool` as keys.

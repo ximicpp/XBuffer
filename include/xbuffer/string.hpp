@@ -1,8 +1,10 @@
 // XString: text inside a buffer. Up to 10 characters lie in the record itself, longer ones in a block of the message.
-// docs/rewrite/API.md, "Containers", has the rules that all four containers share.
+// docs/API.md, "Containers", has the rules that all four containers share.
 #pragma once
 
 #include <xbuffer/format.hpp>
+#include <xbuffer/keys.hpp>
+#include <xbuffer/text.hpp>
 #include <xbuffer/type.hpp>
 
 #include <compare>
@@ -39,5 +41,41 @@ private:
 
     image::Head mHead;
 };
+
+inline XString& XString::operator=(const XString& other) {
+    image::set_string(mHead, other.view());
+    return *this;
+}
+inline XString& XString::operator=(std::string_view text) {
+    image::set_string(mHead, text);
+    return *this;
+}
+inline void XString::assign(std::string_view text) { image::set_string(mHead, text); }
+inline void XString::append(std::string_view text) { image::append_string(mHead, text); }
+inline void XString::clear() noexcept { image::clear_string(mHead); }
+
+XBUFFER_INLINE std::string_view XString::view() const noexcept { return image::string_at(mHead); }
+XBUFFER_INLINE XString::operator std::string_view() const noexcept { return view(); }
+XBUFFER_INLINE const char* XString::c_str() const noexcept { return view().data(); }
+XBUFFER_INLINE std::uint32_t XString::size() const noexcept {
+#if defined(__GNUC__) && !defined(__clang__)
+    // GCC makes a branch of it, and in a loop over long texts without this two jumps, which doubles the time of a short one.
+    if (mHead.in_block()) [[likely]] {
+        return mHead.size;
+    }
+#endif
+    // In this order Clang gives a long text in a loop no jump more than a short one.
+    std::uint32_t size = mHead.size;
+    if (!mHead.in_block()) {
+        size = mHead.inline_length();
+    }
+    return size;
+}
+XBUFFER_INLINE bool XString::empty() const noexcept { return size() == 0; }
+
+inline bool operator==(const XString& a, const XString& b) noexcept { return a.view() == b.view(); }
+inline bool operator==(const XString& a, std::string_view b) noexcept { return a.view() == b; }
+inline std::strong_ordering operator<=>(const XString& a, const XString& b) noexcept { return a.view() <=> b.view(); }
+inline std::strong_ordering operator<=>(const XString& a, std::string_view b) noexcept { return a.view() <=> b; }
 
 }  // namespace xbuffer

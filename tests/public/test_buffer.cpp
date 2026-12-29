@@ -1,4 +1,4 @@
-// What every call does in every state of a buffer: the table "States" of docs/rewrite/API.md, one case for each cell. Then the
+// What every call does in every state of a buffer: the table "States" of docs/API.md, one case for each cell. Then the
 // limits, moving, and the sizes a buffer tells. What ends the program is in test_ends_program.cpp.
 // The row and the column about transact() are there with TEST_WITH_TRANSACT; without it the program needs only the core.
 #include "heap.hpp"
@@ -315,7 +315,7 @@ void row(const Row& row) {
         lib::XBuffer<Message> second(std::move(subject.buffer));
         EXPECT(test::content_in(second) == test::content_of(subject.model));
         EXPECT(subject.buffer.memory_bytes() == 0);
-        EXPECT(test::content_in(subject.buffer) == test::content_of(Model{}));
+        EXPECT(test::content_in(subject.buffer) == test::content_of(test::EMPTY<Model>));
         last = std::move(second);
         EXPECT(test::content_in(last) == test::content_of(subject.model));
         subject.buffer = std::move(last);

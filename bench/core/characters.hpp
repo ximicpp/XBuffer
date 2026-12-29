@@ -414,4 +414,28 @@ inline std::uint64_t sum_of(const plain::RichCharacter& c) { return sum_rich(c);
 inline std::uint64_t sum_of(const model::Character& c) { return cc24::checksum(c); }
 inline std::uint64_t sum_of(const cc24::stdm::Character& c) { return cc24::checksum(c); }
 
+// ---------------------------------------------------------------- an item that a character gets
+
+inline constexpr const char* ITEMS[] = {"Item_Mythic_Blade_Drop099", "Item_Arcane_Relic_Drop104", "Item_Dragon_Scale_Drop211",
+                                 "Item_Astral_Crown_Drop308"};
+
+inline std::uint64_t dropped_key(std::size_t step) { return 0x8000000000000000ull + (step & 1023); }
+
+inline void drop_item(model::RichCharacter& c, std::uint64_t key, std::size_t step) {
+    model::RichItem& item = c.items[key];
+    item.id = 9001 + static_cast<std::uint32_t>(step & 15);
+    item.number = 1;
+    item.uuid = key;
+    item.timestamp = 1795660000 + step;
+    item.name = ITEMS[step & 3];
+    item.affixes.clear();
+    item.affixes.reserve(2);
+    item.affixes.push_back({101, 42.5f});
+    item.affixes.push_back({202, 18.25f});
+    item.flags.clear();
+    item.flags.reserve(2);
+    item.flags.push_back(1);
+    item.flags.push_back(4);
+}
+
 }  // namespace bench

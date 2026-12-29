@@ -33,13 +33,14 @@
 // moves the session with l_moved, which both ends send once the target
 // holds the player: the first one moves the route, the second one finds it
 // moved. The gateway never parses a command: the logic node reads the
-// client's bytes with XReceiver<XLink::from_client>.
+// client's bytes with XReceiver<XLink::untrusted>.
 #include "gs/admin.hpp"
 #include "gs/auth.hpp"
 #include "gs/game.hpp"
 #include "gs/metrics.hpp"
 #include "gs/net.hpp"
-#include "contrib/handshake/xbuffer_handshake.hpp"
+
+#include <xbuffer/ext/handshake.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -335,11 +336,8 @@ void Gateway::on_client_frame(Conn& c, Peer& p, std::uint8_t type, std::string_v
                 loop_.close_after_send(c);
                 return;
             }
-            std::string ack;
-            const XSchemaHelloResult h =
-                accept_schema_hello<game::Player, game::City, game::Command>(std::string(r.rest()), ack, "gateway");
-            loop_.send(c, g_ack, ack);
-            if (!h.accepted()) {
+            loop_.send(c, g_ack, handshake_hello<game::Player, game::City, game::Command>());
+            if (!handshake_check<game::Player, game::City, game::Command>(r.rest())) {
                 refused_hellos_.add();
                 loop_.close_after_send(c);
                 return;
@@ -472,7 +470,7 @@ void Gateway::on_node_frame(Conn& c, Peer& p, std::uint8_t type, std::string_vie
         const std::uint32_t shards = r.u32();
         const std::uint64_t incarnation = r.u64();
         if (!r.ok || node != p.node_id || shards == 0 || !current ||
-            !read_schema_ack<game::Player, game::City, game::Command>(std::string(r.rest()))) {
+            !handshake_check<game::Player, game::City, game::Command>(r.rest())) {
             std::fprintf(stderr, "gateway: node %u refused the link\n", p.node_id);
             loop_.close(c);  // on_close closes the node's other links
             return;
@@ -716,8 +714,7 @@ bool Gateway::connect_shard(std::uint32_t node, std::uint32_t shard) {
     std::string hello;
     put_u32(hello, opt_.id);
     put_u32(hello, shard);
-    hello += make_schema_hello<game::Player, game::City, game::Command>("gateway-" + std::to_string(opt_.id),
-                                                                         XSchemaRole::server);
+    hello += handshake_hello<game::Player, game::City, game::Command>();
     loop_.send(c, l_hello, hello);
     return true;
 }

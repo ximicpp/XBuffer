@@ -1,12 +1,10 @@
-// SLG prototype: protobuf over the std model.
-// decode = ParseFromArray + copy into std types; encode = copy into messages + SerializeToString.
-// This is the common "protobuf at the boundary, domain objects inside" pattern.
+// Protocol Buffers over the model of std containers: messages at the border, the objects of the game inside, as is usual.
 #pragma once
 #include <cstdint>
 #include <span>
 #include <stdexcept>
 #include <string>
-#include <type_traits>
+#include <tuple>
 #include "slg.pb.h"
 #include "slg/model_std.hpp"
 #include "runner.hpp"
@@ -17,7 +15,7 @@ namespace slg::pbconv {
 #define SLG_PB_DECL(T) inline void to(pb::T&, const stdm::T&); inline void from(stdm::T&, const pb::T&);
 SLG_PB_DECL(Buff) SLG_PB_DECL(Skill) SLG_PB_DECL(Troop) SLG_PB_DECL(Event) SLG_PB_DECL(Tile)
 SLG_PB_DECL(Hero) SLG_PB_DECL(Army) SLG_PB_DECL(City) SLG_PB_DECL(PlayerState) SLG_PB_DECL(PlayerPatch) SLG_PB_DECL(Report)
-SLG_PB_DECL(BattleMsg) SLG_PB_DECL(March) SLG_PB_DECL(ShardState) SLG_PB_DECL(UnitHero) SLG_PB_DECL(ViewUnit) SLG_PB_DECL(ViewMarch) SLG_PB_DECL(ViewSnapshot) SLG_PB_DECL(ViewDelta)
+SLG_PB_DECL(BattleMsg) SLG_PB_DECL(March) SLG_PB_DECL(UnitHero) SLG_PB_DECL(ViewUnit) SLG_PB_DECL(ViewMarch) SLG_PB_DECL(ViewSnapshot) SLG_PB_DECL(ViewDelta)
 #undef SLG_PB_DECL
 
 inline void to(pb::Buff& d, const stdm::Buff& s) { d.set_id(s.id); d.set_stacks(s.stacks); d.set_expire_ms(s.expire_ms); }
@@ -61,10 +59,6 @@ inline void to(pb::March& d, const stdm::March& s) {
     d.set_march_id(s.march_id); d.set_owner(s.owner); d.set_from_x(s.from_x); d.set_from_y(s.from_y);
     d.set_to_x(s.to_x); d.set_to_y(s.to_y); d.set_eta(s.eta); to_rep(d.mutable_troops(), s.troops);
 }
-inline void to(pb::ShardState& d, const stdm::ShardState& s) {
-    d.set_shard_id(s.shard_id); d.set_tick(s.tick); d.set_width(s.width);
-    to_rep(d.mutable_tiles(), s.tiles); to_rep(d.mutable_cities(), s.cities); to_rep(d.mutable_marches(), s.marches);
-}
 
 inline void from(stdm::Buff& d, const pb::Buff& s) { d.id = s.id(); d.stacks = s.stacks(); d.expire_ms = s.expire_ms(); }
 inline void from(stdm::Skill& d, const pb::Skill& s) { d.id = s.id(); d.level = s.level(); }
@@ -105,10 +99,6 @@ inline void from(stdm::BattleMsg& d, const pb::BattleMsg& s) {
 inline void from(stdm::March& d, const pb::March& s) {
     d.march_id = s.march_id(); d.owner = s.owner(); d.from_x = s.from_x(); d.from_y = s.from_y();
     d.to_x = s.to_x(); d.to_y = s.to_y(); d.eta = s.eta(); from_rep(d.troops, s.troops());
-}
-inline void from(stdm::ShardState& d, const pb::ShardState& s) {
-    d.shard_id = s.shard_id(); d.tick = s.tick(); d.width = s.width();
-    from_rep(d.tiles, s.tiles()); from_rep(d.cities, s.cities()); from_rep(d.marches, s.marches());
 }
 
 inline void to(pb::UnitHero& d, const stdm::UnitHero& s) { d.set_id(s.id); d.set_level(s.level); d.set_star(s.star); d.set_skin(s.skin); }
@@ -167,90 +157,50 @@ template <class T> struct msg_of;
 template <> struct msg_of<stdm::PlayerState> { using type = pb::PlayerState; };
 template <> struct msg_of<stdm::PlayerPatch> { using type = pb::PlayerPatch; };
 template <> struct msg_of<stdm::BattleMsg> { using type = pb::BattleMsg; };
-template <> struct msg_of<stdm::ShardState> { using type = pb::ShardState; };
-template <> struct msg_of<stdm::Report> { using type = pb::Report; };
 template <> struct msg_of<stdm::ViewSnapshot> { using type = pb::ViewSnapshot; };
 template <> struct msg_of<stdm::ViewDelta> { using type = pb::ViewDelta; };
-template <> struct msg_of<stdm::March> { using type = pb::March; };   // UL orders (uplink.hpp)
+template <> struct msg_of<stdm::March> { using type = pb::March; };
 
 } // namespace slg::pbconv
 
 namespace slg {
 
-struct ProtobufFormat {
+// One message to encode and one to decode per type: Clear() keeps what they have allocated.
+class ProtobufFormat {
+    template <class M> struct Pair { M out, in; };
+    std::tuple<Pair<pb::BattleMsg>, Pair<pb::PlayerState>, Pair<pb::PlayerPatch>, Pair<pb::March>, Pair<pb::ViewSnapshot>,
+               Pair<pb::ViewDelta>> messages_;
+    std::string out_[kSlots];
+
+    template <class T> auto& pair() { return std::get<Pair<typename pbconv::msg_of<T>::type>>(messages_); }
+    template <class M> std::span<const uint8_t> write(int slot, const M& message) {
+        message.SerializeToString(&out_[slot]);
+        return octets(out_[slot]);
+    }
+    template <class T> auto& parsed(std::span<const uint8_t> in) {
+        auto& message = pair<T>().in;
+        if (!message.ParseFromArray(in.data(), int(in.size()))) throw std::runtime_error("protobuf: parse failed");
+        return message;
+    }
+
+public:
     static constexpr const char* name = "protobuf";
-    using Wire = std::string;
-    static std::span<const uint8_t> bytes(const Wire& w) { return {reinterpret_cast<const uint8_t*>(w.data()), w.size()}; }
-
-    template <class T> static Wire encode(const T& v) {
-        typename pbconv::msg_of<T>::type m;
-        pbconv::to(m, v);
-        return m.SerializeAsString();
+    template <class T> std::span<const uint8_t> encode(int slot, const T& v) {
+        auto& message = pair<T>().out;
+        message.Clear();
+        pbconv::to(message, v);
+        return write(slot, message);
     }
-    static Wire encode_battle_request(int64_t id, int64_t seed, const stdm::Army& a, const stdm::Army& d) {
-        pb::BattleMsg m;
-        m.set_battle_id(id); m.set_seed(seed); m.set_winner(0);
-        pbconv::to(*m.mutable_attacker(), a); pbconv::to(*m.mutable_defender(), d);
-        m.mutable_report();
-        return m.SerializeAsString();
+    std::span<const uint8_t> encode_battle_request(int slot, int64_t id, int64_t seed, const stdm::Army& a, const stdm::Army& d) {
+        auto& message = pair<stdm::BattleMsg>().out;
+        message.Clear();
+        message.set_battle_id(id); message.set_seed(seed); message.set_winner(0);
+        pbconv::to(*message.mutable_attacker(), a); pbconv::to(*message.mutable_defender(), d);
+        message.mutable_report();
+        return write(slot, message);
     }
-    // Reuse protocol: one encode and one decode message per type (Clear()
-    // keeps their allocated sub-messages) and one output string per slot.
-    struct Reuse {
-        template <class M> struct Pair { M enc, dec; };
-        Pair<pb::BattleMsg> battle;
-        Pair<pb::PlayerState> player;
-        Pair<pb::ShardState> shard;
-        Pair<pb::Report> report;
-        Pair<pb::ViewSnapshot> view;
-        Pair<pb::ViewDelta> delta;
-        Pair<pb::PlayerPatch> patch;
-        Pair<pb::March> march;
-        std::string slot[kSlots];
-        template <class T> auto& pair() {
-            if constexpr (std::is_same_v<T, stdm::BattleMsg>) return battle;
-            else if constexpr (std::is_same_v<T, stdm::PlayerState>) return player;
-            else if constexpr (std::is_same_v<T, stdm::ShardState>) return shard;
-            else if constexpr (std::is_same_v<T, stdm::ViewSnapshot>) return view;
-            else if constexpr (std::is_same_v<T, stdm::ViewDelta>) return delta;
-            else if constexpr (std::is_same_v<T, stdm::PlayerPatch>) return patch;
-            else if constexpr (std::is_same_v<T, stdm::March>) return march;
-            else return report;
-        }
-        template <class T> std::span<const uint8_t> encode(int s, const T& v) {
-            auto& m = pair<T>().enc;
-            m.Clear();
-            pbconv::to(m, v);
-            m.SerializeToString(&slot[s]);
-            return bytes(slot[s]);
-        }
-        std::span<const uint8_t> encode_battle_request(int s, int64_t id, int64_t seed, const stdm::Army& a, const stdm::Army& d) {
-            auto& m = battle.enc;
-            m.Clear();
-            m.set_battle_id(id); m.set_seed(seed); m.set_winner(0);
-            pbconv::to(*m.mutable_attacker(), a); pbconv::to(*m.mutable_defender(), d);
-            m.mutable_report();
-            m.SerializeToString(&slot[s]);
-            return bytes(slot[s]);
-        }
-        template <class T> void decode(std::span<const uint8_t> in, T& v) {
-            auto& m = pair<T>().dec;
-            if (!m.ParseFromArray(in.data(), int(in.size()))) throw std::runtime_error("protobuf: parse failed");
-            pbconv::from(v, m);
-        }
-        // Storage receive: the storage process checks the message and keeps
-        // the bytes; it does not need the application model (parse only).
-        template <class T> void store_check(std::span<const uint8_t> in, T&) {
-            auto& m = pair<T>().dec;
-            if (!m.ParseFromArray(in.data(), int(in.size()))) throw std::runtime_error("protobuf: parse failed");
-        }
-    };
-
-    template <class T> static void decode(std::span<const uint8_t> in, T& v) {
-        typename pbconv::msg_of<T>::type m;
-        if (!m.ParseFromArray(in.data(), int(in.size()))) throw std::runtime_error("protobuf: parse failed");
-        pbconv::from(v, m);
-    }
+    template <class T> void decode(std::span<const uint8_t> in, T& v) { pbconv::from(v, parsed<T>(in)); }
+    template <class T> void store_check(std::span<const uint8_t> in, T&) { parsed<T>(in); }
 };
 
 } // namespace slg

@@ -52,8 +52,8 @@
 #include "gs/metrics.hpp"
 #include "gs/net.hpp"
 #include "gs/redis.hpp"
-#include "contrib/handshake/xbuffer_handshake.hpp"
-#include "xbuffer_receiver.hpp"
+
+#include <xbuffer/ext/handshake.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -126,7 +126,7 @@ std::string make_login(std::string_view secret, std::uint64_t player, std::uint6
 std::string make_hello(std::uint32_t version) {
     std::string h;
     put_u32(h, version);
-    h += make_schema_hello<game::Player, game::City, game::Command>("bot-2.0");
+    h += handshake_hello<game::Player, game::City, game::Command>();
     return h;
 }
 
@@ -229,10 +229,10 @@ private:
 };
 
 std::string command_wire(std::uint64_t player, game::CommandKind kind) {
-    auto b = XBuffer<game::Command>::create(256, maximum_capacity(kCommandLimit));
-    b.root().player_id() = player;
-    b.root().kind() = std::uint32_t(kind);
-    return b.save_verified(XSaveOptions{.emission = XWireEmission::dense});
+    CommandWriter writer;
+    std::string wire;
+    report(writer.write(player, kind, 0, 0, {}, wire), "command");
+    return wire;
 }
 
 std::string seq_frame(std::uint32_t seq, const std::string& wire) {
@@ -470,10 +470,8 @@ struct Sent {
 struct Bot {
     // The client core of the bot's release.
     static std::unique_ptr<ClientSession> make(bool v1, Stats& stats) {
-        ClientOptions o;
-        o.label = v1 ? "bot-1.0" : "bot-2.0";
-        if (v1) return std::make_unique<ClientCore<game_v1::Player>>(stats, o);
-        return std::make_unique<ClientCore<game::Player>>(stats, o);
+        if (v1) return std::make_unique<ClientCore<game_v1::Player>>(stats);
+        return std::make_unique<ClientCore<game::Player>>(stats);
     }
     Bot(std::uint64_t player, const Ticket& ticket, bool v1, Stats& stats) : s(make(v1, stats)) {
         (void)player;
@@ -904,9 +902,10 @@ void Runner::verify() {
         verify_checked_ = std::min<std::size_t>(opt_.verify, bots_.size());
         return;
     }
-    // Saves are the servers' own data: an operator tool reads them at the
-    // trusted tier.
-    XReceiver<XLink::server_peer> rx(maximum_capacity(kPlayerLimit));
+    // Saves are the servers' own data: an operator tool trusts them.
+    const XReceiver<XLink::trusted> rx(kTrustedLimit);
+    XBuffer<game::Player> ps;
+    XBuffer<game::City> cs;
     // A random sample over all bots, so every node and shard is in it.
     std::vector<std::size_t> order(bots_.size());
     for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
@@ -925,16 +924,14 @@ void Runner::verify() {
             std::fprintf(stderr, "bot: no save of %llu in redis\n", ull(b.player()));
             continue;
         }
-        auto ps = rx.load<game::Player>(*pbytes);
-        auto cs = rx.load<game::City>(*cbytes);
-        if (!ps || !cs) {
+        if (!rx.load(ps, *pbytes) || !rx.load(cs, *cbytes)) {
             std::fprintf(stderr, "bot: save of %llu refused by the receiver\n", ull(b.player()));
             continue;
         }
-        const bool same = ps->read([&](const game::Player& p) {
-            return cs->read([&](const game::City& c) { return b.same_as(p, c); });
+        const bool same = ps.read([&](const game::Player& p) {
+            return cs.read([&](const game::City& c) { return b.same_as(p, c); });
         });
-        const std::int32_t vip = ps->read([](const game::Player& p) { return p.vip_level; });
+        const std::int32_t vip = ps.read([](const game::Player& p) { return p.vip_level; });
         vip_set_ += vip != 0;
         vip_seen_ += !v1 && vip != 0 && b.summary().vip == vip;
         verified_ += same;
@@ -947,9 +944,10 @@ void Runner::verify() {
 
 // A player replica (wire) of release P against the save.
 template <typename P>
-bool replica_matches(XReceiver<XLink::server_peer>& rx, const std::string& wire, XBuffer<game::Player>& save) {
-    auto v = rx.load<P>(wire);
-    return v && save.read([&](const game::Player& s) { return v->read([&](const P& r) { return same_player(s, r); }); });
+bool replica_matches(const std::string& wire, const XBuffer<game::Player>& save) {
+    XBuffer<P> replica;
+    if (!XReceiver<XLink::trusted>(kTrustedLimit).load(replica, wire)) return false;
+    return save.read([&](const game::Player& s) { return replica.read([&](const P& r) { return same_player(s, r); }); });
 }
 
 // --check-replica: gs_client's replicas (player.bin, city.bin in the
@@ -978,22 +976,21 @@ int check_replica(const Options& o) {
     }
     auto ps_bytes = redis.get(player_key(o.first_player));
     auto cs_bytes = redis.get(city_key(o.first_player));
-    XReceiver<XLink::server_peer> rx(maximum_capacity(kPlayerLimit));
     if (!ps_bytes || !cs_bytes) {
         std::printf("no save of %llu in redis\nFAILED\n", ull(o.first_player));
         return 1;
     }
-    auto ps = rx.load<game::Player>(*ps_bytes);
-    auto cs = rx.load<game::City>(*cs_bytes);
-    auto city = rx.load<game::City>(rc);
-    if (!ps || !cs || !city) {
+    const XReceiver<XLink::trusted> rx(kTrustedLimit);
+    XBuffer<game::Player> ps;
+    XBuffer<game::City> cs, city;
+    if (!rx.load(ps, *ps_bytes) || !rx.load(cs, *cs_bytes) || !rx.load(city, rc)) {
         std::printf("a save or the city replica was refused by the receiver\nFAILED\n");
         return 1;
     }
-    const bool player_same = o.replica_release == 1 ? replica_matches<game_v1::Player>(rx, rp, *ps)
-                                                    : replica_matches<game::Player>(rx, rp, *ps);
+    const bool player_same = o.replica_release == 1 ? replica_matches<game_v1::Player>(rp, ps)
+                                                    : replica_matches<game::Player>(rp, ps);
     const bool city_same =
-        cs->read([&](const game::City& s) { return city->read([&](const game::City& v) { return same_city(s, v); }); });
+        cs.read([&](const game::City& s) { return city.read([&](const game::City& v) { return same_city(s, v); }); });
     std::printf("replicas of %llu (release %d client) against the saves: player %s, city %s\n%s\n", ull(o.first_player),
                 o.replica_release, player_same ? "same" : "DIFFERENT", city_same ? "same" : "DIFFERENT",
                 player_same && city_same ? "OK" : "FAILED");
@@ -1062,8 +1059,8 @@ void Runner::write_report() {
     if (migrations_done_)
         std::printf("moved sessions: longest gap between downlinks %llu us, %llu gaps over 2 s\n",
                     ull(move_gap_max_us_), ull(move_gaps_over_2s_));
-    std::printf("errors %llu, delta apply failures %llu (digest mismatches %llu, resyncs %llu), login failures %llu\n",
-                ull(s.errors), ull(s.apply_failures), ull(s.digest_mismatches), ull(s.resyncs),
+    std::printf("errors %llu, delta apply failures %llu (resyncs %llu), login failures %llu\n",
+                ull(s.errors), ull(s.apply_failures), ull(s.resyncs),
                 ull(s.login_failures[std::size_t(LoginFail::unavailable)] + s.login_failures[std::size_t(LoginFail::full)] +
                     s.login_failures[std::size_t(LoginFail::storage_unavailable)]));
     std::printf("saves checked against replicas (player and city, every field): %llu of %llu match, %llu missing; "
@@ -1091,7 +1088,7 @@ void Runner::write_report() {
                  "\"up_bytes_per_command\":%.1f,\"down_bytes_per_command\":%.1f,"
                  "\"resumes\":%u,\"resume_p50_us\":%llu,\"migrations\":%u,\"migrations_completed\":%llu,"
                  "\"migrate_p50_us\":%llu,\"bounces\":%u,\"bounces_done\":%u,\"bounces_refused\":%u,"
-                 "\"move_gap_max_us\":%llu,\"move_gaps_over_2s\":%llu,\"resyncs\":%llu,\"errors\":%llu,\"apply_failures\":%llu,\"digest_mismatches\":%llu,\"verified\":%llu,\"verify_checked\":%llu,"
+                 "\"move_gap_max_us\":%llu,\"move_gaps_over_2s\":%llu,\"resyncs\":%llu,\"errors\":%llu,\"apply_failures\":%llu,\"verified\":%llu,\"verify_checked\":%llu,"
                  "\"verify_missing\":%llu,\"logged_in\":%llu,\"login_all_s\":%.2f,\"target\":%.0f,"
                  "\"relogins_seen\":%llu,\"rollback_logins\":%llu,\"rolled_back_bots\":%llu,\"switched\":%u,"
                  "\"kicked\":%llu,\"slow_started\":%u,\"slow_closed\":%u,\"drops\":%llu,\"vip_set\":%llu,"
@@ -1105,7 +1102,7 @@ void Runner::write_report() {
                  up_per, down_per, reconnects_done_, ull(reconnect_.percentile(0.5)), migrations_done_,
                  ull(migrate_.count()), ull(migrate_.percentile(0.5)), bounces_planned_, bounces_done_, bounces_refused_,
                  ull(move_gap_max_us_), ull(move_gaps_over_2s_), ull(s.resyncs), ull(s.errors), ull(s.apply_failures),
-                 ull(s.digest_mismatches), ull(verified_), ull(verify_checked_), ull(verify_missing_), ull(logged_in_), login_all_s_, target_,
+                 ull(verified_), ull(verify_checked_), ull(verify_missing_), ull(logged_in_), login_all_s_, target_,
                  ull(s.relogins_seen), ull(s.rollback_logins), ull(rolled_back_bots), switched_, ull(s.kicked),
                  slow_.started.load(), slow_.closed.load(), ull(s.drops), ull(vip_set_), ull(vip_seen_), ull(v1_bots_),
                  ull(v1_checked_), ull(v1_verified_));
@@ -1172,10 +1169,6 @@ int Runner::run() {
         const bool v1 = std::floor(double(i + 1) * opt_.v1_share) != std::floor(double(i) * opt_.v1_share);
         v1_bots_ += v1;
         auto b = std::make_unique<Bot>(player, sign_login_ticket(secret_, player, expiry), v1, stats_);
-        if (!b->s->ok()) {
-            std::fprintf(stderr, "bot: cannot create the replicas: %s\n", b->s->status().error().message.c_str());
-            return 1;
-        }
         b->s->set_node(home_node(player, opt_.nodes));
         Bot* raw = b.get();
         b->s->on_done([this, raw](const CommandDone& d) { command_done(*raw, d); });
@@ -1233,7 +1226,6 @@ int Runner::run() {
     if (s.errors) why.push_back("errors");
     if (s.timeouts) why.push_back("timeouts");
     if (s.unresolved) why.push_back("commands without an answer");
-    if (s.digest_mismatches) why.push_back("deltas that failed their digest (a change the server did not touch)");
     if (s.completed == 0 || double(s.completed) < opt_.min_completion * target_) why.push_back("completion below the minimum");
     if (verified_ != verify_checked_) why.push_back("saves differ from the replicas");
     if (migrate_.count() != migrations_done_) why.push_back("migrations not completed");

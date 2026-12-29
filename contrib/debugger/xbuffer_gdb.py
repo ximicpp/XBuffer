@@ -4,7 +4,8 @@ dump too. Little-endian hosts. contrib/debugger/README.md."""
 import gdb
 import gdb.printing
 
-PAYLOAD_MAX, HEADER = 0x7FFFFFF8, 40   # XBufferCore::MAX_PAYLOAD, root_at
+MESSAGE_MAX, HEADER, ROOM = 0x7FFFFFF8, 32, 8   # docs/FORMAT.md
+EMPTY, EXACT, INLINE, ROOMY = range(4)          # the state in the two low bits of a head
 
 
 class Shown:
@@ -38,20 +39,29 @@ def at(address, type_):
     return gdb.Value(address).cast(type_.pointer()).dereference()
 
 
-def head_of(val, unit):
-    """A container head: where its content starts, its size, and what is wrong
-    with it (or None), found before anything is read through it."""
-    size, capacity, offset = int(val['size_']), int(val['capacity_']), int(val['data_delta'])
-    bad = size > capacity or capacity * unit > PAYLOAD_MAX or (offset == 0) != (capacity == 0)
-    return int(val['data_delta'].address) + offset, size, \
-        '<corrupt: size %d, capacity %d, offset %d>' % (size, capacity, offset) if bad else None
+def u32(address):
+    return int(at(address, gdb.lookup_type('unsigned int')))
+
+
+def block_of(val, unit):
+    """What a head says: where its elements start, how many there are, and what is
+    wrong with it (or None), found before anything is read through it."""
+    word, size = int(val['mHead']['place']) & (1 << 64) - 1, int(val['mHead']['size'])
+    state, distance = word & 3, word & ~3
+    start = int(val.address) + (distance - (1 << 64) if distance >> 63 else distance)
+    bad = size * unit > MESSAGE_MAX or word != 0 and distance == 0 if state in (EXACT, ROOMY) else word != 0 or size != 0
+    if not bad and state == ROOMY:
+        bad = u32(start - ROOM) < size
+    return start, size, '<corrupt: word 0x%x, size %d>' % (word, size) if bad else None
 
 
 def string(val, _):
-    start, size, bad = head_of(val, 1)
-    if int(val['capacity_']) >> 31:   # XString::inline_flag: the text is in the head
-        start, size = int(val['data_delta'].address), int(val['capacity_']) >> 24 & 0x7F
-        bad = '<corrupt: inline size %d>' % size if size > 10 else None
+    word = int(val['mHead']['place']) & (1 << 64) - 1
+    if word & 3 == INLINE:   # byte 0 has the length, the characters follow
+        start, size = int(val.address) + 1, word >> 2 & 0x3F
+        bad = '<corrupt: inline size %d>' % size if not 1 <= size <= 10 else None
+    else:
+        start, size, bad = block_of(val, 1)
     if bad:
         return Shown(bad)
     # Lazy: gdb reads no more of it than "set print elements" allows.
@@ -59,81 +69,63 @@ def string(val, _):
     return Shown(text, hint='string')
 
 
-def elements(val, type_):
-    """XVector, XSet and XMap: where the elements start, how many, their type."""
-    element = type_.fields()[0].type.strip_typedefs().template_argument(0)   # of the base XVectorCore<T>
-    return head_of(val, element.sizeof) + (element,)
+def elements(addresses, element):
+    """The elements one by one. If one cannot be read, those behind it are no better."""
+    for address in addresses:
+        try:
+            item = at(address(), element)
+            item.fetch_lazy()
+        except gdb.MemoryError as error:
+            yield '<%s>' % error
+            return
+        yield item
 
 
-def container(val, type_):
-    start, size, bad, element = elements(val, type_)
-    name = short(type_)
+def vector(val, type_):
+    element = type_.template_argument(0)
+    start, size, bad = block_of(val, element.sizeof)
+    if bad:
+        return Shown('XVector ' + bad)
+    items = elements((lambda i=i: start + i * element.sizeof for i in range(size)), element)
+    return Shown('XVector of size %d' % size, (('[%d]' % i, item) for i, item in enumerate(items)), 'array')
 
-    def items():
-        for i in range(size):
-            item = at(start + i * element.sizeof, element)
-            try:
-                item.fetch_lazy()
-            except gdb.MemoryError as error:   # the elements after it are no better
-                yield '[%d]' % i, '<%s>' % error
-                return
-            if name == 'XMap':
+
+def map_(val, type_):
+    entry, key = gdb.lookup_type(str(type_) + '::Entry'), type_.template_argument(0).strip_typedefs()
+    start, size, bad = block_of(val, entry.sizeof)
+    if bad:
+        return Shown('XMap ' + bad)
+    # With signposts in use, those in front of the room say which entry comes next.
+    signs = int(val['mHead']['place']) & 3 == ROOMY and size != 0 and u32(start - 4) & 1
+    step = 4 + (8 if short(key) == 'XString' else (key.sizeof + 3) & ~3)
+
+    def address(i):
+        return start + (u32(start - ROOM - i * step - 4) if signs else i * entry.sizeof)
+
+    def parts():
+        for i, item in enumerate(elements((lambda i=i: address(i) for i in range(size)), entry)):
+            if isinstance(item, str):
+                yield 'key%d' % i, item
+                yield 'value%d' % i, ''
+            else:
                 yield 'key%d' % i, item['first']
                 yield 'value%d' % i, item['second']
-            else:
-                yield '[%d]' % i, item
 
-    if bad:
-        return Shown('%s %s' % (name, bad))
-    return Shown('%s of size %d' % (name, size), items(), 'map' if name == 'XMap' else 'array')
+    return Shown('XMap of size %d' % size, parts(), 'map')
 
 
-def optional(val, _):
-    present = int(val['head_'][0]) == 1
-    return Shown('XOptional', [('value', val['value_'])]) if present else Shown('XOptional, absent')
+def optional(val, type_):
+    if int(val['mHas'][0]) == 0:
+        return Shown('XOptional, empty')
+    return Shown('XOptional', [('value', at(int(val.address), type_.template_argument(0)))])
 
 
 def buffer(val, type_):
-    base, root = int(val['buffer_']['base_']), type_.template_argument(0)
-    if base == 0:
-        return Shown('XBuffer, no storage')
-    header = at(base, gdb.lookup_type('xbuffer::XBufferCore::arena_header'))
-    try:
-        used, magic = int(header['used_end']), int(header['magic'])
-    except gdb.MemoryError:
-        return Shown('XBuffer, <corrupt: storage at 0x%x>' % base)
-    error = str(val['ctl_']['sticky']).split('::')[-1] if int(val['ctl_']) else 'ok'
-    text = 'XBuffer, %s, %d bytes' % (error if error == 'ok' else 'error ' + error, used)
-    if magic & 0xFFFF != 0x4F58 or used < HEADER + root.sizeof:   # "XO"
-        return Shown(text + ', no root')
-    return Shown(text, [('root', at(base + HEADER, root))])
-
-
-def resolve(path, base):
-    """The address a proxy's path names, or a text that says why there is none."""
-    path, type_ = plain(path)
-    if short(type_) == 'RootPath':
-        return base + int(path['off'])
-    if short(type_) not in ('IndexPath', 'ArrayPath'):
-        return 'by key'
-    parent, index, of = resolve(path['parent'], base), int(path['index']), type_.template_argument(1).strip_typedefs()
-    if isinstance(parent, str):
-        return parent
-    if short(type_) == 'IndexPath':
-        parent, size, bad, of = elements(at(parent, of), of)
-        if bad or index >= size:
-            return 'index %d out of range' % index
-    return parent + index * of.sizeof + int(path['sub'])
-
-
-def proxy(val, type_):
-    ctl, version = val['a']['ctl'], int(val['a']['version'])
-    if int(ctl['version']) & 1 or version < int(ctl['birth']) or int(ctl['base']) == 0:
-        return Shown('XRef, stale')
-    where = resolve(val['path'], int(ctl['base']))
-    if isinstance(where, str):
-        return Shown('XRef, ' + where)
-    return Shown('XRef', [('to', at(where, type_.template_argument(0)))])
+    state = val['mBuffer']
+    data, root = int(state['data']), type_.template_argument(0)
+    if data == 0:
+        return Shown('XBuffer, empty')
+    return Shown('XBuffer, %d bytes' % int(state['used']), [('root', at(data + HEADER, root))])
 
 
 def printer(show):
@@ -146,7 +138,7 @@ def printer(show):
 
 
 printers = gdb.printing.RegexpCollectionPrettyPrinter('xbuffer')
-for name, show in (('String', string), ('(Vector|Set|Map)<.*>', container), ('Optional<.*>', optional),
-                   ('Buffer<.*>', buffer), ('Ref<.*>', proxy)):
-    printers.add_printer(show.__name__, '^xbuffer::X%s$' % name, printer(show))
+for name, show in (('String', string), ('Vector<.*>', vector), ('Map<.*>', map_), ('Optional<.*>', optional),
+                   ('Buffer<.*>', buffer)):
+    printers.add_printer(name, '^xbuffer::X%s$' % name, printer(show))
 gdb.printing.register_pretty_printer(None, printers, replace=True)

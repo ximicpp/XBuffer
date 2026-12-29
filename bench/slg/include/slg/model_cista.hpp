@@ -1,13 +1,9 @@
-// SLG prototype: the same domain model as model_std.hpp, built on cista (v0.16)
-// offset-mode containers. Member names and order match model_std.hpp so that the
-// templates in generic.hpp run unchanged.
+// The model of model_std.hpp with the containers of cista (v0.16) in offset mode. The names and the order of the members are
+// the same, so generic.hpp runs unchanged.
 //
-// Maps: cista has no ordered map, and its hash map cannot be used here: after an
-// erase, cista::offset::hash_map can serialize into a buffer that cista's own
-// deserialize check rejects ("hash storage: growth left"; reproduced on v0.16 and
-// on master 2026-10-20 with insert/erase of int32 keys). The maps are therefore a
-// sorted cista vector of key/value pairs, the same kind of map as XBuffer's XMap
-// (a flat sorted map): binary-search lookup, insert and erase shift the tail.
+// cista has no ordered map, and its hash map does not work here: after an erase, cista::offset::hash_map can serialize into a
+// buffer that cista's own check rejects ("hash storage: growth left"). The maps are therefore sorted cista vectors of pairs,
+// the same kind of map as XBuffer's.
 #pragma once
 #include <algorithm>
 #include <cstdint>

@@ -2,6 +2,9 @@
 // have the functions: 2.x with its proxies and `touched_only`, the new library with XWriter and XDeltaSender::transact().
 #include "frame.hpp"
 
+#include <algorithm>
+#include <memory>
+#include <numeric>
 #include <random>
 
 namespace model {
@@ -66,10 +69,7 @@ using bench::Object;
 using model::Bag;
 using model::Player;
 
-// Two or three changes as one, in messages of 1 KB, 17 KB and 3 MB: the time must not depend on the size.
-void transactions(std::uint32_t heroes) {
-    const std::string size = std::to_string(heroes);
-    Object<Player> object;
+void fill(Object<Player>& object, std::uint32_t heroes) {
     object.edit([&](Player& p) {
         p.name = "a player with a long name";
         for (std::uint32_t i = 0; i != heroes; ++i) {
@@ -82,6 +82,13 @@ void transactions(std::uint32_t heroes) {
         }
         p.log.reserve(64);
     });
+}
+
+// Two or three changes as one, in messages of 1 KB, 17 KB and 3 MB: the time must not depend on the size.
+void transactions(std::uint32_t heroes) {
+    const std::string size = std::to_string(heroes);
+    Object<Player> object;
+    fill(object, heroes);
     bench::size("transact.image_" + size, object.image_bytes());
     const auto run = [&](const char* name, auto change, bool keeps) {
         cell(std::string("transact.") + name + "_" + size, [&](std::size_t i) {
@@ -195,9 +202,42 @@ void deltas(std::uint32_t items) {
     }
 }
 
+// A server changes one player after another, far more than its caches hold.
+void crowd() {
+    constexpr std::size_t MANY = 8192;
+    constexpr std::uint32_t HEROES = 40;
+    static std::vector<Object<Player>> players;
+    static std::vector<std::unique_ptr<Sent>> bags;
+    std::vector<std::uint32_t> order(MANY);
+    std::iota(order.begin(), order.end(), 0u);
+    std::shuffle(order.begin(), order.end(), std::mt19937{3});
+    if (bench::gCell.starts_with("transact.crowd")) {
+        players.reserve(MANY);
+        for (std::size_t i = 0; i != MANY; ++i) {
+            fill(players.emplace_back(), HEROES);
+        }
+    }
+    cell("transact.crowd_numbers", [&](std::size_t i) {
+        need(changes::numbers(players[order[i % MANY]], static_cast<std::uint32_t>(i / 64), HEROES, true), "transact");
+    });
+    cell("transact.crowd_append", [&](std::size_t i) {
+        need(changes::append(players[order[i % MANY]], static_cast<std::uint32_t>(i), HEROES), "transact");
+    });
+    for (const bool swaps : {false, true}) {
+        const std::string name = swaps ? "delta.send_swap_declared_crowd" : "delta.send_numbers_declared_crowd";
+        if (bench::gCell == name) {
+            for (std::size_t i = 0; i != MANY; ++i) {
+                bags.push_back(std::make_unique<Sent>(20, swaps, true));
+            }
+        }
+        cell(name, [&](std::size_t i) { keep(bags[order[i % MANY]]->step().data()); });
+    }
+}
+
 }  // namespace
 
 void cells() {
+    crowd();
     for (const std::uint32_t heroes : {10u, 200u, 40000u}) {
         transactions(heroes);
     }

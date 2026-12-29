@@ -1,7 +1,4 @@
-// SLG prototype: deterministic synthetic world.
-// Sizes are assumptions for a mid-size SLG server,
-// not measurements from a real game. Replace them with anonymised real
-// distributions when available.
+// The world of the game, the same on every run. The sizes are assumptions for a server of middle size.
 #pragma once
 #include <string>
 #include <vector>
@@ -12,22 +9,20 @@ namespace slg {
 
 struct Scale {
     const char* name;
-    int players;        // players on the scene server (scenario A sources, scenario B migrants)
-    int battles;        // battles per cycle (scenario A)
-    int migrants;       // players migrated per cycle (scenario B)
-    int season_ops;     // edits per migrated player (scenario B)
-    int shard_width;    // tiles per side of the map shard (scenario C)
+    int players;        // on the scene server
+    int battles;        // per cycle
+    int migrants;       // players per cycle that move to another server; as many are saved, and as many have a client
+    int season_ops;     // edits of a player that moved
+    int shard_width;    // tiles per side of the map shard
     int shard_cities;
     int shard_marches;
-    int shard_ticks;    // ticks between two snapshots (scenario C)
-    int report_reads;   // report reads per cycle (scenario D)
 };
 
 inline const Scale* find_scale(std::string_view n) {
     static const Scale scales[] = {
-        {"S", 64, 64, 32, 64, 64, 100, 400, 10, 256},
-        {"M", 512, 512, 256, 64, 128, 500, 2000, 10, 2048},
-        {"L", 2048, 2048, 1024, 64, 256, 2000, 8000, 10, 8192},
+        {"S", 64, 64, 32, 64, 64, 100, 400},
+        {"M", 512, 512, 256, 64, 128, 500, 2000},
+        {"L", 2048, 2048, 1024, 64, 256, 2000, 8000},
     };
     for (const auto& s : scales) if (n == s.name) return &s;
     return nullptr;

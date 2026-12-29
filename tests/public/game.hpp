@@ -127,6 +127,15 @@ TEST_CLIENT_MESSAGE(game::Unit<game::Marked>, "test.Unit")
 
 namespace test {
 
+// A model without content. GCC 13 for Windows crashes if `Model{}` is the argument of a function.
+template <class Model>
+inline const Model EMPTY{};
+
+template <class T>
+inline constexpr bool IS_SPARE = false;
+template <auto N>
+inline constexpr bool IS_SPARE<lib::XSpare<N>> = true;
+
 template <class T>
 checker::Value content_of(const T& x) {
     if constexpr (std::is_arithmetic_v<T> || std::is_enum_v<T>) {
@@ -152,9 +161,11 @@ checker::Value content_of(const T& x) {
     } else if constexpr (requires { x.begin(); }) {
         checker::Value result;
         for (const auto& element : x) {
-            result.parts.push_back(content_of(element));
+            result.parts.push_back(content_of<typename T::value_type>(element));   // which std::vector<bool> does not have
         }
         return result;
+    } else if constexpr (IS_SPARE<T>) {
+        return checker::text({reinterpret_cast<const char*>(&x), sizeof(T)});
     } else {
         return std::apply([](const auto&... field) { return checker::parts({content_of(field)...}); }, fields(x));
     }

@@ -1,8 +1,6 @@
-# iOS simulator (arm64) with Xcode's Apple clang and the iOS simulator SDK, C++20 or
-# C++23.
+# iOS simulator (arm64) with Xcode's Apple clang and the iOS simulator SDK.
 #
-#   cmake -S . -B build/iossim -G Ninja -DXBUFFER_CXX_STANDARD=20 \
-#         -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/ios-simulator.cmake
+#   cmake -S . -B build/iossim -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/ios-simulator.cmake
 #
 # CTest runs each program with `xcrun simctl spawn`, on the simulator device named by
 # XBUFFER_IOS_SIM_DEVICE (a UDID, or "booted" for the one already booted).

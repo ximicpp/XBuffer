@@ -1,3 +1,2 @@
-# Preserve the exact accepted source and evidence bytes on every checkout.
-# Dependency submodules have their own attributes; fetch them with autocrlf=false.
+# No conversion of line ends: tests compare files byte by byte.
 * -text

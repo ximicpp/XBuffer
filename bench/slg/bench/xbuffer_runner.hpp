@@ -1,1094 +1,267 @@
-// SLG prototype: runner for XBuffer V2. Each player and the map shard live in their own
-// XUntypedBuffer; messages are built in, saved from and loaded into arenas, and the game logic
-// runs in place on the received arena. Requires P2996 Clang.
+// The runner for XBuffer. Every object of the game stays in its buffer, and messages are built, sent and read there. Servers
+// and clients trust the server that sent a message; what a client sends arrives on an untrusted link.
 #pragma once
-#include <algorithm>
-#include <bit>
+#include <cstddef>
 #include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <functional>
-#include <optional>
 #include <stdexcept>
 #include <string>
-#include <tuple>
+#include <string_view>
 #include <utility>
 #include <vector>
 #include "runner.hpp"
 #include "slg/generic.hpp"
-#include "slg/model_xbuffer.hpp"
-#include "slg/model_xbuffer_optin.hpp"
-#include "slg/trace.hpp"
 #include "slg/login.hpp"
-#include "slg/view.hpp"
+#include "slg/model_xbuffer.hpp"
+#include "slg/trace.hpp"
 #include "slg/uplink.hpp"
-#include "slg/xbuffer_delta_calls.hpp"
-#include "xbuffer_uplink_frame.hpp"
-#include "xbuffer_receiver.hpp"
-
-namespace slg::xm {
-// The scalar head of March, for the prepared uplink frame (LoginOps below).
-struct MarchOrderPrefix {
-    int64_t march_id{};
-    int64_t owner{};
-    int32_t from_x{}, from_y{}, to_x{}, to_y{}, eta{};
-};
-} // namespace slg::xm
-// Not reachable from the model's roots, so not in model_xbuffer.hpp's
-// generated record block (tools/describe_dump --check).
-XBUFFER_RECORD(slg::xm::MarchOrderPrefix, march_id, owner, from_x, from_y, to_x, to_y, eta)
+#include "slg/view.hpp"
 
 namespace slg {
 
-// The slot each id a view holds has in the view's vectors: the lowest free one for an id that enters, so the
-// vectors stay packed. Open addressing, at most half full, no tombstones.
-class ViewSlots {
-public:
-    int64_t find(uint32_t id) const { return cells_.empty() ? -1 : cells_[probe(id)].slot; }
-    // The slot of id; fresh: it was not held and took one.
-    int64_t take(uint32_t id, bool& fresh) {
-        if (count_ >= cells_.size() / 2) [[unlikely]] rehash(count_ + 1);
-        Cell& c = cells_[probe(id)];
-        fresh = c.slot < 0;
-        if (fresh) {
-            if (free_.empty()) c.slot = used_++;
-            else {
-                std::pop_heap(free_.begin(), free_.end(), std::greater<>{});
-                c.slot = free_.back();
-                free_.pop_back();
-            }
-            c.id = id;
-            ++count_;
-        }
-        return c.slot;
-    }
-    void leave(uint32_t id, int64_t slot) {
-        std::size_t i = probe(id);
-        for (std::size_t j = (i + 1) & mask(); cells_[j].slot >= 0; j = (j + 1) & mask())
-            // cells_[j] fills the hole at i unless its home lies in (i, j].
-            if (((j - home(cells_[j].id)) & mask()) >= ((j - i) & mask())) { cells_[i] = cells_[j]; i = j; }
-        cells_[i].slot = -1;
-        --count_;
-        free_.push_back(int32_t(slot));
-        std::push_heap(free_.begin(), free_.end(), std::greater<>{});
-    }
-    // Slots given out so far, held or free: the length the view's vector needs.
-    std::size_t size() const { return std::size_t(used_); }
-    std::size_t capacity_bytes() const { return cells_.capacity() * sizeof(Cell) + free_.capacity() * sizeof(int32_t); }
+// ToPlayers::image: a client message as it lies in its buffer. ToPlayers::packed: its compact form.
+enum class ToPlayers { image, packed };
 
-private:
-    struct Cell { uint32_t id = 0; int32_t slot = -1; };   // slot < 0: empty
-    std::vector<Cell> cells_;
-    std::vector<int32_t> free_;   // a min-heap
-    std::size_t count_ = 0;
-    int32_t used_ = 0;
-    unsigned shift_ = 32;
+template <ToPlayers Form> class XBufferRunner final : public Runner {
+    using XWire = xbuffer::XWire;
+    template <class T> using XBuffer = xbuffer::XBuffer<T>;
+    using PlayerState = xn::PlayerState;
 
-    std::size_t home(uint32_t id) const { return std::size_t((id * 0x9E3779B1u) >> shift_); }
-    std::size_t mask() const { return cells_.size() - 1; }
-    // The cell of id, or the empty cell where it would go.
-    std::size_t probe(uint32_t id) const {
-        std::size_t i = home(id);
-        while (cells_[i].slot >= 0 && cells_[i].id != id) i = (i + 1) & mask();
-        return i;
-    }
-    void rehash(std::size_t ids) {
-        std::vector<Cell> old(std::max<std::size_t>(32, std::bit_ceil(2 * ids)));
-        old.swap(cells_);
-        shift_ = 32 - unsigned(std::countr_zero(cells_.size()));
-        for (const Cell& c : old) if (c.slot >= 0) cells_[probe(c.id)] = c;
-    }
-};
+    static constexpr std::size_t LIMIT = std::size_t(256) << 20;   // of a buffer and of a message
+    static constexpr xbuffer::XReceiver<xbuffer::XLink::trusted> TRUSTED{LIMIT};
+    static constexpr xbuffer::XReceiver<xbuffer::XLink::untrusted> UNTRUSTED{LIMIT};
 
-struct XoModel {
-    static constexpr const char* name = "xbuffer";
-    using PlayerState = xm::PlayerState; using BattleMsg = xm::BattleMsg;
-    using ShardState = xm::ShardState; using Report = xm::Report;
-};
-// Trust tier (3.4 P1, #228; susu 07:17Z 11-04): the same model, every reuse-protocol
-// receive of a whole wire through XReceiver with XCheck::admit (server <-> server:
-// XLink::server_peer; server -> client: XLink::from_server) instead of
-// reload_verified. Native deltas go through a receiver's apply_delta in both.
-struct XoTrustedModel : XoModel {
-    static constexpr const char* name = "xbuffer_trusted";
-    static constexpr bool trusted = true;
-};
-struct XoOptinModel {
-    static constexpr const char* name = "xbuffer_optin";
-    using PlayerState = xmr::PlayerState; using BattleMsg = xmr::BattleMsg;
-    using ShardState = xmr::ShardState; using Report = xmr::Report;
-};
-
-// M: the model (XoModel = model_xbuffer.hpp, XoOptinModel = model_xbuffer_optin.hpp).
-template <class M> class XBufferRunnerT final : public Runner {
-    using PlayerState = typename M::PlayerState;
-    using BattleMsg = typename M::BattleMsg;
-    using ShardState = typename M::ShardState;
-    using Report = typename M::Report;
-
-    static constexpr bool Trusted = requires { M::trusted; };
-    // A whole-wire receive into a reused buffer: reload_verified, or (Trusted) the
-    // receiver for link L with its default check (admit for server_peer / from_server).
-    template <class T, xbuffer::XLink L, class W>
-    static void reload_wire(xbuffer::XUntypedBuffer& b, const W& w) {
-        using namespace xbuffer;
-        if constexpr (Trusted) {
-            static XReceiver<L> rx(XUntypedBuffer::maximum_capacity(XUntypedBuffer::DEFAULT_MAXIMUM_CAPACITY));
-            const XStatus r = rx.template reload<T>(b, w);
-            if (!r) throw std::runtime_error("trusted receive rejected: " + std::string(r.error().message));
-        } else {
-            b.template reload_verified<T>(w);
-        }
+    // Apart from need(), so that the check costs a branch in what is measured, and not a call.
+    [[noreturn, gnu::noinline, gnu::cold]] static void fail(const char* what) {
+        throw std::runtime_error(std::string("xbuffer: ") + what);
     }
-    template <class T, xbuffer::XLink L, class W>
-    static xbuffer::XStatus apply_delta_wire(xbuffer::XUntypedBuffer& b, const W& w, xbuffer::XDeltaCursor& c) {
-        using namespace xbuffer;
-        static XReceiver<L> rx(XUntypedBuffer::maximum_capacity(XUntypedBuffer::DEFAULT_MAXIMUM_CAPACITY));
-        return apply_delta<T>(rx, b, w, c);
-    }
-    static constexpr auto kPeer = xbuffer::XLink::server_peer;
-    static constexpr auto kClient = xbuffer::XLink::from_server;
-    // A native delta sender between ticks (docs/USER_GUIDE.md 4.4): relayout the
-    // buffer it edits in place when the hint says so; true when it did. Only on
-    // a sender, never on a receiver's copy.
-    template <class T> static bool relayout_sender(xbuffer::XUntypedBuffer& b) {
-        if (!b.template relayout_advised<T>()) [[likely]] return false;
-        const xbuffer::XStatus r = b.template relayout<T>();
-        if (!r) throw std::runtime_error("relayout failed: " + std::string(r.error().message));
-        return true;
+    static void need(bool ok, const char* what) {
+        if (!ok) [[unlikely]] fail(what);
     }
 
-    // W3 transport model (runner.hpp, SLG_XPORT=1, report only): the product
-    // path with the socket write and read: save_verified_into + write(), then
-    // read() into the receiver's read buffer + XReceiver::reload.
-    template <class T>
-    static std::size_t send_x(xbuffer::XUntypedBuffer& src, std::string& out) {
-        src.template save_verified_into<T>(out);
-        xport_put(out);
+    // The bytes of a message, copied out as by every other format.
+    template <class T> static std::size_t send(XBuffer<T>& message, std::string& out) {
+        const XWire wire = message.borrow();
+        need(bool(wire), "borrow");
+        out.assign(reinterpret_cast<const char*>(wire.data()), wire.size());   // resize() would write zeros first
         return out.size();
     }
-    template <class T, xbuffer::XLink L>
-    static void recv_x(xbuffer::XUntypedBuffer& dst) {
-        const auto in = xport_read();
-        reload_wire<T, L>(dst, std::as_bytes(in));
+    template <class T> static std::size_t send_to_player(XBuffer<T>& message, std::string& out) {
+        if constexpr (Form == ToPlayers::image) return send(message, out);
+        else need(bool(message.pack(out)), "pack");
+        return out.size();
+    }
+    template <class T, class F> static void edit(XBuffer<T>& object, F&& f) {
+        need(bool(object.edit([&](T& content) { f(content); })), "edit");
+    }
+    // Messages are built in buffers that live as long as the server and have room for every message from the start. Each one
+    // starts empty: its size does not depend on those before it.
+    static constexpr std::size_t MESSAGE_ROOM = std::size_t(1) << 20;
+    template <class T, class Fill> static void build(XBuffer<T>& message, Fill&& fill) {
+        need(bool(message.clear()), "clear");
+        edit(message, fill);
+    }
+    template <class T> static void make_room(XBuffer<T>& message) {
+        need(bool(message.reserve(MESSAGE_ROOM)), "reserve");
+    }
+    template <class T> static void receive(XBuffer<T>& target, std::string_view bytes) {
+        need(bool(TRUSTED.load(target, bytes)), "load");
     }
 
 public:
-    std::string name() const override { return M::name; }
+    std::string name() const override { return Form == ToPlayers::image ? "xbuffer" : "xbuffer_packed"; }
 
     void setup(const Scale& sc, uint64_t seed) override {
-        using namespace xbuffer;
         sc_ = &sc; seed_ = seed;
-        players_.clear();
-        armies_.clear();
+        players_ = std::vector<XBuffer<PlayerState>>(std::size_t(sc.players));
         for (int i = 0; i < sc.players; ++i) {
             const stdm::PlayerState src = make_player(seed, i + 1);
-            XUntypedBuffer b = XUntypedBuffer::create<PlayerState>(kPlayerInitial, cap());
-            copy_player(b.root<PlayerState>(), src);
+            edit(players_[std::size_t(i)], [&](auto& player) { copy_player(player, src); });
             armies_.push_back(int(src.armies.size()));
-            players_.push_back(std::move(b));
         }
-        const stdm::ShardState src = make_shard(seed, sc);
-        shard_.emplace(XUntypedBuffer::create<ShardState>(kShardInitial, cap(true)));
-        copy_shard(shard_->root<ShardState>(), src);
-        if (reuse_mode()) {
-            a_req_.emplace(XUntypedBuffer::create<BattleMsg>(kBattleInitial, build_cap()));
-            a_m_.emplace(XUntypedBuffer::create<BattleMsg>(kBattleInitial, cap()));
-            a_r_.emplace(XUntypedBuffer::create<BattleMsg>(kBattleInitial, cap()));
-            b_m_.emplace(XUntypedBuffer::create<PlayerState>(kPlayerInitial, cap()));
-            b_r_.emplace(XUntypedBuffer::create<PlayerState>(kPlayerInitial, cap()));
-            c_r_.emplace(XUntypedBuffer::create<ShardState>(kShardInitial, cap(true)));
-            d_.emplace(XUntypedBuffer::create<Report>(kReportInitial, cap()));
-            if (demo_cases()) {
-                const ViewScale& vs = *find_view_scale(sc.name);
-                for (int k = 0; k < ViewCases::count; ++k) {
-                    bs_[k].setup(seed, vs, k);
-                    ops_[k].setup(vs.clients, vs.units, vs.marches);
-                }
-                lops_.srv.clear();
-                for (int i = 0; i < sc.migrants; ++i) {
-                    XUntypedBuffer b = XUntypedBuffer::create<PlayerState>(kPlayerInitial, cap());
-                    copy_player(b.root<PlayerState>(), make_player(mix_seed(seed, 0x1061), i + 1));
-                    lops_.srv.push_back(std::move(b));
-                }
-                lops_.setup();
-                sops_.r = this;
-            }
+        const stdm::ShardState shard = make_shard(seed, sc);
+        edit(shard_, [&](auto& s) { copy_shard(s, shard); });
+        const ViewScale& vs = *find_view_scale(sc.name);
+        for (int k = 0; k < ViewCases::count; ++k) {
+            sessions_[k].setup(seed, vs, k);
+            views_[k].setup(vs.clients);
         }
+        login_.setup(sc, seed);
+        store_.players = &players_;
+        make_room(request_);
+        make_room(store_.message);
     }
 
-    void run_cycle(int cycle, CycleStats& st, SampleWires* keep) override {
-        if (reuse_mode()) return run_cycle_reuse(cycle, st, keep);
-        using namespace xbuffer;
+    void run_cycle(int cycle, CycleStats& st) override {
         const Scale& sc = *sc_;
-        std::vector<stdm::Report> reports;
-        reports.reserve(std::size_t(sc.battles));
+        for (const Pairing& pr : make_pairings(seed_, cycle, sc, armies_)) battle(pr, st);
 
-        // A: battle server round trip. The battle server changes the received arena in place.
-        for (const Pairing& pr : make_pairings(seed_, cycle, sc, armies_)) {
-            auto& att = player(pr.ap).armies[std::size_t(pr.aa)];
-            auto& def = player(pr.dp).armies[std::size_t(pr.da)];
-            std::string req, res;
-            std::optional<XUntypedBuffer> m, r;
-            timed(st, "A.req_encode", [&] {
-                XUntypedBuffer b = XUntypedBuffer::create<BattleMsg>(kBattleInitial, build_cap());
-                build_in<BattleMsg>(b, [&](BattleMsg& msg) {
-                    msg.battle_id = pr.battle_id; msg.seed = pr.seed; msg.winner = 0;
-                    // Adapter v3: the request is composed from the two armies straight
-                    // into the wire (tight save_compact layout); the draft holds only the root.
-                    b.save_compact_into<BattleMsg>(req, XCompactOptions{.slack_div = 0},
-                                                   xassign(msg.attacker, att), xassign(msg.defender, def));
-                });
-            });
-            timed(st, "A.req_decode", [&] { m.emplace(XUntypedBuffer::load_verified<BattleMsg>(req, cap())); });
-            untimed(st, "A.simulate", [&] { simulate_battle(m->root<BattleMsg>()); });
-            timed(st, "A.res_encode", [&] { res = m->save_verified<BattleMsg>(); });
-            timed(st, "A.res_decode", [&] {
-                prefetch_army_for_apply(att); prefetch_army_for_apply(def);
-                r.emplace(XUntypedBuffer::load_verified<BattleMsg>(res, cap()));
-            });
-            timed(st, "A.apply", [&] {
-                const auto& out = r->root<BattleMsg>();
-                apply_battle_army(att, out.attacker);
-                apply_battle_army(def, out.defender);
-            });
-            st.bytes["A.req"] += req.size();
-            st.bytes["A.res"] += res.size();
-            copy_report(reports.emplace_back(), r->root<BattleMsg>().report);
-            if (keep) { keep->req = req; keep->res = res; }
-            timed(st, "A.cleanup", [&] { m.reset(); r.reset(); std::string().swap(req); std::string().swap(res); });
-        }
-
-        // B: cross-server season migration and write-back.
+        // The next server plays on in the buffer that it received.
         const auto migrants = pick_migrants(seed_, cycle, sc);
         for (std::size_t k = 0; k < migrants.size(); ++k) {
-            XUntypedBuffer& slot = players_[std::size_t(migrants[k])];
-            std::string out, back;
-            std::optional<XUntypedBuffer> m, r;
-            timed(st, "B.out_encode", [&] { out = slot.save_verified<PlayerState>(); });
-            timed(st, "B.in_decode", [&] { m.emplace(XUntypedBuffer::load_verified<PlayerState>(out, cap())); });
-            untimed(st, "B.season_edits", [&] {
-                season_edits(m->root<PlayerState>(), mix_seed(seed_, uint64_t(cycle) * 1000003u + k), sc.season_ops);
-            });
-            timed(st, "B.back_encode", [&] { back = m->save_verified<PlayerState>(); });
-            timed(st, "B.back_decode", [&] { r.emplace(XUntypedBuffer::load_verified<PlayerState>(back, cap())); });
-            timed(st, "B.writeback", [&] { slot = std::move(*r); });
-            st.bytes["B.out"] += out.size();
-            st.bytes["B.back"] += back.size();
-            if (keep) keep->player = back;
-            timed(st, "B.cleanup", [&] { m.reset(); r.reset(); std::string().swap(out); std::string().swap(back); });
+            XBuffer<PlayerState>& player = players_[std::size_t(migrants[k])];
+            timed(st, "B.out_encode", [&] { send(player, player_bytes_); });
+            timed(st, "B.in_decode", [&] { receive(arrived_, player_bytes_); });
+            edit(arrived_, [&](auto& p) { season_edits(p, mix_seed(seed_, uint64_t(cycle) * 1000003u + k), sc.season_ops); });
+            timed(st, "B.install", [&] { std::swap(player, arrived_); });
+            st.count("B.player", player_bytes_.size());
         }
 
-        // C: map shard snapshot, restore, ticks, snapshot again.
-        {
-            std::string snap, snap2;
-            std::optional<XUntypedBuffer> r;
-            timed(st, "C.snapshot", [&] { snap = shard_->save_verified<ShardState>(); });
-            timed(st, "C.restore", [&] { r.emplace(XUntypedBuffer::load_verified<ShardState>(snap, cap(true))); });
-            untimed(st, "C.ticks", [&] { shard_ticks(r->root<ShardState>(), mix_seed(seed_, 0xc0 + uint64_t(cycle)), sc.shard_ticks); });
-            timed(st, "C.snapshot2", [&] { snap2 = r->save_verified<ShardState>(); });
-            timed(st, "C.replace", [&] { *shard_ = std::move(*r); });
-            st.bytes["C.snapshot"] += snap.size();
-            st.bytes["C.snapshot2"] += snap2.size();
-            if (keep) keep->shard = snap2;
-            timed(st, "C.cleanup", [&] { r.reset(); std::string().swap(snap); std::string().swap(snap2); });
-            {
-                // Untimed copy of the current shard for the middle-erase stress item.
-                auto m = xbuffer::XUntypedBuffer::load_verified<ShardState>(shard_->save_verified<ShardState>(), cap(true));
-                untimed(st, "S.ticks_middle", [&] { shard_ticks_middle_erase(m.template root<ShardState>(), mix_seed(seed_, 0xc0 + uint64_t(cycle)), sc.shard_ticks); });
-            }
+        // Storage keeps the bytes that it received.
+        const auto saved = pick_storage(seed_, cycle, sc.players, sc.migrants);
+        for (int p : saved) {
+            XBuffer<PlayerState>& player = players_[std::size_t(p)];
+            timed(st, "S.save_encode", [&] { send(player, player_bytes_); });
+            timed(st, "S.store_recv", [&] { receive(stored_, player_bytes_); });
+            timed(st, "S.load_recv", [&] { receive(arrived_, player_bytes_); });
+            timed(st, "S.load_install", [&] { std::swap(player, arrived_); });
+            st.count("S.player", player_bytes_.size());
         }
+        run_dirty_save(store_, saved, cycle, st);
 
-        // D: read-only battle reports (setup untimed).
-        std::vector<std::string> wires;
-        wires.reserve(reports.size());
-        for (const auto& rep : reports) {
-            XUntypedBuffer b = XUntypedBuffer::create<Report>(kReportInitial, build_cap());
-            build_in<Report>(b, [&](Report& out) { copy_report(out, rep); });
-            wires.push_back(b.save_verified<Report>());
-        }
-        for (const auto& w : wires) st.bytes["D.report"] += w.size();
-        if (keep && !wires.empty()) keep->report = wires.back();
-        for (int q = 0; q < sc.report_reads && !wires.empty(); ++q) {
-            const std::string& w = wires[std::size_t(q) % wires.size()];
-            timed(st, "D.read", [&] {
-                XUntypedBuffer b = XUntypedBuffer::load_verified<Report>(w);
-                st.report_sum += query_report(b.root<Report>());
-            });
-        }
-    }
-
-    // Reuse protocol: long-lived buffers per message slot. Senders reset<T>()
-    // and save_verified_into a reused string; receivers reload_verified (the
-    // same admission and verification as load_verified); write-back and
-    // replace swap the received buffer in.
-    void run_cycle_reuse(int cycle, CycleStats& st, SampleWires* keep) {
-        using namespace xbuffer;
-        const Scale& sc = *sc_;
-        std::vector<stdm::Report> reports;
-        reports.reserve(std::size_t(sc.battles));
-
-        for (const Pairing& pr : make_pairings(seed_, cycle, sc, armies_)) {
-            auto& att = player(pr.ap).armies[std::size_t(pr.aa)];
-            auto& def = player(pr.dp).armies[std::size_t(pr.da)];
-            timed(st, "A.req_encode", [&] {
-                // Adapter v3 (see above): a_req_'s armies stay empty, nothing is reset.
-                auto compose = [&](BattleMsg& msg) {
-                    msg.battle_id = pr.battle_id; msg.seed = pr.seed; msg.winner = 0;
-                    a_req_->save_compact_into<BattleMsg>(req_, XCompactOptions{.slack_div = 0},
-                                                         xassign(msg.attacker, att), xassign(msg.defender, def));
-                };
-                // Scalar stores only, nothing allocates: the payload cannot
-                // move, so the plain root reference needs no pin scope.
-                compose(a_req_->root<BattleMsg>());
-            });
-            recv<BattleMsg>(st, "A.req_decode", req_, a_m_);
-            untimed(st, "A.simulate", [&] { simulate_battle(a_m_->root<BattleMsg>()); });
-            timed(st, "A.res_encode", [&] { a_m_->save_verified_into<BattleMsg>(res_); });
-            timed(st, "A.res_decode", [&] { prefetch_army_for_apply(att); prefetch_army_for_apply(def); });
-            recv<BattleMsg>(st, "A.res_decode", res_, a_r_);
-            timed(st, "A.apply", [&] {
-                const auto& out = a_r_->root<BattleMsg>();
-                apply_battle_army(att, out.attacker);
-                apply_battle_army(def, out.defender);
-            });
-            st.bytes["A.req"] += req_.size();
-            st.bytes["A.res"] += res_.size();
-            copy_report(reports.emplace_back(), a_r_->root<BattleMsg>().report);
-            if (keep) { keep->req = req_; keep->res = res_; }
-            timed(st, "A.cleanup", [] {});
-        }
-
-        const auto migrants = pick_migrants(seed_, cycle, sc);
-        // Demo case set, B: one hop between two scene servers. The received buffer
-        // becomes the receiver's resident player and is played on in place; the next
-        // hop sends it again as it is (no return trip).
-        if (demo_cases()) for (std::size_t k = 0; k < migrants.size(); ++k) {
-            XUntypedBuffer& slot = players_[std::size_t(migrants[k])];
-            if (xport_on()) {   // W3: the transport model (runner.hpp)
-                timed(st, "B.send+T", [&] { send_x<PlayerState>(slot, out_); });
-                timed(st, "B.recv+T", [&] { recv_x<PlayerState, kPeer>(*b_m_); });
-            } else {
-            timed(st, "B.out_encode", [&] { slot.save_verified_into<PlayerState>(out_); });
-            recv<PlayerState>(st, "B.in_decode", out_, b_m_);
-            }
-            untimed(st, "B.scene_edits", [&] {
-                season_edits(b_m_->root<PlayerState>(), mix_seed(seed_, uint64_t(cycle) * 1000003u + k), sc.season_ops);
-            });
-            timed(st, "B.install", [&] { slot.swap(*b_m_); });
-            st.bytes["B.out"] += out_.size();
-            if (keep) keep->player = out_;
-        }
-        else for (std::size_t k = 0; k < migrants.size(); ++k) {
-            XUntypedBuffer& slot = players_[std::size_t(migrants[k])];
-            timed(st, "B.out_encode", [&] { slot.save_verified_into<PlayerState>(out_); });
-            recv<PlayerState>(st, "B.in_decode", out_, b_m_);
-            untimed(st, "B.season_edits", [&] {
-                season_edits(b_m_->root<PlayerState>(), mix_seed(seed_, uint64_t(cycle) * 1000003u + k), sc.season_ops);
-            });
-            timed(st, "B.back_encode", [&] { b_m_->save_verified_into<PlayerState>(back_); });
-            recv<PlayerState>(st, "B.back_decode", back_, b_r_);
-            timed(st, "B.writeback", [&] { std::swap(slot, *b_r_); });
-            st.bytes["B.out"] += out_.size();
-            st.bytes["B.back"] += back_.size();
-            if (keep) keep->player = back_;
-            timed(st, "B.cleanup", [] {});
-        }
-
-        // Demo case set, S: scene <-> storage for players (see std_runner.hpp).
-        if (demo_cases()) for (int p : pick_storage(seed_, cycle, sc.players, sc.migrants)) {
-            XUntypedBuffer& slot = players_[std::size_t(p)];
-            if (xport_on()) {   // W3: the transport model; the storage's resend of its bytes is untimed
-                timed(st, "S.send+T", [&] { send_x<PlayerState>(slot, back_); });
-                timed(st, "S.recv+T", [&] { recv_x<PlayerState, kPeer>(*b_r_); });
-                store_ = back_;
-                xport_put(store_);
-                timed(st, "S.recv+T", [&] { recv_x<PlayerState, kPeer>(*b_m_); });
-            } else {
-            timed(st, "S.save_encode", [&] { slot.save_verified_into<PlayerState>(back_); });
-            recv<PlayerState>(st, "S.store_recv", back_, b_r_);
-            store_ = back_;
-            recv<PlayerState>(st, "S.load_recv", store_, b_m_);
-            }
-            timed(st, "S.load_install", [&] { slot.swap(*b_m_); });
-            st.bytes["S.player"] += back_.size();
-        }
-        if (demo_cases()) run_dirty_save(sops_, pick_storage(seed_, cycle, sc.players, sc.migrants), cycle, st);
-
-        if (!demo_cases()) {  // the demo case set has no shard snapshot (susu 2026-11-02)
-            timed(st, "C.snapshot", [&] { shard_->save_verified_into<ShardState>(snap_); });
-            recv<ShardState>(st, "C.restore", snap_, c_r_);
-            untimed(st, "C.ticks", [&] { shard_ticks(c_r_->root<ShardState>(), mix_seed(seed_, 0xc0 + uint64_t(cycle)), sc.shard_ticks); });
-            timed(st, "C.snapshot2", [&] { c_r_->save_verified_into<ShardState>(snap2_); });
-            timed(st, "C.replace", [&] { std::swap(*shard_, *c_r_); });
-            st.bytes["C.snapshot"] += snap_.size();
-            st.bytes["C.snapshot2"] += snap2_.size();
-            if (keep) keep->shard = snap2_;
-            timed(st, "C.cleanup", [] {});
-            {
-                // Untimed copy of the current shard for the middle-erase stress item.
-                auto m = xbuffer::XUntypedBuffer::load_verified<ShardState>(shard_->save_verified<ShardState>(), cap(true));
-                untimed(st, "S.ticks_middle", [&] { shard_ticks_middle_erase(m.template root<ShardState>(), mix_seed(seed_, 0xc0 + uint64_t(cycle)), sc.shard_ticks); });
-            }
-        }
-
-        if (demo_cases()) { run_view(cycle, st, keep); return; }
-        std::vector<std::string> wires;
-        wires.reserve(reports.size());
-        for (const auto& rep : reports) {
-            XUntypedBuffer b = XUntypedBuffer::create<Report>(kReportInitial, build_cap());
-            build_in<Report>(b, [&](Report& out) { copy_report(out, rep); });
-            wires.push_back(b.save_verified<Report>());
-        }
-        for (const auto& w : wires) st.bytes["D.report"] += w.size();
-        if (keep && !wires.empty()) keep->report = wires.back();
-        for (int q = 0; q < sc.report_reads && !wires.empty(); ++q) {
-            const std::string& w = wires[std::size_t(q) % wires.size()];
-            // One timer around receive + query, like the std formats (a second timer
-            // per read costs about 10% of D).
-            timed(st, "D.read", [&] {
-                reload_wire<Report, kClient>(*d_, w);
-                st.report_sum += query_report(d_->root<Report>());
-            });
-        }
-    }
-
-    // Demo case set, server -> client map data (view.hpp, run_view_case). The server
-    // resets its reused message buffer, fills it from the world and saves it into
-    // the send buffer; a client reloads it (full verification) into its
-    // held view's buffer, reads it in place and keeps it; deltas change it in
-    // place.
-    void run_view(int cycle, CycleStats& st, SampleWires* keep) {
-        for (int k = 0; k < ViewCases::count; ++k)
-            run_view_case(bs_[k], ops_[k], ViewCases::keys(k), cycle, st, keep ? &keep->view : nullptr, keep ? &keep->delta : nullptr);
-        run_login(lops_, mix_seed(seed_, 0x1062), cycle, 4, st, lseq_);
-        run_uplink(lops_, mix_seed(seed_, 0x1063), cycle, 4, st);
-    }
-
-    // L / LD (login.hpp): the server's players are resident XBuffers; a client
-    // reloads the login wire into the XUntypedBuffer it keeps and changes it in place.
-    // Native (LK / LN): one baseline per online client over the server's player.
-    struct LoginOps {
-        using XUntypedBuffer = xbuffer::XUntypedBuffer;
-        std::vector<XUntypedBuffer> srv;
-        std::vector<std::optional<XUntypedBuffer>> hold;
-        std::optional<XUntypedBuffer> pm, pr;
-        std::string lw, pw;
-        void setup() {
-            hold.clear(); hold.resize(srv.size());
-            pm.emplace(XUntypedBuffer::create<xm::PlayerPatch>(kViewInitial, build_cap()));
-            pr.emplace(XUntypedBuffer::create<xm::PlayerPatch>(kViewInitial, cap()));
-            for (auto& h : hw) h.reset();
-            for (auto& h : nhw) h.reset();
-            ncw.assign(kWarmDevices, {});
-            nb.assign(srv.size(), {});
-            nc.assign(srv.size(), {});
-            nh.clear(); nh.resize(srv.size());
-        }
-        int online() const { return int(srv.size()); }
-        PlayerState& server(int p) { return srv[std::size_t(p)].template root<PlayerState>(); }
-        std::size_t login_encode(int p) { srv[std::size_t(p)].template save_verified_into<PlayerState>(lw); return lw.size(); }
-        void login_recv(int p) {
-            auto& h = hold[std::size_t(p)];
-            if (!h) h.emplace(XUntypedBuffer::create<PlayerState>(kPlayerInitial, cap()));
-            reload_wire<PlayerState, kClient>(*h, lw);
-        }
-        std::size_t login_send_x(int p) { return send_x<PlayerState>(srv[std::size_t(p)], lw); }
-        void login_recv_x(int p) {
-            auto& h = hold[std::size_t(p)];
-            if (!h) h.emplace(XUntypedBuffer::create<PlayerState>(kPlayerInitial, cap()));
-            recv_x<PlayerState, kClient>(*h);
-        }
-        PlayerState& held(int p) { return hold[std::size_t(p)]->template root<PlayerState>(); }
-        template <class Fill> std::size_t patch_encode(Fill&& fill) {
-            build_in<xm::PlayerPatch>(*pm, fill);
-            pm->template save_verified_into<xm::PlayerPatch>(pw);
-            return pw.size();
-        }
-        void patch_recv() { reload_wire<xm::PlayerPatch, kClient>(*pr, pw); }
-        // Scoring V3: wires for the zstd keys; the warm single device's player (LDW, LNW).
-        std::vector<std::optional<XUntypedBuffer>> hw = std::vector<std::optional<XUntypedBuffer>>(kWarmDevices);
-        std::string_view login_wire() const { return lw; }
-        std::string_view patch_wire() const { return pw; }
-        void login_recv_w(int d, std::string_view w) {
-            auto& h = hw[std::size_t(d)];
-            if (!h) h.emplace(XUntypedBuffer::create<PlayerState>(kPlayerInitial, cap()));
-            reload_wire<PlayerState, kClient>(*h, std::as_bytes(std::span<const char>(w.data(), w.size())));
-        }
-        PlayerState& held_w(int d) { return hw[std::size_t(d)]->template root<PlayerState>(); }
-        void patch_recv_from(const std::string& w) { reload_wire<xm::PlayerPatch, kClient>(*pr, w); }
-        const xm::PlayerPatch& patch() { return pr->template root<xm::PlayerPatch>(); }
-        // UL (uplink.hpp): the client writes a march order (below); the server receives it through XReceiver<from_client>: xbuffer reloads it
-        // with the full check into a reused buffer, xbuffer_trusted views it in place
-        // with the bounds check (and times the full check as ULF.recv).
-        // UL.send writes the order straight into a prepared V2 frame: the
-        // frame for each small troop count keeps its header and vector head,
-        // and the order's scalars and troops are copied into it (bytes are
-        // those of the compact save; tests/uplink_order_paths_test.cpp).
-        std::optional<XUntypedBuffer> ur;
-        PreparedFrameWriter<xm::March, xm::MarchOrderPrefix, 7, xm::Troop> ul_writer;
-        std::size_t up_encode_input(const OrderInput& in) {
-            static_assert(xbuffer::schema::member_t<xm::March, 7>::offset == offsetof(xm::March, troops));
-            const auto prepare = [&](xm::MarchOrderPrefix& order) noexcept -> std::size_t {
-                order.march_id = in.march_id; order.owner = in.owner;
-                order.from_x = in.from_x; order.from_y = in.from_y;
-                order.to_x = in.to_x; order.to_y = in.to_y; order.eta = in.eta;
-                return in.troops.size();
-            };
-            const OrderTroop* troops = in.troops.data();
-            const auto generate = [troops](std::size_t i) noexcept {
-                return xm::Troop{troops[i].type, troops[i].count, troops[i].wounded};
-            };
-            return ul_writer.write(prepare, generate);
-        }
-        static xbuffer::XReceiver<xbuffer::XLink::from_client>& uplink_rx() {
-            static xbuffer::XReceiver<xbuffer::XLink::from_client> rx(
-                XUntypedBuffer::maximum_capacity(XUntypedBuffer::DEFAULT_MAXIMUM_CAPACITY));
-            return rx;
-        }
-        uint64_t up_recv_checked() {
-            if (!ur) ur.emplace(XUntypedBuffer::create<xm::March>(kUplinkInitial, cap()));
-            const xbuffer::XStatus r = uplink_rx().template reload<xm::March>(*ur, ul_writer.wire());
-            if (!r) throw std::runtime_error("uplink receive rejected: " + std::string(r.error().message));
-            return query_order(ur->template root<xm::March>());
-        }
-        uint64_t up_recv() {
-            if constexpr (Trusted) {
-                const auto v = uplink_rx().template view<xm::March>(ul_writer.wire());
-                if (!v) throw std::runtime_error("uplink view rejected: " + std::string(v.error().message));
-                return query_order(v->root());
-            } else {
-                return up_recv_checked();
-            }
-        }
-        uint64_t up_recv_full() requires Trusted { return up_recv_checked(); }
-        std::string_view up_wire() const {
-            const auto wire = ul_writer.wire();
-            return {reinterpret_cast<const char*>(wire.data()), wire.size()};
-        }
-        std::vector<xbuffer::XDeltaBaseline> nb;
-        std::vector<xbuffer::XDeltaCursor> nc;
-        std::vector<std::optional<XUntypedBuffer>> nh;
-        std::string nd;
-        std::size_t n_login_key(int p) {
-            nb[std::size_t(p)].reset();
-            xbuffer::save_delta_into<PlayerState>(srv[std::size_t(p)], nd, nb[std::size_t(p)]);
-            return nd.size();
-        }
-        void n_login_recv(int p) {
-            auto& h = nh[std::size_t(p)];
-            if (!h) h.emplace(XUntypedBuffer::create<PlayerState>(kPlayerInitial, cap()));
-            const xbuffer::XStatus r = apply_delta_wire<PlayerState, kClient>(*h, nd, nc[std::size_t(p)]);
-            if (!r) throw std::runtime_error("native login rejected: " + std::string(r.error().message));
-        }
-        std::size_t n_diff(int p) { xbuffer::save_delta_into<PlayerState>(srv[std::size_t(p)], nd, nb[std::size_t(p)]); return nd.size(); }
-        // The edit's dirty marks as touches; the delta compares only what was touched
-        // (SLG_NO_TOUCH=1: compare everything, as before).
-        static bool touch_on() { static const bool on = std::getenv("SLG_NO_TOUCH") == nullptr; return on; }
-        template <class T> void n_touch(int p, const T& obj) { if (touch_on()) srv[std::size_t(p)].touch(obj); }
-        template <class D> std::size_t n_diff_dirty(int p, const D&) {
-            if (!touch_on()) return n_diff(p);
-            auto& b = srv[std::size_t(p)];
-            xbuffer::XDeltaOptions o;
-            o.touched_only = true;
-            xbuffer::save_delta_into<PlayerState>(b, nd, nb[std::size_t(p)], o);
-            return nd.size();
-        }
-        void n_recv(int p) {
-            if (nd.empty()) return;
-            const xbuffer::XStatus r = apply_delta_wire<PlayerState, kClient>(*nh[std::size_t(p)], nd, nc[std::size_t(p)]);
-            if (!r) throw std::runtime_error("native self delta rejected: " + std::string(r.error().message));
-        }
-        PlayerState& n_held(int p) { return nh[std::size_t(p)]->template root<PlayerState>(); }
-        // The server's player between rounds (LN.relayout).
-        bool n_relayout(int p) { return relayout_sender<PlayerState>(srv[std::size_t(p)]); }
-        std::vector<std::optional<XUntypedBuffer>> nhw = std::vector<std::optional<XUntypedBuffer>>(kWarmDevices);
-        std::vector<xbuffer::XDeltaCursor> ncw = std::vector<xbuffer::XDeltaCursor>(kWarmDevices);
-        std::string_view n_wire() const { return nd; }
-        void n_login_recv_w(int d, std::string_view w) {
-            auto& h = nhw[std::size_t(d)];
-            if (!h) h.emplace(XUntypedBuffer::create<PlayerState>(kPlayerInitial, cap()));
-            const xbuffer::XStatus r = apply_delta_wire<PlayerState, kClient>(*h, std::as_bytes(std::span<const char>(w.data(), w.size())), ncw[std::size_t(d)]);
-            if (!r) throw std::runtime_error("native login (warm) rejected: " + std::string(r.error().message));
-        }
-        void n_recv_from_w(int d, const std::string& w) {
-            if (w.empty()) return;
-            const xbuffer::XStatus r = apply_delta_wire<PlayerState, kClient>(*nhw[std::size_t(d)], w, ncw[std::size_t(d)]);
-            if (!r) throw std::runtime_error("native self delta (warm) rejected: " + std::string(r.error().message));
-        }
-        PlayerState& n_held_w(int d) { return nhw[std::size_t(d)]->template root<PlayerState>(); }
-    };
-    // SD (login.hpp): dirty modules to storage. Native SN: a delta against what
-    // storage holds of that player (one baseline per player, kept across cycles).
-    struct StoreOps {
-        using XUntypedBuffer = xbuffer::XUntypedBuffer;
-        XBufferRunnerT* r = nullptr;
-        std::optional<XUntypedBuffer> pm, pr;
-        std::string w;
-        PlayerState& player(int p) { return r->players_[std::size_t(p)].template root<PlayerState>(); }
-        template <class Fill> std::size_t modules_encode(Fill&& fill) {
-            if (!pm) { pm.emplace(XUntypedBuffer::create<xm::PlayerPatch>(kPlayerInitial, build_cap())); pr.emplace(XUntypedBuffer::create<xm::PlayerPatch>(kPlayerInitial, cap())); }
-            build_in<xm::PlayerPatch>(*pm, fill);
-            pm->template save_verified_into<xm::PlayerPatch>(w);
-            return w.size();
-        }
-        void modules_recv() { reload_wire<xm::PlayerPatch, kPeer>(*pr, w); }
-        template <class Fill> std::size_t modules_send_x(Fill&& fill) {
-            if (!pm) { pm.emplace(XUntypedBuffer::create<xm::PlayerPatch>(kPlayerInitial, build_cap())); pr.emplace(XUntypedBuffer::create<xm::PlayerPatch>(kPlayerInitial, cap())); }
-            build_in<xm::PlayerPatch>(*pm, fill);
-            return send_x<xm::PlayerPatch>(*pm, w);
-        }
-        void modules_recv_x() { recv_x<xm::PlayerPatch, kPeer>(*pr); }
-        std::unordered_map<int, xbuffer::XDeltaBaseline> nb;
-        std::unordered_map<int, xbuffer::XDeltaCursor> nc;
-        std::unordered_map<int, XUntypedBuffer> nh;
-        std::string nd;
-        std::size_t n_store_diff(int p) { xbuffer::save_delta_into<PlayerState>(r->players_[std::size_t(p)], nd, nb[p]); return nd.size(); }
-        void n_store_recv(int p) {
-            if (nd.empty()) return;
-            auto it = nh.find(p);
-            if (it == nh.end()) it = nh.emplace(p, XUntypedBuffer::create<PlayerState>(kPlayerInitial, cap())).first;
-            const xbuffer::XStatus st = apply_delta_wire<PlayerState, kPeer>(it->second, nd, nc[p]);
-            if (!st) throw std::runtime_error("native storage delta rejected: " + std::string(st.error().message));
-        }
-        PlayerState& n_store_held(int p) { return nh.at(p).template root<PlayerState>(); }
-        void n_store_prime_all() {
-            for (int p = 0; p < int(r->players_.size()); ++p) { n_store_diff(p); n_store_recv(p); }
-        }
-    };
-
-    // Held views (client replicas, server view buffers): a fixed 128 KiB slot
-    // each, no VM reservation (3.6 memory gate, 2026-11-11). The largest view at
-    // scale M uses 93 KiB (NC replica, server layout with its free blocks); a
-    // view that outgrows the slot fails its receive or edit (an allocation
-    // failure) rather than moving. 128 KiB instead of SLOT_MAX
-    // (256 KiB) halves the address space of 6000 views, which is most of the
-    // page tables left once the players are relocating.
-    static constexpr std::size_t kHeldMax = (std::size_t(128) << 10) - 64;   // the 128 KiB slot's payload
-    static xbuffer::XUntypedBuffer::MaximumCapacity held_cap() {
-        using xbuffer::XUntypedBuffer;
-        return XUntypedBuffer::maximum_capacity(kHeldMax).with_growth(xbuffer::XGrowPolicy::Automatic);
-    }
-
-    struct BlockOps {
-        using XUntypedBuffer = xbuffer::XUntypedBuffer;
-        std::optional<XUntypedBuffer> es, ds, dr;
-        std::vector<std::string> snaps;
-        std::string dw, comp;
-        std::vector<std::optional<XUntypedBuffer>> held_views;
-        // The client keeps its view's root reference, as a real client holds the
-        // object it reads (the zpp_bits/std and cista adapters hold the decoded
-        // object or its pointer). The root moves only when the view is reloaded,
-        // so snap_recv, the only epoch change point, refreshes it; U*.apply then
-        // starts at the root instead of looking it up in the arena on every delta.
-        std::vector<xm::ViewSnapshot*> held_roots;
-        void setup(int clients, int units, int marches) {
-            es.emplace(XUntypedBuffer::create<xm::ViewSnapshot>(kViewInitial, build_cap()));
-            ds.emplace(XUntypedBuffer::create<xm::ViewDelta>(kViewInitial, build_cap()));
-            dr.emplace(XUntypedBuffer::create<xm::ViewDelta>(kViewInitial, cap()));
-            snaps.assign(1, {});
-            held_views.clear();
-            held_views.resize(std::size_t(clients + kWarmDevices));   // [clients + d]: warm single device d (EBW, U*W)
-            held_roots.assign(std::size_t(clients + kWarmDevices), nullptr);
-            n_setup(clients, units, marches);
-        }
-        template <class Fill> std::size_t snap_encode(int b, Fill&& fill) {
-            build_in<xm::ViewSnapshot>(*es, fill);
-            es->save_verified_into<xm::ViewSnapshot>(snaps[std::size_t(b)]);
-            return snaps[std::size_t(b)].size();
-        }
-        std::string_view snap_wire(int b) const { return snaps[std::size_t(b)]; }
-        // Bytes only: the same snapshot as save_compact (default slack: the client edits it).
-        std::string_view snap_compact(int) { es->save_compact_into<xm::ViewSnapshot>(comp); return comp; }
-        void snap_recv(int c, int k, int b) {
-            auto& h = held_views[std::size_t(c) + std::size_t(k)];
-            if (!h) h.emplace(XUntypedBuffer::create<xm::ViewSnapshot>(4096, held_cap()));
-            reload_wire<xm::ViewSnapshot, kClient>(*h, snaps[std::size_t(b)]);
-            held_roots[std::size_t(c) + std::size_t(k)] = &h->template root<xm::ViewSnapshot>();
-        }
-        xm::ViewSnapshot& held(int c, int k) {
-            const std::size_t i = std::size_t(c) + std::size_t(k);
-            return *held_roots[i];
-        }
-        template <class Fill> std::size_t delta_encode(Fill&& fill) {
-            build_in<xm::ViewDelta>(*ds, fill);
-            ds->save_verified_into<xm::ViewDelta>(dw);
-            return dw.size();
-        }
-        std::string_view delta_wire() const { return dw; }
-        // xbuffer reloads a delta into the reused buffer with the full check; xbuffer_trusted
-        // reads it in place (XReceiver<from_server>::view, admit: framing and root in the
-        // payload) and copies nothing. The wire stays alive while the delta is applied.
-        const xm::ViewDelta* dview = nullptr;
-        void delta_in(const std::string& w) {
-            if constexpr (Trusted) {
-                static xbuffer::XReceiver<kClient> rx(XUntypedBuffer::maximum_capacity(XUntypedBuffer::DEFAULT_MAXIMUM_CAPACITY));
-                const auto v = rx.template view<xm::ViewDelta>(w);
-                if (!v) throw std::runtime_error("trusted delta view rejected: " + std::string(v.error().message));
-                dview = &v->root();
-            } else {
-                reload_wire<xm::ViewDelta, kClient>(*dr, w);
-            }
-        }
-        void delta_recv() { delta_in(dw); }
-        void delta_recv_from(const std::string& w) { delta_in(w); }
-        const xm::ViewDelta& delta() {
-            if constexpr (Trusted) return *dview;
-            else return dr->root<xm::ViewDelta>();
-        }
-
-
-        // Native delta (N*): the server keeps each static client's view in an
-        // XUntypedBuffer with stable slots (a record that leaves zeroes its slot, a new
-        // one takes the lowest free slot or is appended; tiles stay in place),
-        // mutates it in place, and writes one delta against that client's
-        // baseline. The client patches + verifies and reads in place. ViewSlots
-        // gives the slots.
-        struct NView {
-            std::optional<XUntypedBuffer> buf;
-            xbuffer::XDeltaBaseline base;
-            ViewSlots uslot, mslot;
-            std::string key;
-            std::vector<int32_t> tring;   // browse (NB): the tile each ring slot holds (ty * kTiles + tx), -1 none
-            bool tring_empty = true;      // browse: no tile placed yet (n_bview)
-        };
-        std::vector<NView> nb;
-        // This delivery's plan (n_plan, then n_update of the same client): one
-        // set of vectors for every client, warm, as the delta buffer they share.
-        struct NPlan {
-            std::vector<int32_t> urm, mrm;
-            std::vector<std::pair<int32_t, int32_t>> uup, mup;
-            std::vector<uint8_t> unew;   // uup[k] took a slot this tick: the unit is new to the view
-        } np;
-        // Every client's delta is written into one buffer, as the application-
-        // level path writes every message into one, and read by that client's
-        // apply right after.
-        std::string ndelta;
-        std::vector<std::optional<XUntypedBuffer>> nheld;
-        std::vector<xbuffer::XDeltaCursor> ncur;
-        int32_t nucap = 0, nmcap = 0;
-        // Capacity per view is reserved once (about 1.5x the average units in a
-        // viewport, a quarter of all marches, plus margin), so the layout does
-        // not move from tick to tick; the vectors are as long as the most records
-        // the view has held (free slots are reused lowest first).
-        void n_setup(int clients, int units, int marches) {
-            nb.clear();
-            nb.resize(std::size_t(clients));
-            nucap = int32_t(int64_t(3) * units * kViewW * kViewH / (int64_t(2) * kMapSize * kMapSize)) + 32;
-            nmcap = marches / 4 + 32;
-            nheld.clear();
-            nheld.resize(std::size_t(clients + kWarmDevices));   // [clients + d]: warm replica d (N*W)
-            ncur.assign(std::size_t(clients + kWarmDevices), {});
-        }
-        void n_view(int c, const MapWorld& w, const ViewRect& r) {
-            auto& n = nb[std::size_t(c)];
-            // One small buffer per client: the largest slot class, not a VM reservation.
-            n.buf.emplace(XUntypedBuffer::create<xm::ViewSnapshot>(kViewInitial, held_cap()));
-            auto& v = n.buf->template root<xm::ViewSnapshot>();
-            v.x0 = r.x0; v.y0 = r.y0; v.x1 = r.x1; v.y1 = r.y1;
-            v.units.reserve(std::size_t(nucap));
-            v.marches.reserve(std::size_t(nmcap));
-            const TileSpan sp = tile_span(r.x0, r.y0, r.x1, r.y1);
-            v.tiles.resize(std::size_t(sp.cols * sp.rows));
-            for (int32_t ty = 0; ty < sp.rows; ++ty)
-                for (int32_t tx = 0; tx < sp.cols; ++tx) copy_vtile(v.tiles[std::size_t(ty * sp.cols + tx)], w, sp.tx0 + tx, sp.ty0 + ty);
-        }
-        // Browse (NB, report only): the view moves, so its tiles live in a ring of
-        // kRingC x kRingR slots, tile (tx, ty) at slot (tx mod kRingC, ty mod kRingR):
-        // a viewport covers at most 17 x 13 tiles, so the tiles of one span never
-        // share a slot, and a tile that stays in view keeps its slot while the view
-        // pans. A slot outside the span is zero (adds nothing to query_view).
-        static constexpr int32_t kRingC = kViewW / kTile + 1, kRingR = kViewH / kTile + 1;
-        void n_bview(int c) {
-            auto& n = nb[std::size_t(c)];
-            n.buf.emplace(XUntypedBuffer::create<xm::ViewSnapshot>(kViewInitial, held_cap()));
-            auto& v = n.buf->template root<xm::ViewSnapshot>();
-            v.units.reserve(std::size_t(nucap));
-            v.marches.reserve(std::size_t(nmcap));
-            v.tiles.resize(std::size_t(kRingC * kRingR));
-            n.tring.assign(std::size_t(kRingC * kRingR), -1);
-            n.tring_empty = true;
-        }
-        // The view's new rectangle and the tiles under it: a tile that entered the
-        // span is copied into its slot, a slot whose tile left (and that no
-        // entering tile took) is cleared, a tile that stayed and whose owner changed
-        // this tick (changed: the tracker's p.tiles, untimed as for N*) gets its owner;
-        // each written slot is touched. Only the span's difference is visited: a pan
-        // of at most 48 px moves two columns and two rows.
-        static std::size_t ring_slot(int32_t tx, int32_t ty) { return std::size_t((ty % kRingR) * kRingC + tx % kRingC); }
-        void n_move(int c, const MapWorld& w, const ViewRect& r, const std::vector<int32_t>& changed) {
-            auto& n = nb[std::size_t(c)];
-            auto& v = n.buf->template root<xm::ViewSnapshot>();
-            XUntypedBuffer& b = *n.buf;
-            const TileSpan os = n.tring_empty ? TileSpan{0, 0, 0, 0} : tile_span(v.x0, v.y0, v.x1, v.y1);
-            const TileSpan ns = tile_span(r.x0, r.y0, r.x1, r.y1);
-            b.touch_set(v.x0, r.x0); b.touch_set(v.y0, r.y0); b.touch_set(v.x1, r.x1); b.touch_set(v.y1, r.y1);
-            n.tring_empty = false;
-            // Every tile of span a that is not in span b: rows outside b's whole, the
-            // rest the columns left and right of b's.
-            const auto outside = [](const TileSpan& a, const TileSpan& o, auto&& f) {
-                const int32_t ox1 = o.tx0 + o.cols, oy1 = o.ty0 + o.rows;
-                for (int32_t ty = a.ty0; ty < a.ty0 + a.rows; ++ty) {
-                    if (ty < o.ty0 || ty >= oy1) { for (int32_t tx = a.tx0; tx < a.tx0 + a.cols; ++tx) f(tx, ty); continue; }
-                    for (int32_t tx = a.tx0; tx < std::min(a.tx0 + a.cols, o.tx0); ++tx) f(tx, ty);
-                    for (int32_t tx = std::max(a.tx0, ox1); tx < a.tx0 + a.cols; ++tx) f(tx, ty);
-                }
-            };
-            outside(ns, os, [&](int32_t tx, int32_t ty) {
-                const std::size_t s = ring_slot(tx, ty);
-                copy_vtile(v.tiles[s], w, tx, ty); b.touch(v.tiles[s]);
-                n.tring[s] = ty * kTiles + tx;
-            });
-            outside(os, ns, [&](int32_t tx, int32_t ty) {
-                const std::size_t s = ring_slot(tx, ty);
-                if (n.tring[s] != ty * kTiles + tx) return;   // an entering tile took the slot
-                v.tiles[s] = xm::Tile{}; b.touch(v.tiles[s]);
-                n.tring[s] = -1;
-            });
-            for (int32_t t : changed) {
-                const int32_t tx = t % kTiles, ty = t / kTiles;
-                auto& d = v.tiles[ring_slot(tx, ty)];
-                const WorldTile& s = w.tile(tx, ty);
-                if (d.owner != s.owner) { d.owner = s.owner; b.touch(d); }
-            }
-        }
-        void n_plan(int c, const MapWorld& w, const DeltaPlan& p) {
-            auto& n = nb[std::size_t(c)];
-            np.urm.clear(); np.mrm.clear(); np.uup.clear(); np.mup.clear(); np.unew.clear();
-            // The slot of id, taking the lowest free one (or a new one) for an
-            // id the view does not hold yet: one lookup either way. A new slot
-            // is sized into the view by n_update.
-            for (int32_t id : p.removed) {
-                const int64_t pos = n.uslot.find(uint32_t(id));
-                if (pos < 0) continue;
-                np.urm.push_back(int32_t(pos)); n.uslot.leave(uint32_t(id), pos);
-            }
-            for (int32_t id : p.removed_marches) {
-                const int64_t pos = n.mslot.find(uint32_t(id));
-                if (pos < 0) continue;
-                np.mrm.push_back(int32_t(pos)); n.mslot.leave(uint32_t(id), pos);
-            }
-            bool fresh = false;
-            for (int32_t i : p.units) {
-                const int32_t pos = int32_t(n.uslot.take(uint32_t(w.unit(i).id), fresh));
-                np.unew.push_back(fresh ? 1 : 0);
-                np.uup.emplace_back(i, pos);
-            }
-            for (int32_t i : p.marches) np.mup.emplace_back(i, int32_t(n.mslot.take(uint32_t(w.march(i).id), fresh)));
-        }
-        void n_update(int c, const MapWorld& w, const DeltaPlan& p, int64_t id) {
-            auto& n = nb[std::size_t(c)];
-            auto& v = n.buf->template root<xm::ViewSnapshot>();
-            // Every change is touched after it is made, so the delta compares
-            // the touched blocks only (XDeltaOptions::touched_only). A vector
-            // that gains slots has its head touched; the new slots are filled
-            // and touched below. One that outgrew its reserve moved to a new
-            // block, which may be a hole below the client's used size: that
-            // block is touched too (its records moved there).
-            XUntypedBuffer& b = *n.buf;
-            v.request_id = id; v.tick = w.tick_no();
-            b.touch(v.request_id); b.touch(v.tick);
-            const auto grow = [&b](auto& vec, std::size_t size) {
-                const auto* const was = vec.data();
-                vec.resize(size);
-                b.touch(&vec, sizeof(vec));
-                if (vec.data() != was) [[unlikely]] b.touch(vec.data(), vec.capacity() * sizeof(*vec.data()));
-            };
-            if (v.units.size() < n.uslot.size()) grow(v.units, n.uslot.size());
-            if (v.marches.size() < n.mslot.size()) grow(v.marches, n.mslot.size());
-            for (int32_t pos : np.urm) {
-                static const WorldUnit empty{};
-                auto& u = v.units[std::size_t(pos)];
-                copy_unit(u, empty);
-                b.touch(u);
-            }
-            for (int32_t pos : np.mrm) { v.marches[std::size_t(pos)] = xm::ViewMarch{}; b.touch(v.marches[std::size_t(pos)]); }
-            // A unit new to the view is copied whole; one the view holds gets
-            // the fields the world changed this tick (its dirty flags, as a
-            // game server keeps them), each written and touched where its
-            // value differs (touch_set: the bytes that changed).
-            for (std::size_t k = 0; k < np.uup.size(); ++k) {
-                const auto [i, pos] = np.uup[k];
-                auto& d = v.units[std::size_t(pos)];
-                const WorldUnit& s = w.unit(i);
-                if (np.unew[k]) { copy_unit(d, s); b.touch(d); continue; }
-                const uint64_t m = w.dirty(i);
-#define SLG_X(f) if (m & SLG_D(f)) b.touch_set(d.f, s.f);
-                SLG_VUNIT_SCALARS(SLG_X)
-#undef SLG_X
-                if (m & SLG_D(name)) { set_str(d.name, s.name); b.touch(d.name); }
-                if (m & SLG_D(alliance_tag)) { set_str(d.alliance_tag, s.alliance_tag); b.touch(d.alliance_tag); }
-                if (m & SLG_D(owner_name)) { set_str(d.owner_name, s.owner_name); b.touch(d.owner_name); }
-                const auto hero = [&](auto& a, const auto& e) { b.touch_set(a.id, e.id); b.touch_set(a.level, e.level); b.touch_set(a.star, e.star); b.touch_set(a.skin, e.skin); };
-                // A list of the same length is written element by element; one
-                // whose length changed is copied whole and touched.
-                const auto list = [&](auto& dl, const auto& sl, auto&& each, auto&& assign) {
-                    if (dl.size() == sl.size()) { for (std::size_t q = 0; q < sl.size(); ++q) each(dl[q], sl[q]); return; }
-                    copy_list(dl, sl, assign);
-                    b.touch(dl);
-                };
-                if (m & SLG_D(commander)) hero(d.commander, s.commander);
-                if (m & SLG_D(heroes)) list(d.heroes, s.heroes, hero, [](auto& a, const auto& e) { copy_uhero(a, e); });
-                if (m & SLG_D(troops)) list(d.troops, s.troops, [&](auto& a, const auto& e) { b.touch_set(a.type, e.type); b.touch_set(a.count, e.count); b.touch_set(a.wounded, e.wounded); },
-                                            [](auto& a, const auto& e) { a.type = e.type; a.count = e.count; a.wounded = e.wounded; });
-                if (m & SLG_D(buffs)) list(d.buffs, s.buffs, [&](auto& a, const auto& e) { b.touch_set(a.id, e.id); b.touch_set(a.stacks, e.stacks); b.touch_set(a.expire_ms, e.expire_ms); },
-                                           [](auto& a, const auto& e) { a.id = e.id; a.stacks = e.stacks; a.expire_ms = e.expire_ms; });
-            }
-            for (const auto& [i, pos] : np.mup) { copy_vmarch(v.marches[std::size_t(pos)], w.march(i)); b.touch(v.marches[std::size_t(pos)]); }
-            for (int32_t t : p.tiles) {
-                const int32_t tx = t % kTiles, ty = t / kTiles;
-                auto& d = v.tiles[tile_pos(v, tx, ty)];
-                const WorldTile& s = w.tile(tx, ty);
-                if (d.owner != s.owner) { d.owner = s.owner; b.touch(d); }
-            }
-        }
-        std::size_t n_diff(int c) {
-            auto& n = nb[std::size_t(c)];
-            xbuffer::XDeltaOptions o;
-            o.touched_only = true;
-            xbuffer::save_delta_into<xm::ViewSnapshot>(*n.buf, ndelta, n.base, o);
-            return ndelta.size();
-        }
-        std::size_t n_key(int c) {
-            auto& n = nb[std::size_t(c)];
-            if (n.base.empty()) n_diff(c);
-            n.base.key_delta_into(n.key);
-            return n.key.size();
-        }
-        std::optional<XUntypedBuffer>& n_slot(int c) {
-            auto& h = nheld[std::size_t(c)];
-            // The replica holds the server's non-compact view layout (free slots,
-            // growth slack), which can pass 32 KiB: the largest slot class.
-            if (!h) h.emplace(XUntypedBuffer::create<xm::ViewSnapshot>(4096, held_cap()));
-            return h;
-        }
-        void n_key_recv(int c, int, int b) {
-            const xbuffer::XStatus r = apply_delta_wire<xm::ViewSnapshot, kClient>(*n_slot(c), nb[std::size_t(b)].key, ncur[std::size_t(c)]);
-            if (!r) throw std::runtime_error("native key delta rejected: " + std::string(r.error().message));
-        }
-        void n_apply(int c, int) {
-            const xbuffer::XStatus r = apply_delta_wire<xm::ViewSnapshot, kClient>(*nheld[std::size_t(c)], ndelta, ncur[std::size_t(c)]);
-            if (!r) throw std::runtime_error("native delta rejected: " + std::string(r.error().message));
-        }
-        xm::ViewSnapshot& n_held(int c, int) { return nheld[std::size_t(c)]->template root<xm::ViewSnapshot>(); }
-        std::string_view n_wire() const { return ndelta; }
-        void n_apply_from(int c, const std::string& d) {
-            const xbuffer::XStatus r = apply_delta_wire<xm::ViewSnapshot, kClient>(*nheld[std::size_t(c)], d, ncur[std::size_t(c)]);
-            if (!r) throw std::runtime_error("native delta rejected: " + std::string(r.error().message));
-        }
-    };
-
-    // XBuffer: a player is its buffer; used = arena size - free, arena = get_size,
-    // reserved = the address space its storage reserves.
-    void memory(CycleStats& st) override {
-        std::size_t used = 0, arena = 0, res = 0;
-        for (auto& b : players_) { used += b.get_size() - b.get_free_memory(); arena += b.get_size(); res += b.reserved_bytes(); }
-        if (const std::size_t n = players_.size()) {
-            st.bytes["MEM.player"] = used / n; st.bytes["MEM.player_arena"] = arena / n; st.bytes["MEM.player_reserved"] = res / n;
-        }
-        for (int i = 0; i < ViewCases::count; ++i) {
-            view_memory(bs_[i], ViewCases::keys(i), st);
-            if (const std::size_t n = ops_[i].nb.size(); n && ops_[i].nb[0].buf) {
-                std::size_t v = 0, bl = 0, slots = 0;
-                for (auto& c : ops_[i].nb) {
-                    if (!c.buf) continue;
-                    v += c.buf->get_size(); bl += c.base.recorded_bytes();
-                    slots += c.uslot.capacity_bytes() + c.mslot.capacity_bytes();
-                }
-                const std::string N = "MEM." + ViewCases::keys(i).nname;
-                st.bytes[N + ".view"] = v / n; st.bytes[N + ".baseline"] = bl / n; st.bytes[N + ".slots"] = slots / n;
-            }
-        }
-        if (const std::size_t n = lops_.nb.size()) {
-            std::size_t bl = 0;
-            for (const auto& b : lops_.nb) bl += b.recorded_bytes();
-            st.bytes["MEM.LN.baseline"] = bl / n;
-        }
+        for (int k = 0; k < ViewCases::count; ++k) run_view_case(sessions_[k], views_[k], ViewCases::keys(k), cycle, st);
+        run_login(login_, mix_seed(seed_, 0x1062), cycle, 4, st, sequence_);
+        run_uplink(login_, mix_seed(seed_, 0x1063), cycle, 4, st);
     }
 
     uint64_t world_digest() override {
         Digest g;
-        for (auto& b : players_) dig_player(g, b.template root<PlayerState>());
-        dig_shard(g, shard_->root<ShardState>());
+        for (const auto& player : players_) player.read([&](const auto& p) { dig_player(g, p); });
+        shard_.read([&](const auto& s) { dig_shard(g, s); });
         return g.h;
     }
 
 private:
-    static constexpr std::size_t kPlayerInitial = 64 * 1024;
-    static constexpr std::size_t kBattleInitial = 16 * 1024;
-    static constexpr std::size_t kShardInitial = 4 * 1024 * 1024;
-    static constexpr std::size_t kReportInitial = 4 * 1024;
-    static constexpr std::size_t kViewInitial = 16 * 1024;
-    static constexpr std::size_t kUplinkInitial = 4 * 1024;   // UL orders (uplink.hpp)
+    // A: the scene server sends two armies, the battle server fights in the message it received and sends it back.
+    void battle(const Pairing& pr, CycleStats& st) {
+        XBuffer<PlayerState>& attacker = players_[std::size_t(pr.ap)];
+        XBuffer<PlayerState>& defender = players_[std::size_t(pr.dp)];
+        const auto army_of = [](auto& player, int index) -> auto& { return player.armies[std::size_t(index)]; };
+        // The clock starts when the two armies are found, as in the other runners: each is some cache misses away.
+        attacker.read([&](const auto& from) {
+            const xn::Army& attacking = army_of(from, pr.aa);
+            defender.read([&](const auto& to) {
+                const xn::Army& defending = army_of(to, pr.da);
+                timed(st, "A.req_encode", [&] {
+                    build(request_, [&](xn::BattleMsg& m) {
+                        m.battle_id = pr.battle_id; m.seed = pr.seed; m.winner = 0;
+                        m.attacker = attacking;
+                        m.defender = defending;
+                    });
+                    send(request_, request_bytes_);
+                });
+            });
+        });
+        timed(st, "A.req_decode", [&] { receive(fought_, request_bytes_); });
+        edit(fought_, [](auto& m) { simulate_battle(m); });
+        timed(st, "A.res_encode", [&] { send(fought_, result_bytes_); });
+        timed(st, "A.res_decode", [&] {
+            attacker.read([&](const auto& player) { prefetch_army_for_apply(army_of(player, pr.aa)); });
+            defender.read([&](const auto& player) { prefetch_army_for_apply(army_of(player, pr.da)); });
+            result_ = TRUSTED.view<xn::BattleMsg>(result_bytes_);
+            need(bool(result_), "view of a battle");
+        });
+        timed(st, "A.apply", [&] {
+            edit(attacker, [&](auto& player) { apply_battle_army(army_of(player, pr.aa), result_->attacker); });
+            edit(defender, [&](auto& player) { apply_battle_army(army_of(player, pr.da), result_->defender); });
+        });
+        st.count("A.request", request_bytes_.size());
+        st.count("A.result", result_bytes_.size());
+    }
 
-    // Player, battle and report buffers are Relocating (growth policy, 3.6
-    // memory gate 2026-11-11): a slot first, a move when one outgrows it, so
-    // players no longer reserve a 256 MiB VM region each (page tables
-    // 13.1 -> 5.6 MiB at scale M with kHeldMax). Their maximum is
-    // 256 MiB, or SLG_XBUFFER_CAP_MIB=N MiB (an iPhone gives a process about
-    // 3.4 GiB of address space, docs/DEPLOYMENT.md, SC-12). The shard keeps a
-    // 256 MiB reservation of its own (Automatic).
-    static xbuffer::XUntypedBuffer::MaximumCapacity cap(bool shard = false) {
-        using xbuffer::XUntypedBuffer;
-        static const std::size_t small = [] {
-            const char* v = std::getenv("SLG_XBUFFER_CAP_MIB");
-            const long mib = v ? std::strtol(v, nullptr, 10) : 0;
-            return mib > 0 ? std::size_t(mib) << 20 : std::size_t(256) << 20;
-        }();
-        if (!shard) return XUntypedBuffer::relocating(small);
-        return XUntypedBuffer::maximum_capacity(std::size_t(256) << 20).with_growth(xbuffer::XGrowPolicy::Automatic);
-    }
-    // Growth policy (3.6): a buffer a sender builds its messages in is
-    // Relocating (1 MiB reserved, moved only when a message outgrows it) and
-    // is filled inside a pin scope: plain references at plain speed, and no
-    // move can leave one dangling. Received and resident buffers keep cap().
-    // The reservation is explicit: build<T> runs a fill again when the
-    // reservation is too small, and the case fills draw from the shared Rng,
-    // so a second run would change every later message (verify would show
-    // it). 1 MiB holds every SLG message; the senders are a few long-lived
-    // buffers, so it costs no page tables to speak of.
-    static xbuffer::XUntypedBuffer::MaximumCapacity build_cap() {
-        using xbuffer::XUntypedBuffer;
-        return XUntypedBuffer::relocating().with_reserve(XUntypedBuffer::size_type(1) << 20);   // a 1 MiB slot
-    }
-    // One message: XUntypedBuffer::build<T> (reset<T>(), then fill(T&) in a pin scope).
-    template <class T, class Fill>
-    [[gnu::always_inline]] static inline void build_in(xbuffer::XUntypedBuffer& b, Fill&& fill) {
-        if (!b.template build<T>([&](T& m) { fill(m); })) [[unlikely]]
-            throw std::runtime_error(std::string("message build failed: ") + xbuffer::to_string(b.error()));
-    }
-    // A message refilled in place: fill(T&) in a pin scope on the root.
-    template <class T, class Fill>
-    [[gnu::always_inline]] static inline void edit_in(xbuffer::XUntypedBuffer& b, Fill&& fill) {
-        if (!b.template edit<T>([&](T& m) { fill(m); })) [[unlikely]]
-            throw std::runtime_error(std::string("message edit failed: ") + xbuffer::to_string(b.error()));
-    }
-    PlayerState& player(int i) { return players_[std::size_t(i)].template root<PlayerState>(); }
-    // Receive in the reuse protocol: reload_verified copies the wire into the slot's
-    // long-lived buffer and verifies it there.
-    template <class T>
-    void recv(CycleStats& st, const char* key, const std::string& wire, std::optional<xbuffer::XUntypedBuffer>& dst) {
-        timed(st, key, [&] { reload_wire<T, kPeer>(*dst, wire); });
-    }
+    // login.hpp, uplink.hpp: a client keeps its player in a buffer of its own, and applies a change from the bytes that
+    // arrived, which stay where they are until then.
+    struct Login {
+        std::vector<XBuffer<PlayerState>> servers, clients, warm;
+        XBuffer<xn::PlayerPatch> message;
+        xbuffer::XView<xn::PlayerPatch> arrived;
+        XBuffer<xn::March> order;
+        std::string player_bytes, patch_bytes, order_bytes;
+
+        void setup(const Scale& sc, uint64_t seed) {
+            servers = std::vector<XBuffer<PlayerState>>(std::size_t(sc.migrants));
+            clients = std::vector<XBuffer<PlayerState>>(std::size_t(sc.migrants));
+            warm = std::vector<XBuffer<PlayerState>>(std::size_t(kWarmDevices));
+            make_room(message);
+            make_room(order);
+            for (int i = 0; i < sc.migrants; ++i)
+                edit(servers[std::size_t(i)], [&](auto& p) { copy_player(p, make_player(mix_seed(seed, 0x1061), i + 1)); });
+        }
+        int online() const { return int(servers.size()); }
+        auto& server(int p) { return servers[std::size_t(p)]; }
+        auto& held(int p) { return clients[std::size_t(p)]; }
+        auto& held_w(int d) { return warm[std::size_t(d)]; }
+        void login_encode(int p) { send_to_player(server(p), player_bytes); }
+        std::string_view login_wire() const { return player_bytes; }
+        void login_recv(XBuffer<PlayerState>& player, std::string_view bytes) { receive(player, bytes); }
+        template <class Fill> void patch_encode(Fill&& fill) { build(message, fill); send_to_player(message, patch_bytes); }
+        std::string_view patch_wire() const { return patch_bytes; }
+        void patch_recv(std::string_view bytes) {
+            arrived = TRUSTED.view<xn::PlayerPatch>(bytes);
+            need(bool(arrived), "view of a patch");
+        }
+        const xn::PlayerPatch& patch() const { return *arrived; }
+        void up_encode(const OrderInput& in) {
+            build(order, [&](auto& m) { copy_order(m, in); });
+            need(bool(order.pack(order_bytes)), "pack");
+        }
+        std::string_view up_wire() const { return order_bytes; }
+        uint64_t up_recv() {
+            const auto received = UNTRUSTED.view<xn::March>(order_bytes);
+            need(bool(received), "view of an order");
+            return query_order(*received);
+        }
+    };
+
+    struct Store {
+        std::vector<XBuffer<PlayerState>>* players = nullptr;
+        XBuffer<xn::PlayerPatch> message, stored;
+        std::string bytes;
+
+        auto& player(int p) { return (*players)[std::size_t(p)]; }
+        template <class Fill> std::size_t modules_encode(Fill&& fill) { build(message, fill); return send(message, bytes); }
+        void modules_recv() { receive(stored, bytes); }
+    };
+
+    // view.hpp: a client keeps its view in a buffer and applies a change from the bytes that arrived.
+    struct Views {
+        XBuffer<xn::ViewSnapshot> snapshot;
+        XBuffer<xn::ViewDelta> change;
+        xbuffer::XView<xn::ViewDelta> arrived;
+        std::vector<XBuffer<xn::ViewSnapshot>> clients;
+        std::string snapshot_bytes, change_bytes;
+
+        void setup(int count) {
+            clients = std::vector<XBuffer<xn::ViewSnapshot>>(std::size_t(count + kWarmDevices));
+            make_room(snapshot);
+            make_room(change);
+        }
+        auto& held(int c) { return clients[std::size_t(c)]; }
+        template <class Fill> void snap_encode(Fill&& fill) { build(snapshot, fill); send_to_player(snapshot, snapshot_bytes); }
+        std::string_view snap_wire() const { return snapshot_bytes; }
+        void snap_recv(int c) { receive(held(c), snapshot_bytes); }
+        template <class Fill> void delta_encode(Fill&& fill) { build(change, fill); send_to_player(change, change_bytes); }
+        std::string_view delta_wire() const { return change_bytes; }
+        void delta_recv(std::string_view bytes) {
+            arrived = TRUSTED.view<xn::ViewDelta>(bytes);
+            need(bool(arrived), "view of a change");
+        }
+        const xn::ViewDelta& delta() const { return *arrived; }
+    };
 
     const Scale* sc_ = nullptr;
     uint64_t seed_ = 0;
-    std::vector<xbuffer::XUntypedBuffer> players_;
+    std::vector<XBuffer<PlayerState>> players_;
     std::vector<int> armies_;
-    std::optional<xbuffer::XUntypedBuffer> shard_;
-    // Reuse protocol state.
-    std::optional<xbuffer::XUntypedBuffer> a_req_, a_m_, a_r_, b_m_, b_r_, c_r_, d_;
-    std::string req_, res_, out_, back_, snap_, snap2_;
-    std::string store_;
-    ViewSession bs_[ViewCases::count];
-    BlockOps ops_[ViewCases::count];
-    LoginOps lops_;
-    StoreOps sops_;
-    std::vector<int64_t> lseq_;
+    XBuffer<xn::ShardState> shard_;
+    XBuffer<xn::BattleMsg> request_, fought_;
+    xbuffer::XView<xn::BattleMsg> result_;
+    XBuffer<PlayerState> arrived_, stored_;
+    std::string request_bytes_, result_bytes_, player_bytes_;
+    ViewSession sessions_[ViewCases::count];
+    Views views_[ViewCases::count];
+    Login login_;
+    Store store_;
+    std::vector<int64_t> sequence_;
 };
-
-using XBufferRunner = XBufferRunnerT<XoModel>;
-using XBufferTrustedRunner = XBufferRunnerT<XoTrustedModel>;
 
 } // namespace slg

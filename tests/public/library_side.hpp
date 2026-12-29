@@ -13,6 +13,10 @@ namespace side {
 
 using Message = game::Unit<game::Lib>;
 using Buffer = lib::XBuffer<Message>;
+#if TEST_WITH_DELTA
+using Sender = lib::XDeltaSender<Message>;
+using Receiver = lib::XDeltaReceiver<Message>;
+#endif
 
 struct Functions {
     Buffer* (*create)();
@@ -23,6 +27,13 @@ struct Functions {
     bool (*borrow)(Buffer&);
     void (*move)(Buffer& from, Buffer& to);
     void (*set_heap)(bool empty);                           // of this library only
+#if TEST_WITH_DELTA
+    Sender* (*create_sender)();
+    void (*destroy_sender)(Sender*);
+    lib::XErrc (*transact)(Sender&, Buffer&, std::uint32_t items, bool keep);
+    bool (*next)(Sender&, Buffer&, std::string& frame);
+    bool (*apply)(Receiver&, Buffer&, const std::string& frame);
+#endif
 };
 
 template <class U>
@@ -36,6 +47,20 @@ void fill(U& u, std::uint32_t items) {
         u.notes[item.name] += 1;
     }
 }
+
+#if TEST_WITH_DELTA
+// The same with a writer, which saves the old list and more.
+inline void fill(const Message& u, lib::XWriter& writer, std::uint32_t items) {
+    writer.write(u.level) += 1;
+    writer.write(u.items).clear();
+    for (std::uint32_t i = 0; i != items; ++i) {
+        auto& item = writer.append(u.items);
+        item.id = i;
+        item.name = "item number " + std::to_string(i);
+        writer.entry(u.notes, item.name) += 1;
+    }
+}
+#endif
 
 inline bool gEmptyHeap = false;
 
@@ -60,6 +85,20 @@ inline Functions functions() {
         [](Buffer& buffer) { return bool(buffer.borrow()); },
         [](Buffer& from, Buffer& to) { to = std::move(from); },
         [](bool empty) { gEmptyHeap = empty; },
+#if TEST_WITH_DELTA
+        [] { return new Sender; },
+        [](Sender* sender) { delete sender; },
+        [](Sender& sender, Buffer& buffer, std::uint32_t items, bool keep) {
+            return sender.transact(buffer, [&](const Message& unit, lib::XWriter& writer) {
+                fill(unit, writer, items);
+                return keep;
+            }).code();
+        },
+        [](Sender& sender, Buffer& buffer, std::string& frame) { return bool(sender.next(buffer, frame)); },
+        [](Receiver& receiver, Buffer& buffer, const std::string& frame) {
+            return bool(receiver.apply(buffer, frame, std::size_t{1} << 26));
+        },
+#endif
     };
 }
 

@@ -1,21 +1,11 @@
 name: Checks
 
-# Public checks on GitHub's standard hosted runners: the C++20 field-list build
-# and the full CTest with four native compilers, GCC 13, Clang 18, MSVC (the
-# Visual Studio 2026 toolset, newer than the 19.44 floor the wine column
-# covers) and Apple clang 21, and once more with Clang 18 under
-# AddressSanitizer and UndefinedBehaviorSanitizer. One job each, on every pull request into main
-# and every push to main, unless only Markdown files changed. Other branches:
-# workflow_dispatch.
+# The library, its tests, the examples and the C# version with the compilers of GitHub's hosted runners: on every pull
+# request into main and every push to main, unless only Markdown files changed; on other branches by hand
+# (workflow_dispatch). CONTRIBUTING.md has the platforms that these runners do not have.
 #
-# These jobs do not decide merges or releases. tools/local_validate.sh does
-# (docs/PERF_GATE.md, docs/RELEASING.md): it also runs what these runners do
-# not have, the GCC 16 and P2996 reflection builds (with the sanitizers too),
-# the instruction-count gates and the cross-built client columns.
-#
-# Runner images are named by version, not `-latest`. GitHub still updates the
-# compilers inside an image (windows-2025 carries Visual Studio 2026 now); the
-# Configure step of each job prints the compiler it used.
+# Runner images are named by version, not `-latest`. GitHub still updates the compilers inside an image; the Configure
+# step of each job prints the one that it used.
 
 on:
   pull_request:
@@ -45,10 +35,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # This one also runs the tests on 2.x, which is taken from the history (tests/public/CMakeLists.txt), and the demo
+          # server, except for its longest test, in which servers fail for minutes.
           - name: GCC 13, Linux x86-64
             os: ubuntu-24.04
             compiler: g++-13
             jobs: 4
+            flags: -DXBUFFER_TEST_2X=ON -DXBUFFER_BUILD_GAMESERVER_DEMO=ON
           - name: Clang 18, Linux x86-64
             os: ubuntu-24.04
             compiler: clang++-18
@@ -61,7 +54,6 @@ jobs:
             os: macos-26
             compiler: clang++
             jobs: 3
-          # The clang18-c++20-asan column of tools/local_validate.sh.
           - name: Clang 18, ASan and UBSan
             os: ubuntu-24.04
             compiler: clang++-18
@@ -87,24 +79,27 @@ jobs:
             Where-Object { $_ -match '^(PATH|INCLUDE|LIB|LIBPATH)=' } |
             Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      # The runner has lldb; with gdb, CTest also compares what gdb prints
-      # (contrib/debugger). cdb is part of the Windows SDK.
-      # libclang-rt-18-dev has the sanitizer runtimes of Clang 18.
+      # The runner has lldb; with gdb, CTest also compares what gdb prints (contrib/debugger). libclang-rt-18-dev has the
+      # sanitizer runtimes of Clang 18.
       - name: Install gdb and the sanitizer runtimes
         if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -yq gdb libclang-rt-18-dev
 
+      - name: Rules about the text of the repository
+        if: runner.os == 'Linux'
+        run: python3 tools/check_repo.py
+
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.type || 'Release' }} -DCMAKE_CXX_COMPILER=${{ matrix.compiler }} -DXBUFFER_CXX_STANDARD=20 ${{ matrix.flags }}
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.type || 'Release' }} -DCMAKE_CXX_COMPILER=${{ matrix.compiler }} ${{ matrix.flags }}
 
       - name: Build
-        run: cmake --build build --parallel ${{ matrix.jobs }}
+        run: cmake --build build --parallel ${{ matrix.jobs }} -- -k 0  # every error of a build, not only the first
 
       - name: Test
         env:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
-        run: ctest --test-dir build --output-on-failure --no-tests=error --parallel ${{ matrix.jobs }} --timeout ${{ matrix.type == 'Debug' && 1800 || 900 }}
+        run: ctest --test-dir build --output-on-failure --no-tests=error --exclude-regex gameserver_faults --parallel ${{ matrix.jobs }} --timeout ${{ matrix.type == 'Debug' && 1800 || 900 }}
 
   csharp:
     name: C#, ${{ matrix.os }}
@@ -131,7 +126,7 @@ jobs:
 
       - name: Build the native core and the C++ side of the tests
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=${{ runner.os == 'Windows' && 'cl' || 'g++-13' }} -DXBUFFER_CXX_STANDARD=20
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=${{ runner.os == 'Windows' && 'cl' || 'g++-13' }}
           cmake --build build --target xbuffer_peer
 
       - name: Build and test

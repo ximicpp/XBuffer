@@ -14,10 +14,13 @@
 #
 # The schema is include/gs/game_schema.hpp.
 
+find_package(Threads REQUIRED)
+# What the schema, the servers and the client core use of the library.
+set(gs_library XBuffer::core XBuffer::evolution XBuffer::transact XBuffer::delta XBuffer::handshake)
+
 # The client and the client core's unit tests: they compile auth.cpp and a
 # transport themselves instead of linking gs_common, so the no-exception
-# builds share no object with the servers' build (the library's configuration
-# check refuses a mix of XBUFFER_NO_EXCEPTIONS values in one program).
+# builds share no object with the servers' build.
 function(gs_client_targets suffix)
     if(WIN32)
         set(transport src/transport_winsock.cpp)
@@ -28,7 +31,7 @@ function(gs_client_targets suffix)
     add_executable(gs_client_tests${suffix} tests/client_tests.cpp src/auth.cpp)
     foreach(t gs_client${suffix} gs_client_tests${suffix})
         target_include_directories(${t} PRIVATE include)
-        target_link_libraries(${t} PRIVATE xbuffer_common)
+        target_link_libraries(${t} PRIVATE ${gs_library})
         if(WIN32)
             target_link_libraries(${t} PRIVATE ws2_32)
             target_compile_definitions(${t} PRIVATE _CRT_SECURE_NO_WARNINGS)
@@ -56,7 +59,7 @@ gs_client_targets(_noexc)
 
 add_library(gs_common STATIC src/net.cpp src/redis.cpp src/store.cpp src/admin.cpp src/auth.cpp)
 target_include_directories(gs_common PUBLIC include)
-target_link_libraries(gs_common PUBLIC xbuffer_common)
+target_link_libraries(gs_common PUBLIC ${gs_library} Threads::Threads)
 
 foreach(program logic gateway bot)
     add_executable(gs_${program} src/${program}.cpp)

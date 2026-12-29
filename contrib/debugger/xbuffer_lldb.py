@@ -3,8 +3,10 @@ They only read memory and call nothing in the program, so they work on a core
 dump too. Little-endian hosts. contrib/debugger/README.md."""
 import lldb
 
-PAYLOAD_MAX, HEADER = 0x7FFFFFF8, 40   # XBufferCore::MAX_PAYLOAD, root_at
-TEXT_MAX = 1024                        # characters of a string shown, lldb's own default
+MESSAGE_MAX, HEADER, ROOM = 0x7FFFFFF8, 32, 8   # docs/FORMAT.md
+EMPTY, EXACT, INLINE, ROOMY = range(4)          # the state in the two low bits of a head
+TEXT_MAX = 1024                                 # characters of a string shown, lldb's own default
+ENTRIES = {}                                    # name -> type of the entries of a map
 
 
 def plain(val):
@@ -21,111 +23,113 @@ def short(type_):
     return bare(type_).GetName().split('<')[0].split('::')[-1]
 
 
-def argument(type_, index):
-    return bare(type_).GetTemplateArgumentType(index)
-
-
-def member(val, *names):
-    for name in names:
-        val = val.GetChildMemberWithName(name).GetNonSyntheticValue()
-    return val
-
-
-def number(val, *names):
-    return member(val, *names).GetValueAsUnsigned(0)
+def argument(val, index):
+    """A template argument of the type of a value."""
+    type_ = bare(val.GetType())
+    found = type_.GetTemplateArgumentType(index)
+    if not found.IsValid():   # lldb 18 does not read this argument from GCC's debug information
+        found = val.GetTarget().FindFirstType(type_.GetName().partition('<')[2][:-1].strip())
+    return found
 
 
 def read(val, address, size):
     error = lldb.SBError()
-    data = val.GetProcess().ReadMemory(address, size, error) if size else b''
+    data = val.GetProcess().ReadMemory(address & (1 << 64) - 1, size, error) if size else b''
     return data if error.Success() else None
 
 
-def head_of(val, unit):
-    """A container head: where its content starts, its size, and what is wrong
-    with it (or None), found before anything is read through it."""
-    size, capacity, offset = number(val, 'size_'), number(val, 'capacity_'), member(val, 'data_delta').GetValueAsSigned(0)
-    bad = '<corrupt: size %d, capacity %d, offset %d>' % (size, capacity, offset)
-    if member(val, 'size_').GetError().Fail():
-        bad = '<no memory at 0x%x>' % val.GetLoadAddress()
-    elif size <= capacity and capacity * unit <= PAYLOAD_MAX and (offset == 0) == (capacity == 0):
-        bad = None
-    return member(val, 'data_delta').GetLoadAddress() + offset, size, bad
+def number(val, address, size):
+    data = read(val, address, size)
+    return None if data is None else int.from_bytes(data, 'little')
+
+
+def nowhere(address):
+    return '<no memory at 0x%x>' % (address & (1 << 64) - 1)
+
+
+def block_of(val, unit):
+    """What a head says: its word, where its elements start, how many there are, and
+    what is wrong with it (or None), found before anything is read through it."""
+    head = val.GetLoadAddress()
+    word, size = number(val, head, 8), number(val, head + 8, 4)
+    if word is None or size is None:
+        return 0, head, 0, nowhere(head)
+    state, distance = word & 3, word & ~3
+    start = head + (distance - (1 << 64) if distance >> 63 else distance)
+    bad = size * unit > MESSAGE_MAX or word != 0 and distance == 0 if state in (EXACT, ROOMY) else word != 0 or size != 0
+    if not bad and state == ROOMY:
+        room = number(val, start - ROOM, 4)
+        if room is None:
+            return word, start, 0, nowhere(start)
+        bad = room < size
+    return word, start, size, '<corrupt: word 0x%x, size %d>' % (word, size) if bad else None
 
 
 def string(val, _):
     val = plain(val)
-    start, size, bad = head_of(val, 1)
-    if number(val, 'capacity_') >> 31:   # XString::inline_flag: the text is in the head
-        start, size = member(val, 'data_delta').GetLoadAddress(), number(val, 'capacity_') >> 24 & 0x7F
-        bad = '<corrupt: inline size %d>' % size if size > 10 else None
+    word, start, size, bad = block_of(val, 1)
+    if word & 3 == INLINE:   # byte 0 has the length, the characters follow
+        start, size = val.GetLoadAddress() + 1, word >> 2 & 0x3F
+        bad = '<corrupt: inline size %d>' % size if not 1 <= size <= 10 else None
     text = b'' if bad else read(val, start, min(size, TEXT_MAX))
     if bad or text is None:
-        return bad or '<no memory at 0x%x>' % start
+        return bad or nowhere(start)
     text = text.decode('utf-8', 'backslashreplace').replace('"', '\\"').replace('\n', '\\n')
     return '"%s"%s' % (text, '...' if size > TEXT_MAX else '')
 
 
-def container(val, type_):
-    """XVector, XSet and XMap: a text, and the elements as (address, count, type)."""
-    element = argument(type_.GetDirectBaseClassAtIndex(0).GetType(), 0)   # of the base XVectorCore<T>
-    start, size, bad = head_of(val, element.GetByteSize())
-    return bad or 'size=%d' % size, (start, 0 if bad else size, element)
+# Each of these returns a text and what to show below it: (name of a child, its address, its type) one by one, and how many.
+def vector(val):
+    element = argument(val, 0)
+    _, start, size, bad = block_of(val, element.GetByteSize())
+    return bad or 'size=%d' % size, 0 if bad else size, lambda i: ('[%d]' % i, start + i * element.GetByteSize(), element)
 
 
-def optional(val, _):
-    value = member(val, 'value_')
-    if member(val, 'head_').GetChildAtIndex(0).GetValueAsUnsigned(0) != 1:
-        return 'absent', None
-    return '', ('value', value.GetLoadAddress(), value.GetType())
+def entry_of(val):
+    """The type of a map's entries. lldb finds a type inside a template by its own name only."""
+    name = bare(val.GetType()).GetName() + '::Entry'
+    if name not in ENTRIES:
+        found = val.GetTarget().FindTypes('Entry')
+        ENTRIES.update((type_.GetName(), type_) for type_ in map(found.GetTypeAtIndex, range(found.GetSize())))
+    return ENTRIES.get(name, lldb.SBType())
 
 
-def buffer(val, type_):
-    base, root = number(val, 'buffer_', 'base_'), argument(type_, 0)
-    if not root.IsValid():   # lldb 18 does not read this argument from GCC's debug information
-        root = val.GetTarget().FindFirstType(type_.GetName().partition('<')[2][:-1].strip())
-    header = read(val, base, HEADER) if base else None
-    if header is None:
-        return '<corrupt: storage at 0x%x>' % base if base else 'no storage', None
-    used, error = int.from_bytes(header[24:28], 'little'), member(val, 'ctl_', 'sticky')   # arena_header::used_end
-    text = '%s, %d bytes' % ('error ' + error.GetValue() if error.GetValueAsUnsigned(0) else 'ok', used)
-    if header[:2] != b'XO' or used < HEADER + root.GetByteSize():
-        return text + ', no root', None
-    return text, ('root', base + HEADER, root)
+def map_(val):
+    entry = entry_of(val)
+    word, start, size, bad = block_of(val, entry.GetByteSize())
+    # With signposts in use, those in front of the room say which entry comes next.
+    signs = not bad and word & 3 == ROOMY and size and (number(val, start - 4, 4) or 0) & 1
+    key = argument(val, 0)
+    step = 4 + (8 if short(key) == 'XString' else (key.GetByteSize() + 3) & ~3)
+
+    def child(i):
+        at = (number(val, start - ROOM - i * step - 4, 4) or 0) if signs else i * entry.GetByteSize()
+        return '[%d]' % i, start + at, entry
+
+    return bad or 'size=%d' % size, 0 if bad else size, child
 
 
-def resolve(path, base):
-    """The address a proxy's path names, or a text that says why there is none."""
-    kind = short(path.GetType())
-    if kind == 'RootPath':
-        return base + number(path, 'off')
-    if kind not in ('IndexPath', 'ArrayPath'):
-        return 'by key'
-    parent, index, of = resolve(member(path, 'parent'), base), number(path, 'index'), argument(path.GetType(), 1)
-    if isinstance(parent, str):
-        return parent
-    if kind == 'IndexPath':
-        parent, size, of = container(plain(path.CreateValueFromAddress('of', parent, of)), bare(of))[1]
-        if index >= size:
-            return 'index %d out of range' % index
-    return parent + index * of.GetByteSize() + number(path, 'sub')
+def optional(val):
+    if not number(val, val.GetChildMemberWithName('mHas').GetLoadAddress(), 1):
+        return 'empty', 0, None
+    return '', 1, lambda _: ('value', val.GetLoadAddress(), argument(val, 0))
 
 
-def proxy(val, type_):
-    ctl = member(val, 'a', 'ctl')
-    if number(ctl, 'version') & 1 or number(val, 'a', 'version') < number(ctl, 'birth') or number(ctl, 'base') == 0:
-        return 'stale', None
-    where = resolve(member(val, 'path'), number(ctl, 'base'))
-    return (where, None) if isinstance(where, str) else ('', ('to', where, argument(type_, 0)))
+def buffer(val):
+    state = val.GetChildMemberWithName('mBuffer').GetNonSyntheticValue()
+    data = state.GetChildMemberWithName('data').GetValueAsUnsigned(0)
+    if data == 0:
+        return 'empty', 0, None
+    used = state.GetChildMemberWithName('used').GetValueAsUnsigned(0)
+    return '%d bytes' % used, 1, lambda _: ('root', data + HEADER, argument(val, 0))
 
 
-SHOW = {'XVector': container, 'XSet': container, 'XMap': container, 'XOptional': optional,
-        'XBuffer': buffer, 'XRef': proxy}
+SHOW = {'XVector': vector, 'XMap': map_, 'XOptional': optional, 'XBuffer': buffer}
 
 
 def show(val):
     val = plain(val)
-    return SHOW[short(val.GetType())](val, bare(val.GetType()))
+    return SHOW[short(val.GetType())](val)
 
 
 def summary(val, _):
@@ -139,9 +143,7 @@ class Children:
         self.val = val
 
     def update(self):
-        first, second, self.type = show(self.val)[1] or (0, 0, None)
-        self.name, self.start = (first, second) if isinstance(first, str) else (None, first)
-        self.count = 1 if self.name else second
+        _, self.count, self.child = show(self.val)
 
     def num_children(self):
         return self.count
@@ -150,16 +152,16 @@ class Children:
         return self.count != 0
 
     def get_child_index(self, name):
-        return 0 if name == self.name else int(name.strip('[]')) if name.strip('[]').isdigit() else -1
+        if name.strip('[]').isdigit():
+            return int(name.strip('[]'))
+        return 0 if self.count == 1 and self.child(0)[0] == name else -1
 
     def get_child_at_index(self, i):
-        if not 0 <= i < self.count:
-            return None
-        return self.val.CreateValueFromAddress(self.name or '[%d]' % i, self.start + i * self.type.GetByteSize(), self.type)
+        return self.val.CreateValueFromAddress(*self.child(i)) if 0 <= i < self.count else None
 
 
 def __lldb_init_module(debugger, _):
-    names = '-x "^xbuffer::X(Vector|Set|Map|Optional|Buffer|Ref)<.+>$"'
+    names = '-x "^xbuffer::X(Vector|Map|Optional|Buffer)<.+>$"'
     for command in ('summary add -w xbuffer -F %s.string xbuffer::XString' % __name__,
                     'summary add -w xbuffer -e -F %s.summary %s' % (__name__, names),
                     'synthetic add -w xbuffer -l %s.Children %s' % (__name__, names), 'category enable xbuffer'):

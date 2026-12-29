@@ -1,0 +1,2 @@
+sample.Hit {kind u8, target u64, critical bool, color enum_u8, damage f32, path 3*i16, combo ?u32, thrown ?{kind u8, id u32, end u16}, missing ?f64, grade char}
+{kind 3, target 72623859790382856, critical 1, color 1, damage 00002040, path [-1, 0, 256], combo [9], thrown [{kind 1, id 2, end 3}], missing [], grade 65}

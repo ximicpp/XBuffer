@@ -58,7 +58,7 @@ void read_together() {
     const lib::XBytes shared = aligned.bytes();
     const lib::XBuffer<T>&a = filled, &b = empty;
     in_threads([&](int) {
-        const checker::Value content = test::content_of(model), nothing = test::content_of(Model{});
+        const checker::Value content = test::content_of(model), nothing = test::content_of(test::EMPTY<Model>);
         lib::XBuffer<T> own(test::LARGE_LIMIT);
         for (int i = 0; i != 20; ++i) {
             check(test::content_in(a) == content);
@@ -113,9 +113,16 @@ template <class T>
 class Saver {
 public:
     ~Saver() {
+        if (!mStarted) {
+            return;   // with MSVC every thread has all thread_local objects of the program, also those it does not use
+        }
         std::string message;
-        const lib::XStatus status = mBuffer.edit([](T& unit) { fill(unit, 300); });
-        const bool ok = status && mBuffer.pack(message) && mBuffer.borrow() && message.size() > 10000 &&
+        lib::XStatus inside;
+        const lib::XStatus status = mBuffer.edit([&](T& unit) {
+            inside = edit_inside(5);
+            fill(unit, 300);
+        });
+        const bool ok = status && inside && mBuffer.pack(message) && mBuffer.borrow() && message.size() > 10000 &&
                         mBuffer.read([](const T& unit) { return unit.items.size() == 300 && unit.level == 7; });
         if (!ok) {
             std::fputs("test_threads: a buffer that is changed at the end is wrong\n", stderr);
@@ -127,16 +134,38 @@ public:
             fill(unit, 3);
             unit.level = 7;
         }));
+        mStarted = true;
     }
 
 private:
+    // Buffers whose edit() is inside that of another one.
+    static lib::XStatus edit_inside(int count) {
+        lib::XBuffer<T> buffer;
+        lib::XStatus inside;
+        const lib::XStatus status = buffer.edit([&](T& unit) {
+            unit.level = 1;
+            if (count != 1) {
+                inside = edit_inside(count - 1);
+            }
+        });
+        return status ? inside : status;
+    }
+
     lib::XBuffer<T> mBuffer{test::LARGE_LIMIT};
+    bool mStarted = false;
 };
 
 Saver<Message> gFirst;
 Saver<Marked> gSecond;
 thread_local Saver<Message> tFirst;
 thread_local Saver<Marked> tSecond;
+
+// With MinGW GCC before 16 the memory of a thread_local object is gone before its destructor runs: GCC bug 80816.
+#if defined(__MINGW32__) && defined(__GNUC__) && !defined(__clang__) && __GNUC__ < 16
+constexpr bool THREADS_END_WELL = false;
+#else
+constexpr bool THREADS_END_WELL = true;
+#endif
 
 }  // namespace
 
@@ -154,10 +183,12 @@ int main() {
             lib::XBuffer<Message> before;  // the library's own objects of the thread come first, and end last
             (void)before.edit([](Message& unit) { fill(unit, 100); });
         }
-        thread_local Saver<Message> third;
-        third.start();
-        tFirst.start();
-        tSecond.start();
+        if constexpr (THREADS_END_WELL) {
+            thread_local Saver<Message> third;
+            third.start();
+            tFirst.start();
+            tSecond.start();
+        }
     });
     return test::finish("test_threads");
 }

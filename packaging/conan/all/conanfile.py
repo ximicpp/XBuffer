@@ -13,8 +13,8 @@ required_conan_version = ">=2.0.9"
 
 class XBufferConan(ConanFile):
     name = "xbuffer"
-    description = ("C++ structs, strings, vectors and maps in one relocatable buffer: change the data "
-                   "in place, send the bytes, and the receiver validates and changes them directly. "
+    description = ("C++ structs, strings, vectors and maps in one buffer: change the data in place "
+                   "and send the bytes, and the receiver checks, reads and changes them directly. "
                    "No serialization, no IDL.")
     license = "MIT"
     url = "https://github.com/conan-io/conan-center-index"
@@ -32,11 +32,6 @@ class XBufferConan(ConanFile):
     def _compilers_minimum_version(self):
         return {"gcc": "13", "clang": "18", "apple-clang": "21", "msvc": "194"}
 
-    @property
-    def _little_endian_archs(self):
-        return ("x86", "x86_64", "armv7", "armv7hf", "armv7s", "armv7k", "armv8", "armv8_32",
-                "armv8.3", "arm64ec", "ppc64le", "riscv64")
-
     def layout(self):
         basic_layout(self, src_folder="src")
 
@@ -49,18 +44,13 @@ class XBufferConan(ConanFile):
         if minimum and Version(self.settings.compiler.version) < minimum:
             raise ConanInvalidConfiguration(
                 f"{self.ref} requires {self.settings.compiler} {minimum} or newer")
-        if str(self.settings.arch) not in self._little_endian_archs:
-            # Big-endian hosts are an opt-in extension of the project (contrib/portable),
-            # not part of this package.
-            raise ConanInvalidConfiguration(f"{self.ref} supports little-endian hosts only")
         if str(self.settings.os) in ("Emscripten", "baremetal"):
             raise ConanInvalidConfiguration(f"{self.ref} needs a host with virtual memory")
-        if str(self.settings.os) == "OpenBSD":
-            # The library compiles there, but its tests have not run.
-            raise ConanInvalidConfiguration(f"{self.ref} is not tested on OpenBSD")
+        if str(self.settings.os) in ("FreeBSD", "OpenBSD"):
+            raise ConanInvalidConfiguration(f"{self.ref} is not tested on {self.settings.os}")
         if str(self.settings.arch) == "x86" and str(self.settings.os) in ("Linux", "Android"):
-            # The i386 System V ABI aligns 8-byte scalars to 4; the layout needs 8, which takes
-            # -malign-double -msse2 -mfpmath=sse in every translation unit of the program.
+            # There 8-byte scalars are aligned to 4 in a struct, and messages need 8, which takes
+            # -malign-double -msse2 -mfpmath=sse in every source file of the program.
             raise ConanInvalidConfiguration(f"{self.ref} does not support x86 {self.settings.os} without -malign-double")
 
     def source(self):
@@ -71,23 +61,21 @@ class XBufferConan(ConanFile):
 
     def package(self):
         copy(self, "LICENSE", self.source_folder, os.path.join(self.package_folder, "licenses"))
-        copy(self, "xbuffer*.hpp", self.source_folder, os.path.join(self.package_folder, "include"),
-             keep_path=False, excludes=("*/*",))
-        copy(self, "xbuffer_csharp.hpp", os.path.join(self.source_folder, "csharp"),
-             os.path.join(self.package_folder, "include"))
-        copy(self, "*.hpp", os.path.join(self.source_folder, "experimental"),
-             os.path.join(self.package_folder, "include", "experimental"))
-        for part in ("delta", "handshake"):
-            copy(self, "*.hpp", os.path.join(self.source_folder, "contrib", part),
-                 os.path.join(self.package_folder, "include", "contrib", part))
+        copy(self, "*.hpp", os.path.join(self.source_folder, "include"), os.path.join(self.package_folder, "include"))
+
+    # The targets of the project's own CMake package, and what each of them needs.
+    _components = {"core": [], "transact": ["core"], "delta": ["transact"], "handshake": ["core"], "evolution": ["core"],
+                   "fixed": ["core"], "untyped": ["core"], "csharp": ["core"], "big_endian": ["core"]}
 
     def package_info(self):
-        self.cpp_info.bindirs = []
-        self.cpp_info.libdirs = []
         self.cpp_info.set_property("cmake_file_name", "XBuffer")
-        self.cpp_info.set_property("cmake_target_name", "XBuffer::xbuffer")
-        if self.settings.os in ("Linux", "FreeBSD"):
-            self.cpp_info.system_libs = ["pthread"]
+        for name, requires in self._components.items():
+            component = self.cpp_info.components[name]
+            component.set_property("cmake_target_name", f"XBuffer::{name}")
+            component.requires = requires
+            component.bindirs = []
+            component.libdirs = []
         if is_msvc(self):
             # XBUFFER_RECORD uses __VA_OPT__, which needs the conforming preprocessor.
-            self.cpp_info.cxxflags = ["/Zc:preprocessor", "/Zc:__cplusplus", "/permissive-"]
+            self.cpp_info.components["core"].cxxflags = ["/Zc:preprocessor", "/Zc:__cplusplus", "/permissive-"]
+        self.cpp_info.components["big_endian"].defines = ["XBUFFER_BIG_ENDIAN=1"]

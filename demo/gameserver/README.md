@@ -1,7 +1,7 @@
 # Game server demo
 
 A multi-process SLG / MMO back end built on XBuffer, the design of
-[docs/DEPLOYMENT.md](../../docs/DEPLOYMENT.md) section 7: real TCP links, several logic nodes, Redis as the store, and a
+[docs/DEPLOYMENT.md](../../docs/DEPLOYMENT.md#a-game-server): real TCP links, several logic nodes, Redis as the store, and a
 load generator that measures them:
 
 ```
@@ -16,13 +16,14 @@ load generator that measures them:
 ```
 
 Everything that crosses a process boundary is XBuffer bytes inside a small frame: a client command is the
-command's wire, a downlink is a delta, a save is the arena image, a migration is the player's and city's
-images. Nothing is encoded or decoded per field anywhere. On a logic node a command is read where it
-landed in the receive buffer, changed in place, and its delta is written straight into the send buffer:
-no thread hand-off on the way, no copy of the delta, and no allocation once the buffers have grown.
+packed command, a downlink is a delta, a save and a migration are the packed player and city. Nothing is
+encoded or decoded per field anywhere. On a logic node a command is read where it landed in the receive
+buffer, the player is changed in place, and its delta is written straight into the send buffer: no thread
+hand-off on the way and no copy of the delta.
 
 The schema is [`include/gs/game_schema.hpp`](include/gs/game_schema.hpp): one root type per entity
-(`Player`, `City`, `Alliance`), the client `Command`, and the `ConfigTable`.
+(`Player`, `City`, `Alliance`), the client `Command`, and the `ConfigTable`. The demo uses the
+extensions `transact`, `delta`, `handshake` and `evolution` ([docs/API.md](../../docs/API.md)).
 
 ## The four guarantees
 
@@ -107,12 +108,12 @@ that dies loses its players' changes since their last save, migrated or not.
 loader threads)
 
 - The IO thread accepts every link and checks its hello. A gateway's link (`l_hello` with the gateway id,
-  the shard index and a server-role schema hello) is handed to the shard it names, with the socket and
+  the shard index and a schema hello) is handed to the shard it names, with the socket and
   any bytes already read, and that shard's loop reads and writes it from then on. Links to and from the
   other nodes (`n_hello`) stay on the IO thread. A link that has not passed the handshake gets no other
   frame through.
 - A shard owns players (with their cities) and alliances, `(id / nodes) % shards`: one `XBuffer`
-  each, plus a delta baseline per client stream and `last_seq`. A command runs on the shard's thread from
+  each, plus a delta sender per client stream and `last_seq`. A command runs on the shard's thread from
   the receive buffer to the send buffer ([The command path](#the-command-path)).
 - Messages between shards and nodes (alliance joins, migrations) and the answers of the storage threads
   are jobs posted to a shard's loop. A job carries ids and bytes, never a reference into another
@@ -125,12 +126,12 @@ loader threads)
   2 ms between the wakeups of its loop, so a round over 10,000 dirty players never holds the shard for
   tens of milliseconds.
 - Migration, a two-step handoff (`include/gs/migrate.hpp`), only while the link to the target is
-  verified. The source shard marks the player migrating and sends `n_migrate` with both images,
+  verified. The source shard marks the player migrating and sends `n_migrate` with both messages,
   `last_seq` and its owner token; the player stays on the source, and its commands get `retry_later`
-  (nodes never forward commands). The target reloads the images at the trusted tier and moves the owner
+  (nodes never forward commands). The target loads both with the trusted receiver and moves the owner
   record from the source's token to its own (`transfer`). Then it takes the player over, answers
   `n_migrate_ack(ok)`, tells the gateway (`l_moved`) and sends key deltas; if it cannot (no memory,
-  images refused, draining, or the owner record is not the source's) it answers `n_migrate_ack(fail)`
+  messages refused, draining, or the owner record is not the source's) it answers `n_migrate_ack(fail)`
   and the source serves the player again. The source drops the player only at the ok, and sends
   `l_moved` too. With no answer within 2 s, or when the link to the target drops, the source moves the
   owner record from its token to a new one of its own (the same `transfer` script) and Redis decides:
@@ -142,9 +143,9 @@ loader threads)
   there; a detached player is saved and unloaded instead. `POST /rebalance` migrates each player whose
   home node is another live node back there. Alliances do not migrate: a stopping node saves and
   releases them, the restarted one claims them again, and joins meanwhile get `retry_later`.
-- Configuration: the `ConfigTable` image from `--config-file` (written by `gs_logic --write-config
+- Configuration: the packed `ConfigTable` from `--config-file` (written by `gs_logic --write-config
   PATH`, the stand-in for an offline tool), or a built-in one. `POST /reload-config` reads the file again,
-  checks it with the receiver, and has each shard take it in turn between its jobs.
+  checks it in full with the untrusted receiver, and has each shard take it in turn between its jobs.
 - `gs_logic_v1` is built from the same source with the previous release's `game_v1::Player` (no
   `vip_level`, which `gs_logic`'s `collect` raises by one): the old server of the `rolling-upgrade`
   scenario.
@@ -154,7 +155,7 @@ loader threads)
 
 **`gs_bot`** (one event loop thread)
 
-- N clients, each with a replica of its player and city (`apply_delta` with an `XReceiver<from_server>`). Each
+- N clients, each with a replica of its player and city (`XDeltaReceiver::apply`). Each
   picks a command its replica says the rules accept (collect, upgrade the farm when it has the gold,
   rename, join a random alliance once) and keeps one command in flight at the target rate
   (`--window N`: up to N, sent at the rate without waiting for answers; the extra ones are always
@@ -187,10 +188,9 @@ loader threads)
   and the commands in flight under the sequence rules below, each with one outcome (applied, accepted,
   duplicate, ran with its answer unseen (settled by `last_seq` at a resume or a key delta), rolled back,
   refused, timed out). Its owner feeds it the bytes the
-  gateway sent and writes out the bytes it queued. It uses only the library's entries that report
-  failures as values (`try_create`, `try_save_verified_into`, `apply_delta`, the handshake
-  functions) and `edit()`, so it builds with `-fno-exceptions` and with MSVC `/EHs-c-`, the way game
-  engines build. `ClientCore<game::Player>` is the current release; `ClientCore<game_v1::Player>` is
+  gateway sent and writes out the bytes it queued. The library reports every failure as an `XStatus`,
+  so it builds with `-fno-exceptions` and with MSVC `/EHs-c-`, the way game engines build.
+  `ClientCore<game::Player>` is the current release; `ClientCore<game_v1::Player>` is
   the previous one, which keeps the bytes of `vip_level` spare and applies the current release's deltas
   all the same.
 - `gs_client` is one console client over a blocking socket, POSIX or Winsock: the login, `--commands`
@@ -210,28 +210,19 @@ What a logic node does with one `c_command`, all on the thread of the player's s
    aligned in the link's receive buffer.
 2. The shard's loop reads its links (at most 256 KiB per link per wakeup, so one busy gateway cannot
    starve the others) and handles each frame where it lies: the sequence rules, then
-   `XReceiver<XLink::from_client>::view` on the wire in place (a wire that is not aligned is copied
-   first; the frame layout makes that not happen), then the game rules.
-3. The rules change the player and the city in place and touch what they change: `touch_set(field,
-   value)` for a field, `touch(container)` after an insert. A delta then compares only the touched blocks
-   (`XDeltaOptions::touched_only`) instead of the whole player.
+   `XReceiver<XLink::untrusted>::view` on the wire in place (the bytes stay the client's: the view checks
+   that everything lies inside the wire, the rules check the values), then the game rules.
+3. The rules change the player and the city in place, each in a transaction of its stream's sender
+   (`XDeltaSender::transact`): what a rule writes it names (`w.write(p.gold) += 100`,
+   `w.entry(c.buildings, id) = level`), so a write that was not named does not compile, and a change that
+   does not fit the entity's limit is put back as a whole and the command refused. A delta then compares
+   only what was named instead of the whole player. An upgrade changes two buffers, both or none: the
+   building, which can fail, is a transaction inside the one that takes the gold, and its last step.
 4. Deltas go only to the streams the command changed (a rename changes the player, an upgrade the player
    and the city). Each is written straight into the link's send buffer: the shard opens a frame there and
-   `try_save_delta_into` writes into that span; a delta that does not fit stays pending in its baseline
-   and is written into a frame of the size it needs. The last delta carries the command's ack.
+   `XDeltaSender::next_into` writes into that span; for a delta that does not fit it says how much room it
+   needs, and the second call writes it. The last delta carries the command's ack.
 5. The loop writes each link once per wakeup, with every frame its jobs queued.
-
-Two switches choose what a client's baseline keeps:
-
-- `--baseline copy|touches`. `copy` (the default) keeps a copy of what each client holds and sends the
-  touched bytes that differ from it. `touches` keeps no copy and sends the touched bytes as they are
-  (`XDeltaRecord::touches`): a few bytes more per delta (a touched byte that did not change still
-  travels), and no copy of each player and city in memory ([Results](#4-results) has the numbers).
-- `--delta-digest on|off` (default on in Debug and sanitizer builds, off in Release). Each delta carries
-  the digest of the state it produces (8 bytes). A rule that changes a field and forgets to touch it
-  leaves the client with a state whose digest does not match: the client counts a
-  `digest_mismatch`, asks for key deltas, and the bots fail the run. The fault scenarios run under the
-  sanitizers with it on.
 
 A shard that falls behind reads its links more slowly; the bytes it has not read wait in the kernel's
 socket buffers and then in the gateway's send buffer for that link, and the gateway answers `busy` at
@@ -244,7 +235,7 @@ Redis decides who owns an entity (a player with its city, or an alliance); the c
 
 | Key | Holds |
 | --- | --- |
-| `gs:player:<id>`, `gs:city:<id>`, `gs:alliance:<id>` | The saves: arena images |
+| `gs:player:<id>`, `gs:city:<id>`, `gs:alliance:<id>` | The saves: packed messages |
 | `gs:owner:<kind>:<id>` | The owner token `<node>:<incarnation>:<claim>` (kind `player` or `alliance`) |
 | `gs:ver:<kind>:<id>` | The version of the save Redis holds, for the current owner |
 | `gs:incarnation` | Taken (`INCR`) by every logic node when it starts |
@@ -289,7 +280,7 @@ was stopped or cut off) learns it within a second (the write-behind thread reads
 every round), stops serving, saves and releases what it still owns (saves of entities the new
 incarnation claimed are refused), and exits with 3: `superseded by a newer incarnation`.
 
-## 2. Frames (protocol 2)
+## 2. Frames (protocol 3)
 
 Client connections use `u32 length | u8 type | body` (little-endian): every byte counts on a mobile
 link. Server links (gateway to node, node to node) use `u32 length | u8 type | u8 pad | u16 0 | body`
@@ -300,14 +291,14 @@ links.
 
 | Flow | Frames |
 | --- | --- |
-| Connect | `c_hello` (protocol version, schema hello) -> `g_ack`, or `g_error` and close |
+| Connect | `c_hello` (protocol version, schema hello) -> `g_ack` (the gateway's schema hello; each end checks the other's), or `g_error` and close |
 | Server links | Gateway -> node, one link per shard: `l_hello` (gateway id, shard index, schema hello) -> the IO thread checks it and hands the link to that shard -> `l_ack` (shard count, incarnation); shard 0's link first, then the others. Node -> node: `n_hello` -> `n_ack` |
 | Login | `c_login` (ticket) -> `l_login` to the home node -> (claim and load, or create) -> `l_login_ok` -> `g_login_ok`; then `l_downlink` x2 (key deltas, with `last_seq`) -> `g_downlink` x2. Another node owns the player: `l_login_fail(redirect, node)` -> `l_login` there. A refusal: `g_login_fail` with a reason, and close |
-| Command | `c_command` (`seq`) -> `l_command` on the link to the player's shard -> (sequence rules, view in place, rules, change, touch) -> `l_downlink` for each entity it changed, written into that link's send buffer -> `g_downlink`, the last one with the ack flag; or `l_result` -> `g_result` (`seq`, code) |
+| Command | `c_command` (`seq`) -> `l_command` on the link to the player's shard -> (sequence rules, view in place, rules, transaction) -> `l_downlink` for each entity it changed, written into that link's send buffer -> `g_downlink`, the last one with the ack flag; or `l_result` -> `g_result` (`seq`, code) |
 | Resume | new connection, `c_hello`, `c_login` with the token -> `l_login` (resume) -> `l_login_ok` -> `g_login_ok` -> key deltas |
 | Resync | `c_resync` (a delta did not apply) -> `l_resync` -> key deltas |
 | Join an alliance | `c_command`; the player's shard asks the alliance's shard (a job on the same node, `n_join` to another node) -> the answer comes back the same way (`n_joined`) -> delta with the ack (or `g_result(accepted)` when nothing changed) |
-| Migrate | `POST /migrate` -> `l_migrate` -> source: `n_migrate` (images, `last_seq`, owner token; commands meanwhile `retry_later`) -> target: `transfer` in Redis -> `n_migrate_ack(ok)` to the source, `l_moved` -> key deltas; the source drops the player and sends `l_moved`. `n_migrate_ack(fail)`: the source serves it again. No answer in 2 s: the source asks Redis (`transfer` to a new token of its own) |
+| Migrate | `POST /migrate` -> `l_migrate` -> source: `n_migrate` (player and city, `last_seq`, owner token; commands meanwhile `retry_later`) -> target: `transfer` in Redis -> `n_migrate_ack(ok)` to the source, `l_moved` -> key deltas; the source drops the player and sends `l_moved`. `n_migrate_ack(fail)`: the source serves it again. No answer in 2 s: the source asks Redis (`transfer` to a new token of its own) |
 | Drain | `POST /drain` on a node -> a migration for each player; logins there `l_login_fail(redirect, node)`. `POST /rebalance` on another node -> migrations home |
 | Not here | `l_command` to a node that does not hold the player -> `l_result(retry_later)` + `l_unknown` -> `l_login` (resume, with the highest seq forwarded) where the player is |
 | Logout | `c_logout` -> `l_logout` -> save and release (write-behind) |
@@ -369,23 +360,21 @@ shard counts are all closed and connected again).
 | The target of a migration dies, or does not answer within 2 s | The source moves the owner record to a new token of its own in Redis; the target never moved it, so the source serves the player again (a target that comes back later cannot move it) | `retry_later` for up to about 2 s, then commands run on the source |
 | The source of a migration dies | The target moves the owner record (the source's token is still in it), takes the player over and sends `l_moved`; the gateway logs the session in there; the source's other players load again when it restarts | `g_login_ok` on its live connection, no rollback for the migrated players |
 | A node is drained, stopped and started (or upgraded) | Its players migrate to the other nodes and back after `/rebalance`; its alliances are saved, released and claimed again | Nothing but key deltas; joins with that node's alliances get `retry_later` while it is down |
-| A rule changes bytes it did not touch (a bug) | With `--delta-digest on` (Debug and sanitizer builds) every delta carries the digest of its result | The apply fails with `digest_mismatch`; the client asks for key deltas and is consistent again |
-| A library call fails on a shard (out of memory, a buffer at its limit) | Shards use the `try_*` entry points; a failed save keeps the entity dirty, a failed delta sends key deltas next; a job that throws anyway is logged, counted and dropped | The command's result; the node keeps running |
+| A library call fails on a shard (out of memory, a buffer at its limit) | Every failure is an `XStatus`: a transaction that does not fit leaves the entity as it was, a failed save keeps it dirty, a failed delta loses nothing and the next one has it; a job that throws anyway is logged, counted and dropped | `refused` for the command that did not fit; the node keeps running |
 
-A player buffer may grow to 128 KiB less the 64-byte slot header, a city to 64 KiB less it: at their
-limit they still fit the slot class below the next (`XBUFFER_SLOT_MAX_BYTES` is 256 KiB), so they stay
-in slots inside 4 MiB chunks and never take a memory mapping of their own. A buffer past the slot
-classes gets its own mapping, and Linux allows 65,530 per process by default (`vm.max_map_count`): with
-a 256 KiB player limit (one mapping per player) the node aborted at about 28,500 players. With these
-limits 40,000 players use about 2,000 mappings.
+A player may grow to 128 KiB and a city to 64 KiB. The receivers for saves, migrations and deltas take
+4 MiB: that limit guards against broken bytes and lies far above every entity, so one that went over its
+own limit still loads. The buffers come from the program's allocator, one block of 1 KiB for a new player and
+one for its city. Only blocks that the allocator maps on their own (128 KiB and more with glibc) count against
+the 65,530 mappings that Linux allows a process (`vm.max_map_count`): with 40,000 players a node has fewer than
+100.
 
 ## 3. Build, run and operate
 
-The demo sources are in the Git repository, not in the release source archive (which ships only this
-README); build from a checkout. Linux or macOS, with Redis (`redis-server`, `redis-cli`) installed:
+Linux or macOS, with Redis (`redis-server`, `redis-cli`) installed:
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DXBUFFER_CXX_STANDARD=20 -DXBUFFER_BUILD_GAMESERVER_DEMO=ON
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DXBUFFER_BUILD_GAMESERVER_DEMO=ON
 cmake --build build --target gs_logic gs_logic_v1 gs_gateway gs_bot gs_client gs_client_noexc
 # bots, seconds, commands per second per bot, logic nodes, shards per node
 demo/gameserver/tools/run_demo.sh build/bin/Release 1000 30 10 2 4
@@ -421,7 +410,7 @@ and the client core's unit tests with the real MSVC on Linux (`cl.exe` under win
 that `.exe` against the Linux servers in `BIN_DIR`. On Windows itself:
 
 ```sh
-cmake -S . -B build -DXBUFFER_CXX_STANDARD=20 -DXBUFFER_BUILD_GAMESERVER_DEMO=ON
+cmake -S . -B build -DXBUFFER_BUILD_GAMESERVER_DEMO=ON
 cmake --build build --config Release --target gs_client_noexc
 ```
 
@@ -440,10 +429,8 @@ cmake --build build --config Release --target gs_client_noexc
 | `--detach-grace-ms MS` | 30000 | A player whose gateway link dropped is saved and unloaded after this |
 | `--join-timeout-ms MS` | 2000 | An alliance join not answered in time gets `retry_later` |
 | `--shutdown-timeout-ms MS`, `--spill-file PATH` | 10000, `gs_logic.<node>.spill` | How long `SIGTERM` waits for Redis, and where the rest goes |
-| `--config-file PATH` | built-in table | The `ConfigTable` image (`gs_logic --write-config PATH` writes one) |
-| `--new-player-profile minimal\|slg` | `minimal` | `slg`: 40 heroes and 200 kinds of items per new player (about 5 KiB saved instead of 264 bytes), and `collect` also adds an item |
-| `--baseline copy\|touches` | `copy` | What a client's delta baseline keeps ([The command path](#the-command-path)) |
-| `--delta-digest on\|off` | on in Debug and sanitizer builds | A digest of the result in every delta |
+| `--config-file PATH` | built-in table | The packed `ConfigTable` (`gs_logic --write-config PATH` writes one) |
+| `--new-player-profile minimal\|slg` | `minimal` | `slg`: 40 heroes and 200 kinds of items per new player (about 4 KiB saved instead of 192 bytes), and `collect` also adds an item |
 | `--admin-port P` | none | The admin port (below) |
 
 `gs_gateway`: `--port`, `--nodes h:p,...` and `--auth-secret-file` (required), `--id` (1; unique per
@@ -489,7 +476,7 @@ curl -s 127.0.0.1:9100/metrics | grep gs_node_players
 **TLS.** The servers speak plain TCP. Client links are meant to be terminated by the load balancer or a
 TLS proxy in front of the gateways (the gateway sees the proxy's connections; one per client, so
 sessions, rate limits and heartbeats work unchanged); server links belong on a private network or
-behind mTLS sidecars, which the trusted receive tier between servers assumes.
+behind mTLS sidecars, which the trusted receivers of the servers assume.
 
 ### Fault scenarios
 
@@ -497,12 +484,12 @@ behind mTLS sidecars, which the trusted receive tier between servers assumes.
 gateways and bots for each scenario, injects a fault, and checks the outcome through the bots' exit
 status and the servers' `/metrics`. In every scenario the bots must exit with 0, no server may stop on
 its own, and every server must exit with 0 after `SIGTERM`. `gs_bot` fails a run when a command times
-out or ends without an answer, when the servers refuse a command the replica says is valid, when a delta
-fails its digest, when fewer than 95% of the target commands complete (bots x rate x seconds, less the
+out or ends without an answer, when the servers refuse a command the replica says is valid, when fewer
+than 95% of the target commands complete (bots x rate x seconds, less the
 outage window of the scenario), or when one of 200 players picked at random over all nodes has a player
 or city save in Redis that differs from the bot's replica in any field. 30% of the bots are clients of
 the previous release (`V1_SHARE`, `gs_bot --v1-share`). `GS_NODE_ARGS` adds options to every logic node
-(for example `--baseline touches`).
+(for example `--new-player-profile slg`).
 
 | Scenario | Fault | Extra checks |
 | --- | --- | --- |
@@ -527,8 +514,8 @@ the previous release (`V1_SHARE`, `gs_bot --v1-share`). `GS_NODE_ARGS` adds opti
 | `rolling-upgrade` | both nodes start as `gs_logic_v1`; under load each one is drained, stopped, started as `gs_logic` and given its players back | each step completes; no bot connection is closed; `vip_level` (a release-2 rule) is set in the saves and the current-release bots' replicas show it; every save of a previous-release bot checked equals its replica |
 | `windows-client` | none: `gs_client` next to 200 bots, with `GS_CLIENT_EXE` the MSVC `/EHs-c-` build under wine (`tools/windows_client.sh`), otherwise the native `gs_client_noexc` | the login, 100 commands, each answered, the connection dropped with a command in flight and the session resumed; after the logout its replicas equal the player's saves in Redis field by field |
 | `config-reload` | under load a new table (farm upgrades 60 gold per level instead of 100) is written to `--config-file` and `POST /reload-config` sent to both nodes | every shard uses the new version; the bots saw 100 per level in every upgrade of the windows before and 60 in every one after; every shard takes the table in under 10 ms (`gs_node_shard_config_reload_seconds`: one job of its loop, what the reload adds to the wait of the frames behind it); reports the p99 of every 3-second window (a histogram bucket that moves by 2x between windows on a loaded machine, so it is not a check) |
-| `perf` (by name only) | none: 2,000 bots x 10 cmd/s (a fixed 20,000 commands a second) for 20 s | reports the logic nodes' CPU per command (`process_cpu_seconds_total` over commands, from 3 s into the run to 3 s before its end), p50, p99 and RSS in `perf.tsv`; `tools/perf_ab.sh A_BIN B_BIN` runs it for two sets of binaries in turns (A B A B A B) and prints the medians and B / A |
-| `soak` (by name only, 30 minutes: `GS_SOAK_SECONDS`) | 1,000 bots (`GS_SOAK_BOTS`) x 5 cmd/s with session resumes all along; before minute 5, 100 players migrated from each node to the other and back (so each node holds its slot chunks for migrated-in players); from minute 6 to minute 27 a fault every 90 to 150 s, the four kinds in a random order (`GS_SOAK_SEED`) and then again: a logic node killed, a logic node stopped (`SIGTERM`), each started again, Redis killed and started again, 100 players migrated and rebalanced back (`GS_SOAK_FAULTS` picks from `kill restart redis migrate`; with `redis migrate` the node processes live through the whole run) | every command answered, saves equal to the replicas, each server's RSS grows less than 5% from minute 5 to the end (Redis's is reported) |
+| `perf` (by name only) | none: 2,000 bots x 10 cmd/s (a fixed 20,000 commands a second) for 20 s | reports the logic nodes' CPU per command (`process_cpu_seconds_total` over commands, from 3 s into the run to 3 s before its end), the shard time per command in it (view, rules, change, delta), p50, p99 and RSS in `perf.tsv`; `tools/perf_ab.sh A_BIN B_BIN` runs it for two sets of binaries in turns (A B A B A B) and prints the medians and B / A (`OWN_BOTS=1` for two versions that cannot talk to each other) |
+| `soak` (by name only, 30 minutes: `GS_SOAK_SECONDS`) | 1,000 bots (`GS_SOAK_BOTS`) x 5 cmd/s with session resumes all along; before minute 5, 100 players migrated from each node to the other and back (so each node holds the memory for migrated-in players); from minute 6 to minute 27 a fault every 90 to 150 s, the four kinds in a random order (`GS_SOAK_SEED`) and then again: a logic node killed, a logic node stopped (`SIGTERM`), each started again, Redis killed and started again, 100 players migrated and rebalanced back (`GS_SOAK_FAULTS` picks from `kill restart redis migrate`; with `redis migrate` the node processes live through the whole run) | every command answered, saves equal to the replicas, each server's RSS grows less than 5% from minute 5 to the end (Redis's is reported) |
 
 The scenarios run with Redis in AOF mode (`appendfsync everysec`), so a Redis restart tests the
 nodes, not Redis's own losses. The scenarios in `tools/faults_required.txt` must pass (the exit status
@@ -540,36 +527,35 @@ measurement for comparisons, `soak` takes 30 minutes.
 
 One 4-core cloud container runs everything: Redis, two logic nodes with 4 shards each, the gateway and the
 bots, over loopback. The bots and the gateway compete with the logic nodes for the same 4 cores, so these
-are numbers for this setup, not for a server fleet. GCC 13, Release, C++20 build, `--baseline copy`,
-2026-11-29.
+are numbers for this setup, not for a server fleet. GCC 13, Release, C++20 build, 2026-12-27.
 
 | | 1,000 bots x 10 cmd/s, 30 s | 2,000 bots x 50 cmd/s, 20 s |
 | --- | --- | --- |
-| Commands completed | 300,014 (9,998/s) | 1,935,500 (96,657/s; the target was 100,000/s) |
-| Latency command -> delta, p50 / p99 / p99.9 / max | 1.0 / 3.1 / 9.2 / 67 ms | 14.3 / 36.9 / 41.0 / 112 ms |
-| Small deltas, average size | 22.9 B | 23.5 B |
-| Key deltas (login, resume, migration), average size | 75.5 B | 75.4 B |
-| Client link bytes per command, up / down (frames, pings included) | 97.7 / 36.4 B | 97.1 / 35.2 B |
-| Shard time per command (view, rules, change, delta) | 2.2-2.3 us | 1.3 us |
-| CPU per command, logic nodes / gateway | 12.4 / 17.5 us | 3.1 / 9.4 us |
-| Session resumes, resume -> key deltas p50 | 20, 6.7 ms | 20, 33 ms |
-| Migrations, request -> new owner's key deltas p50 / max | 20 of 20, 1.5 / 2.3 ms | 20 of 20, 11 / 26 ms |
-| Saves written to Redis (write-behind; a player and its city are one save) | 30,864 (12.1 MB) | 42,626 (16.8 MB) |
+| Commands completed | 300,020 (9,998/s) | 1,997,904 (99,799/s; the target was 100,000/s) |
+| Latency command -> delta, p50 / p99 / p99.9 / max | 0.7 / 1.2 / 3.1 / 75 ms | 3.8 / 18.4 / 28.7 / 95 ms |
+| Small deltas, average size | 23.3 B | 24.1 B |
+| Key deltas (login, resume, migration), average size | 67.9 B | 67.9 B |
+| Client link bytes per command, up / down (frames, pings included) | 89.7 / 36.9 B | 89.1 / 35.9 B |
+| Shard time per command (view, rules, change, delta) | 1.2 us | 1.0 us |
+| CPU per command, logic nodes / gateway | 7.1 / 12.0 us | 2.9 / 7.9 us |
+| Session resumes, resume -> key deltas p50 | 20, 7.2 ms | 20, 11 ms |
+| Migrations, request -> new owner's key deltas p50 / max | 20 of 20, 1.0 / 1.5 ms | 20 of 20, 3.6 / 4.2 ms |
+| Saves written to Redis (write-behind; a player and its city are one save) | 31,257 (9.2 MB) | 43,735 (13.0 MB) |
 | Timeouts, errors, delta apply failures | 0 | 0 |
 | Saves read back and compared with the replicas | 200 of 200 match | 200 of 200 match |
 | Hostile-client checks | all passed | all passed |
 
 What the numbers say:
 
-- The game logic itself is a small part of the cost: about 1.3 us of shard time per command at load,
+- The game logic itself is a small part of the cost: about 1 us of shard time per command at load,
   for the uplink check, the rules, the change in place and writing the delta into the send buffer. The
   rest is system calls and the network, as in any server. At 100,000 commands per second the 4 cores are
-  saturated, mostly by the gateway (two client socket operations per command) and the bots, and latency
-  grows from queueing.
-- A command costs about 23 bytes downstream because only the changed bytes travel; the whole player is
-  75 bytes as a key delta.
+  nearly saturated, mostly by the gateway (two client socket operations per command) and the bots, and
+  latency grows from queueing.
+- A command costs about 24 bytes downstream because only the changed bytes travel; a key delta, which
+  carries the whole player or city, has 68 bytes on average.
 - Login, resume and migration need no extra code paths on the client: each ends in key deltas, which the
-  same `apply_delta` call takes.
+  same `XDeltaReceiver::apply()` call takes.
 
 ### Hostile-client checks (`gs_bot`, before the load)
 
