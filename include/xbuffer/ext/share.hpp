@@ -36,7 +36,8 @@ namespace image {
 struct SharedSpace {
     Space space;                        // first, because its address is the one that the others have
     std::atomic<std::uint32_t> users;   // the owner, and one for each that has attached
-    void* checks;                       // of the native library of C#, see xbuffer_core.cpp. Null in a new one
+    void* checks;                       // these two are of the native library of C#, see xbuffer_core.cpp. Null in a new one
+    void* transaction;
     SharedSpace* next;                  // among those that nobody uses
 };
 static_assert(std::is_standard_layout_v<SharedSpace> && offsetof(SharedSpace, space) == 0);
@@ -92,6 +93,7 @@ inline SharedSpace* new_shared(const Table& table, std::size_t limit) noexcept {
     shared->space.current = stamp_after(last);
     shared->space.stamp = shared->space.current;
     shared->checks = nullptr;
+    shared->transaction = nullptr;
     shared->users.store(1, std::memory_order_relaxed);
     return shared;
 }

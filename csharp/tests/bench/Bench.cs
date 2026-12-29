@@ -6,8 +6,8 @@ using System.Threading;
 using Game;
 using XBufferNet;
 
-// The time and the garbage of what a client does with a WorldView: receive it, read it, change it, send it on. MemoryPack does
-// the same with the same units. Arguments pick the cells with one of them in their names.
+// The time and the garbage of what a client does with a WorldView: receive it, read it, change it, send it or its changes on.
+// MemoryPack does the same with the same units. Arguments pick the cells with one of them in their names.
 internal static class Bench {
     const int Rounds = 12;
     static long sink;       // what was read, so that the reading stays
@@ -47,7 +47,7 @@ internal static class Bench {
             best = Math.Min(best, (Stopwatch.GetTimestamp() - start) * 1e9 / Stopwatch.Frequency / count / each);
         }
         garbage = (GC.GetAllocatedBytesForCurrentThread() - garbage) / Rounds / count / each;
-        print(string.Format("  {0,-46}{1,10:F1} ns{2,8} B", what, best, garbage));
+        print(string.Format("  {0,-50}{1,10:F1} ns{2,8} B", what, best, garbage));
         return best;
     }
 
@@ -128,6 +128,43 @@ internal static class Bench {
             }
             buffer.Tidy();
         }, 100);
+
+        // ---- transactions and deltas
+        using var sender = new XDeltaSender<WorldView>();
+        using var follower = new XBuffer<WorldView>();
+        var receiver = new XDeltaReceiver<WorldView>();
+        Require(fromServer.Load(source, wire));     // without the room that filling it has left
+        Require(receiver.Apply(follower, sender.Next(source).Bytes, 1 << 26));
+        int turn = 0;
+        Time("change one hp, make and apply the delta", milliseconds, () => {
+            var all = source.Root.units;
+            all[(turn += 7) % all.Count].hp ^= 1;
+            Require(receiver.Apply(follower, sender.Next(source).Bytes, 1 << 26));
+        });
+        Time("the same with a transaction of the sender", milliseconds, () => {
+            sender.Transact(source, turn += 7, static (world, turn) => {
+                var all = world.units;
+                all[turn % all.Count].hp ^= 1;
+                return true;
+            });
+            Require(receiver.Apply(follower, sender.Next(source).Bytes, 1 << 26));
+        });
+        Time("change 3% of the units, make and apply the delta", milliseconds, () => {
+            var all = source.Root.units;
+            for (int i = 0; i < all.Count; i += 33) {
+                var unit = all[i];
+                unit.x ^= 1;
+                unit.hp ^= 1;
+            }
+            Require(receiver.Apply(follower, sender.Next(source).Bytes, 1 << 26));
+        });
+        Time("change one hp in a transaction", milliseconds, () => {
+            source.Transact(turn += 7, static (world, turn) => {
+                var all = world.units;
+                all[turn % all.Count].hp ^= 1;
+                return true;
+            });
+        });
 
         // ---- one list, one map
         using var kitchen = new XBuffer<Kitchen>();

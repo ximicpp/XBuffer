@@ -8,7 +8,7 @@ namespace XBufferNet {
         const CallingConvention Call = CallingConvention.Winapi;    // XC_CALL
 
         // XC_INTERFACE of that file, and the release both sides come from.
-        const uint Interface = 64, Version = 3 << 16 | 0 << 8 | 0;
+        const uint Interface = 65, Version = 3 << 16 | 0 << 8 | 0;
 
         // Throws when the loaded library belongs to another version of this package, such as one left beside the program.
         internal static void CheckVersion() {
@@ -81,6 +81,25 @@ namespace XBufferNet {
         internal static extern XError xc_hello(void** messages, uint count, byte* to, uint* bytes);
         [DllImport(Library, CallingConvention = Call)]
         internal static extern XError xc_check_hello(void** messages, uint count, byte* hello, uint bytes, byte* different);
+
+        // Transactions and deltas.
+        internal const int Transaction = 1792;      // XC_TRANSACTION
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern XError xc_begin_transaction(XCtl* c, void* sender, void* memory, XSaved* saved);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern XError xc_end_transaction(void* memory, uint keep);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern void* xc_new_sender();
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern XError xc_free_sender(void* sender);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern XError xc_next(void* sender, XCtl* c, XFrame* frame);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern XError xc_whole(void* sender, XFrame* frame);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern void xc_restart(void* sender);
+        [DllImport(Library, CallingConvention = Call)]
+        internal static extern XError xc_apply(XCtl* c, XStream* stream, byte* frame, uint bytes, uint limit, uint checks);
 
         // Content; `type` is that of the container whose handle is given.
         [DllImport(Library, CallingConvention = Call)]

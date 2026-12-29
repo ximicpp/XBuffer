@@ -4,8 +4,8 @@ using System.Threading;
 using Game;
 using XBufferNet;
 
-// The same random changes in C++, in C#, and by both in turn on one message that they share: the same images, the same messages,
-// the same content read. Messages change hands both ways.
+// The same random changes in C++, in C#, and by both in turn on one message that they share, some of them in transactions, which
+// are kept or not: the same images, the same messages and deltas, the same content read. Messages change hands both ways.
 internal static class Differential {
     // Random changes with their texts.
     internal sealed class Batch {
@@ -15,12 +15,17 @@ internal static class Differential {
         internal int count, bytes;
         internal Batch(Random r) { this.r = r; }
 
+        internal bool isTransaction, keep;
+
         internal void Next() {
+            isTransaction = r.Next(3) == 0;
+            keep = r.Next(4) != 0;
             count = r.Next(8) == 0 ? r.Next(1, changes.Length) : r.Next(1, 8);
             bytes = 0;
             for (int n = 0; n < count; ++n) {
                 int op = r.Next(Ops.Count);
                 if ((op == 28 || op == 33 || op == 79) && r.Next(4) != 0) op = 41;     // what shortens lists, less often
+                if (op == 78 && isTransaction) op = 42;     // Tidy
                 changes[n] = new Change { op = op, i = r.Next(1000), j = r.Next(24), v = r.Next(100000), length = Text() };
             }
         }
@@ -44,6 +49,39 @@ internal static class Differential {
                 text += changes[n].length;
             }
         }
+        // As a transaction, or not.
+        internal XError Do(XDeltaSender<Kitchen> sender, XBuffer<Kitchen> buffer) {
+            if (!isTransaction) {
+                Make(buffer);
+                return XError.Ok;
+            }
+            Func<Kitchen, (Batch, XBuffer<Kitchen>), bool> change = static (_, s) => {
+                s.Item1.Make(s.Item2);
+                return s.Item1.End();
+            };
+            try {
+                return r.Next(2) == 0 ? sender.TryTransact(buffer, (this, buffer), change) : buffer.TryTransact((this, buffer), change);
+            } catch (NotSupportedException) {
+                return XError.Refused;
+            }
+        }
+        internal XError Do(Peer peer) {
+            if (isTransaction) Test.Require(peer.Begin() == XError.Ok, "a transaction of C++");
+            Make(peer);
+            return isTransaction ? peer.End(keep) : XError.Ok;
+        }
+        internal XError Do(XBuffer<Kitchen> mine, Peer cpp) {
+            if (isTransaction && r.Next(2) == 0) {
+                return mine.TryTransact((this, mine, cpp), static (_, s) => {
+                    s.Item1.Make(s.Item2, s.Item3);
+                    return s.Item1.keep;
+                });
+            }
+            if (isTransaction) Test.Require(cpp.Begin() == XError.Ok, "a transaction of C++");
+            Make(mine, cpp);
+            return isTransaction ? cpp.End(keep) : XError.Ok;
+        }
+        bool End() => keep || r.Next(2) == 0 ? keep : throw new NotSupportedException();
     }
 
     static void Same(ReadOnlySpan<byte> mine, ReadOnlySpan<byte> cpp, string what) {
@@ -54,16 +92,17 @@ internal static class Differential {
     }
 
     internal static void Run(int seeds, int steps) {
-        long changes = 0, refused = 0, bytes = 0;
+        long changes = 0, refused = 0, kept = 0, bytes = 0;
         InParallel(seeds, seed => {
-            var (c, o, b) = Seed(seed, steps);
+            var (c, o, k, b) = Seed(seed, steps);
             Interlocked.Add(ref changes, c);
             Interlocked.Add(ref refused, o);
+            Interlocked.Add(ref kept, k);
             Interlocked.Add(ref bytes, b);
         });
         Test.Require(refused > seeds, "the limit was not reached");
         Console.WriteLine("ok  " + changes + " changes in C++, C# and both, " + seeds * steps + " rounds (" + refused +
-                          " over the limit), " + bytes / seeds / steps + " bytes on average");
+                          " over the limit), " + kept + " transactions kept, " + bytes / seeds / steps + " bytes on average");
     }
 
     static void InParallel(int count, Action<int> work) {
@@ -83,8 +122,8 @@ internal static class Differential {
         if (failures.TryDequeue(out var first)) throw new Exception("seed failed", first);
     }
 
-    static (long, long, long) Seed(int seed, int steps) {
-        long changes = 0, refused = 0, bytes = 0;
+    static (long, long, long, long) Seed(int seed, int steps) {
+        long changes = 0, refused = 0, kept = 0, bytes = 0;
         var r = new Random(seed);
         int limit = seed % 4 == 3 ? 6000 + 500 * (seed % 16) : int.MaxValue;
         using var cpp = new Peer(limit);
@@ -95,16 +134,38 @@ internal static class Differential {
         using var attached = owner == null ? XBuffer<Kitchen>.Attach(cppShared.Address) : null;
         var shared = owner ?? attached;
         Peer.SameLedgers(mine.Address, cpp.Address, cppShared.Address);
+        using var sender = new XDeltaSender<Kitchen>();
+        using var sharedSender = new XDeltaSender<Kitchen>();
+        using var follower = new XBuffer<Kitchen>();        // of the one in C++
+        var receiver = new XDeltaReceiver<Kitchen>();
         var batch = new Batch(r);
         for (int step = 0; step < steps; ++step) {
             batch.Next();
             Test.Doing = "seed " + seed + ", step " + step + ", first change " + batch.changes[0].op;
-            batch.Make(mine);
-            batch.Make(cpp);
-            batch.Make(shared, cppShared);
+            XError error = batch.Do(sender, mine), theirs = batch.Do(cpp);
+            Test.Require(error == theirs, "the transaction: C++ says " + theirs + ", C# " + error);
+            theirs = batch.Do(shared, cppShared);
+            Test.Require(error == theirs, "the transaction of the shared one: " + theirs);
             changes += batch.count;
+            if (batch.isTransaction && error == XError.Ok) ++kept;
 
-            XError error = mine.TryBorrow(out var image);
+            if (r.Next(2) == 0) {
+                // The same bytes but for the name of the stream, which is random; each side follows the other one.
+                error = sender.TryNext(mine, out var delta);
+                var fromCpp = cpp.Next();
+                Test.Require(error == cpp.Error, "the limit of the delta");
+                Test.Require(sharedSender.TryNext(shared, out var other) == error, "the limit of the shared delta");
+                Same(delta.Bytes.Slice(0, 4), fromCpp.Slice(0, 4), "the start of the delta");
+                Same(delta.Bytes.Slice(12), fromCpp.Slice(12), "the delta");
+                Same(other.Bytes.Slice(12), fromCpp.Slice(12), "the delta of the shared one");
+                Test.Require(cpp.Apply(delta.Bytes) == XError.Ok, "C++ refuses the C# delta");
+                Test.Require(receiver.Apply(follower, fromCpp, 1 << 26) == XError.Ok, "C# refuses the C++ delta");
+                if (r.Next(4) == 0) {
+                    ulong digest = cpp.Digest;
+                    Test.Require(cpp.FollowerDigest == digest && Ops.Digest(follower.Root) == digest, "a delta made another content");
+                }
+            }
+            error = mine.TryBorrow(out var image);
             Same(image, cpp.Borrow(), "the image");
             Test.Require(error == cpp.Error, "C++ says " + cpp.Error + ", C# " + error);
             if (error != XError.Ok) ++refused;
@@ -133,7 +194,7 @@ internal static class Differential {
                 Test.Require(Ops.Digest(mine.Root) == cpp.Digest, "the content changed on the way");
             }
         }
-        return (changes, refused, bytes);
+        return (changes, refused, kept, bytes);
     }
     // Also over the limit, where Pack throws.
     static ReadOnlySpan<byte> Pack(XBuffer<Kitchen> buffer) {

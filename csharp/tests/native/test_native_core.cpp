@@ -1,18 +1,23 @@
 // The C interface of the native library as a program without .NET sees it: it makes the same random changes through
 // xbuffer_core.h, along what the comments there say, and with XBuffer<T>, and both send the same bytes. Then the life of a
-// buffer, one message with C++, and what the checks find. This test runs on every platform that a package has a library for.
+// buffer, one message with C++, what the checks find, transactions and deltas. This test runs on every platform that a package has
+// a library for.
 #include "describe.hpp"
 
 #include <xbuffer/debug.hpp>
+#include <xbuffer/ext/delta.hpp>
 #include <xbuffer/ext/handshake.hpp>
 #include <xbuffer/ext/share.hpp>
+#include <xbuffer/ext/transact.hpp>
 
 #include <algorithm>
 #include <array>
 #include <cstring>
 #include <iterator>
 #include <numeric>
+#include <optional>
 #include <random>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -90,6 +95,14 @@ std::uint8_t* unit_at(XCtl* c, std::uint32_t unit) {
     }
     return static_cast<std::uint8_t*>(xc_at(c, unit * 8));
 }
+// Before a place is given out while `stamp` is 0. The root tells which number is the newest.
+void look(XCtl* c, const void* place, std::size_t bytes) {
+    if (c->stamp != c->current) {
+        std::uint32_t why = 0;
+        const std::uint32_t now = xc_look(c, c->first + 32, 8, c->current, &why);
+        REQUIRE(now != 0 && xc_look(c, place, static_cast<std::uint32_t>(bytes), now, &why) != 0);
+    }
+}
 World& root_of(XCtl* c) {
     if (c->enter == XC_EMPTY) {
         REQUIRE(xc_take_memory(c) == OK);
@@ -97,15 +110,18 @@ World& root_of(XCtl* c) {
     if (c->enter == XC_UNTOUCHED) {
         c->enter = 0;
     }
+    look(c, c->first + 32, sizeof(World));
     return *reinterpret_cast<World*>(c->first + 32);
-}
-template <class T, class Field>
-T* elements_of(XCtl* c, Field& list) {
-    return reinterpret_cast<T*>(unit_at(c, handle_of(&list)->at / 8));
 }
 template <class Field>
 std::uint32_t size_of(Field& list) {
     return handle_of(&list)->size;
+}
+template <class T, class Field>
+T* elements_of(XCtl* c, Field& list) {
+    T* const elements = reinterpret_cast<T*>(unit_at(c, handle_of(&list)->at / 8));
+    look(c, elements, size_of(list) * sizeof(T));
+    return elements;
 }
 // A push that finds its room as C# does.
 template <class T, class Field>
@@ -140,6 +156,7 @@ V* value_of(XCtl* c, Field& map, const void* key, std::uint32_t length) {
         std::uint32_t again = 0;
         REQUIRE(xc_find(c, describe<Field>(), &map, key, length, &again) == value && again == index);
     }
+    look(c, value, sizeof(V));
     REQUIRE(xc_value(c, describe<Field>(), &map, index) == value);
     return static_cast<V*>(value);
 }
@@ -169,6 +186,8 @@ public:
         xc_free(mOther);
         xc_free(mIncoming);
         xc_free(mOld);
+        xc_free(mFollower);
+        REQUIRE(xc_free_sender(mSender) == OK);
     }
 
     void change() {
@@ -343,6 +362,56 @@ public:
         }
     }
 
+    void begin_transaction() {
+        mOurTransaction.emplace(xbuffer::image::space_of(mBuffer));
+        REQUIRE(mOurTransaction->root() != nullptr);
+        REQUIRE(xc_begin_transaction(mOther, below(4) != 0 ? mSender : nullptr, mMemory, &mSaved) == OK);
+        REQUIRE(mOther->enter == XC_HELD && mOther->stamp == 0 && mOther->room_first == 0);
+        mBefore.assign(mOther->first, mOther->first + xc_size(mOther));
+        // Nothing of rule 1 inside of it.
+        std::uint32_t size = 0;
+        const void* start = nullptr;
+        alignas(8) char memory[XC_TRANSACTION];
+        XFrame frame;
+        XSaved saved;
+        REQUIRE(xc_borrow(mOther, &start, &size) == code(XErrc::busy) && xc_clear(mOther) == code(XErrc::busy));
+        REQUIRE(xc_begin_transaction(mOther, nullptr, memory, &saved) == code(XErrc::busy));
+        REQUIRE(xc_next(mSender, mOther, &frame) == code(XErrc::busy) && xc_free(mOther) == code(XErrc::busy));
+    }
+    void end_transaction(bool keep) {
+        const XErrc ours = (keep ? mOurTransaction->commit() : mOurTransaction->refuse()).code();
+        mOurTransaction.reset();
+        REQUIRE(xc_end_transaction(mMemory, keep) == code(ours) && ours == (keep ? XErrc::ok : XErrc::refused));
+        REQUIRE(xc_size(mOther) == mBuffer.size_bytes());
+        if (!keep) {
+            REQUIRE(xc_size(mOther) == mBefore.size() && std::memcmp(mOther->first, mBefore.data(), mBefore.size()) == 0);
+        }
+    }
+    // Each side sends what has changed, and the other one follows it.
+    void send_changes() {
+        XFrame theirs;
+        REQUIRE(xc_next(mSender, mOther, &theirs) == OK);
+        std::string ours;
+        const xbuffer::XDeltaFrame frame = mOurSender.next(xbuffer::image::space_of(mBuffer), ours);
+        REQUIRE(bool(frame.status()) && (theirs.whole != 0) == frame.whole());
+        const std::span<const std::uint8_t> bytes(theirs.start, theirs.bytes);
+        REQUIRE(bool(mOurReceiver.apply(xbuffer::image::space_of(mOurFollower), std::as_bytes(bytes), 1u << 20)));
+        REQUIRE(xc_apply(mFollower, &mStream, ours.data(), length_of(ours), 1u << 20, 1) == OK);
+        std::string content;
+        REQUIRE(bool(mOurFollower.pack(content)) && content == pack());
+        content.assign(xc_size(mFollower) + 32, '\0');
+        std::uint32_t size = length_of(content);
+        REQUIRE(xc_pack_into(mFollower, content.data(), &size) == OK && std::string_view(content).substr(0, size) == pack());
+        if (below(30) == 0) {   // somebody joins
+            REQUIRE(xc_whole(mSender, &theirs) == OK && theirs.whole != 0);
+            XStream stream{};
+            REQUIRE(xc_apply(mFollower, &stream, theirs.start, theirs.bytes, 1u << 20, 1) == OK);
+            REQUIRE(xc_apply(mFollower, &mStream, ours.data(), length_of(ours), 1u << 20, 1) ==
+                    code(frame.whole() ? XErrc::ok : XErrc::need_whole));
+            mOurSender.restart();
+            xc_restart(mSender);
+        }
+    }
     // A call of rule 1 on both sides, and a comparison of the bytes.
     void finish_round() {
         switch (below(8)) {
@@ -462,6 +531,18 @@ private:
     XCtl* mOther;
     XCtl* mIncoming = xc_new(world_message(), xbuffer::image::MAX_USED);
     XCtl* mOld = xc_new(world_message(), xbuffer::image::MAX_USED);
+
+    std::optional<xbuffer::image::Transaction> mOurTransaction;
+    alignas(8) char mMemory[XC_TRANSACTION];
+    XSaved mSaved;
+    std::vector<std::uint8_t> mBefore;
+
+    xbuffer::image::DeltaSender mOurSender;
+    XSender* mSender = xc_new_sender();
+    XBuffer<World> mOurFollower;   // of mOther
+    xbuffer::image::DeltaReceiver mOurReceiver;
+    XCtl* mFollower = xc_new(world_message(), xbuffer::image::MAX_USED);   // of mBuffer
+    XStream mStream{};
 };
 
 void test_same_changes(bool watched, int rounds) {
@@ -471,13 +552,29 @@ void test_same_changes(bool watched, int rounds) {
         if (watched) {
             REQUIRE(xc_start_checks(c) == OK && c->stamp == 0 && c->room_first == 0 && c->room_last == 0);
         }
+        const std::uint32_t kind = twins.below(4);
+        if (kind == 0) {
+            twins.begin_transaction();
+        }
         for (std::uint32_t i = twins.below(60); i != 0; --i) {
             twins.change();
+            if (kind == 1 && i % 8 == 0) {
+                twins.begin_transaction();
+                twins.change();
+                twins.change();
+                twins.end_transaction(twins.below(3) != 0);
+            }
+        }
+        if (kind == 0) {
+            twins.end_transaction(twins.below(3) != 0);
         }
         if (watched) {
             xc_stop_checks(c);
         }
         REQUIRE(c->stamp == c->current);
+        if (kind == 0 || twins.below(4) == 0) {
+            twins.send_changes();
+        }
         twins.finish_round();
         if (twins.below(50) == 0) {
             twins.clear();
@@ -607,6 +704,71 @@ void test_checks() {
     xc_detach(theirs);
 }
 
+// ---------------------------------------------------------------- transactions and deltas
+
+void test_transactions() {
+    XCtl* const c = xc_new(world_message(), 1u << 20);
+    XSender* const sender = xc_new_sender();
+    alignas(8) char memory[XC_TRANSACTION];
+    XFrame frame;
+    XSaved saved;
+    REQUIRE(xc_whole(sender, &frame) == code(XErrc::need_whole));
+
+    // In an empty buffer, and in one with more lines than the object has bits for.
+    REQUIRE(xc_begin_transaction(c, sender, memory, &saved) == OK && xc_free_sender(sender) == code(XErrc::busy));
+    root_of(c).tick = 1;
+    REQUIRE(xc_end_transaction(memory, 0) == code(XErrc::refused) && root_of(c).tick == 0);
+    constexpr std::uint32_t MANY = 100'000;
+    xc_resize(c, describe<decltype(World::scores)>(), &root_of(c).scores, MANY);
+    REQUIRE(xc_next(sender, c, &frame) == OK && frame.whole != 0 && frame.empty == 0);
+    REQUIRE(xc_next(sender, c, &frame) == OK && frame.whole == 0 && frame.empty != 0);
+    REQUIRE(xc_begin_transaction(c, sender, memory, &saved) == OK);
+    elements_of<std::int32_t>(c, root_of(c).scores)[MANY - 1] = 5;
+    REQUIRE(xc_end_transaction(memory, 0) == code(XErrc::refused));
+    REQUIRE(elements_of<std::int32_t>(c, root_of(c).scores)[MANY - 1] == 0);
+    REQUIRE(xc_next(sender, c, &frame) == OK && frame.empty != 0);
+    REQUIRE(xc_begin_transaction(c, sender, memory, &saved) == OK);
+    elements_of<std::int32_t>(c, root_of(c).scores)[MANY - 1] = 5;
+    if (saved.lines != nullptr) {
+        REQUIRE(saved.bytes == xc_size(c) && (saved.lines[0] & 1) != 0 && saved.lines[saved.bytes / 4096] != 0);
+    }
+    REQUIRE(xc_end_transaction(memory, 1) == OK);
+    REQUIRE(xc_next(sender, c, &frame) == OK && frame.empty == 0 && frame.whole == 0 && frame.bytes < 32);
+
+    // C++ comes in and names nothing.
+    XBuffer<World>& same = *XBuffer<World>::from(c);
+    REQUIRE(xc_begin_transaction(c, nullptr, memory, &saved) == OK);
+    elements_of<std::int32_t>(c, root_of(c).scores)[1] = 6;
+    same[same->scores][2] = 7;
+    REQUIRE(xbuffer::transact(same, [](const World&, xbuffer::XWriter&) { return true; }).code() == XErrc::busy);
+    elements_of<std::int32_t>(c, root_of(c).scores)[3] = 8;
+    REQUIRE(xc_end_transaction(memory, 0) == code(XErrc::refused));
+    for (int i = 1; i != 4; ++i) {
+        REQUIRE(std::as_const(same)[std::as_const(same)->scores][static_cast<std::uint32_t>(i)] == 0);
+    }
+    // The other way round.
+    const xbuffer::XStatus refused = xbuffer::transact(same, [&](const World&, xbuffer::XWriter&) {
+        REQUIRE(xc_begin_transaction(c, nullptr, memory, &saved) == code(XErrc::busy));
+        root_of(c).tick = 9;
+        elements_of<std::int32_t>(c, root_of(c).scores)[4] = 9;
+        return false;
+    });
+    REQUIRE(refused.code() == XErrc::refused);
+    REQUIRE(root_of(c).tick == 0 && elements_of<std::int32_t>(c, root_of(c).scores)[4] == 0);
+
+    // Over the limit: the transaction is undone, a frame of next() counts.
+    xc_set_limit(c, 500'000);
+    REQUIRE(xc_next(sender, c, &frame) == OK);
+    REQUIRE(xc_begin_transaction(c, sender, memory, &saved) == OK);
+    xc_resize(c, describe<decltype(World::scores)>(), &root_of(c).scores, 2 * MANY);
+    REQUIRE(xc_end_transaction(memory, 1) == code(XErrc::over_limit) && size_of(root_of(c).scores) == MANY);
+    root_of(c).tick = 3;
+    xc_set_limit(c, 1000);
+    REQUIRE(xc_next(sender, c, &frame) == code(XErrc::over_limit) && frame.bytes != 0 && frame.empty == 0);
+    REQUIRE(xc_next(sender, c, &frame) == code(XErrc::over_limit) && frame.empty != 0);
+    REQUIRE(xc_free_sender(sender) == OK && xc_free_sender(nullptr) == OK && xc_free(c) == OK);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -615,6 +777,7 @@ int main(int argc, char** argv) {
     test_life();
     test_one_message_with_cpp();
     test_checks();
+    test_transactions();
     test_same_changes(false, rounds);
     test_same_changes(true, rounds);
     std::printf("test_native_core: passed\n");
