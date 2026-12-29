@@ -77,7 +77,7 @@ struct Space {
     Own dead;                      // the bytes in blocks that are known to be no longer in use
     Own lowest;                    // the end comes back only to here: blocks in front of it die where they are
     Own limit;
-    Own careful;                   // 0, or what to look at when a block is taken or given back: IS_HELD, IS_TOLD, IS_CLEAN
+    Own careful;                   // 0, or what is not as usual when a block is taken or given back: IS_HELD and the others below
     Own drops_seen;                // `*drops` when what is in use was counted the last time
     Own counted;                   // how much that was. Or how much arrived, or was there after tidying
     Chains chains;                 // which chains of dead blocks are not empty
@@ -105,6 +105,8 @@ static_assert(offsetof(Space, enter) == 2 * sizeof(void*) + 28 && offsetof(Space
 inline constexpr std::uint32_t IS_HELD = 1;    // inside a transaction, see hold() in message.hpp
 inline constexpr std::uint32_t IS_TOLD = 2;    // there is a watcher or a ledger, which hears of every block
 inline constexpr std::uint32_t IS_CLEAN = 4;   // a message for players: blocks that are not in use are 0
+inline constexpr std::uint32_t FOLLOWS = 8;    // the content came with apply() of a delta. Then nothing lays it out anew, for the
+                                               // next frame changes the bytes where the sender has them
 
 // Two libraries can change one message only if they have this number in common. The lowest byte is raised with every change of
 // Space, of a class that it points to, or of the bytes of a message. With AddressSanitizer the number is another one: code

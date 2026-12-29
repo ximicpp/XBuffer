@@ -29,9 +29,9 @@ bool take_first_memory(Space& space) noexcept;
 // number stands for the content only as long as `enter` is UNTOUCHED. So this gives a new one if somebody has come in, and ends
 // all references: only next() can call it. copy_message() copies both.
 std::uint64_t change_of(Space& space) noexcept;
-// The same for who receives deltas: a new number whenever a call writes the content or lays it out anew, but not when somebody
-// comes in: a program may read through a buffer that is not constant between two frames. If it writes there, that is a mistake,
-// which debug builds find.
+// The same for who receives deltas: a new number whenever a call writes the content or lays it out anew. Not when somebody comes
+// in: a program may read through a buffer that is not constant between two frames. If it writes there, that is a mistake, which
+// debug builds find. And not when pieces are joined, for that changes no byte of the message.
 XBUFFER_INLINE std::uint64_t base_of(const Space& space) noexcept { return static_cast<std::uint64_t>(space.base); }
 
 XErrc clear(Space& space) noexcept;                            // the content is T{}; the memory stays
