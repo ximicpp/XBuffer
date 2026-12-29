@@ -20,7 +20,7 @@ XBUFFER_RECORD(Unit, id, owner, x, y, hp, name, spare)
 struct WorldView {
     std::uint64_t tick;
     xbuffer::XVector<Unit> units;
-    xbuffer::XSpare<20> spare;
+    xbuffer::XSpare<16> spare;
 };
 XBUFFER_RECORD(WorldView, tick, units, spare)
 XBUFFER_CLIENT_MESSAGE(WorldView, "game.WorldView")
@@ -30,7 +30,7 @@ struct MoveOrder {
     std::uint64_t player_id;
     std::uint32_t unit_id;
     xbuffer::XVector<std::int32_t> waypoints;   // x0, y0, x1, y1, ...
-    xbuffer::XSpare<16> spare;
+    xbuffer::XSpare<12> spare;
 };
 XBUFFER_RECORD(MoveOrder, player_id, unit_id, waypoints, spare)
 XBUFFER_CLIENT_MESSAGE(MoveOrder, "game.MoveOrder")

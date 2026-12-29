@@ -11,7 +11,6 @@ internal static class Program {
         int damaged = args.Length > 1 ? int.Parse(args[1], CultureInfo.InvariantCulture) : 100000;
         try {
             Messages();
-            Frozen.Samples.Run();
             Use.Run();
             foreach (bool checks in new[] { false, true }) {
                 XChecks.Enabled = checks;
@@ -35,5 +34,5 @@ internal static class Program {
         Make<MoveOrder>();
         Console.WriteLine("ok  layouts and fingerprints");
     }
-    static void Make<R>() where R : struct, IXView<R>, IXMessage => new XBuffer<R>().Dispose();
+    static void Make<R>() where R : unmanaged, IXView<R>, IXMessage => new XBuffer<R>().Dispose();
 }

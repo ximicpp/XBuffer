@@ -41,14 +41,14 @@ template <class Codec, class T> void store_check(Codec& codec, std::span<const s
 
 // The same hint for every format: when the result of a battle arrives, the scene server starts to load the armies that it
 // is about to write.
-template <class A> void prefetch_army_for_apply(const A& a) {
+template <class In, class A> void prefetch_army_for_apply(In& in, const A& a) {
 #if defined(__GNUC__) || defined(__clang__)
     __builtin_prefetch(&a, 1);
-    if (!a.heroes.empty()) __builtin_prefetch(&a.heroes[0], 1);
-    if (!a.troops.empty()) __builtin_prefetch(&a.troops[0], 1);
-    if (!a.buffs.empty()) __builtin_prefetch(&a.buffs[0], 1);
+    if (const auto& heroes = in[a.heroes]; !heroes.empty()) __builtin_prefetch(&heroes[0], 1);
+    if (const auto& troops = in[a.troops]; !troops.empty()) __builtin_prefetch(&troops[0], 1);
+    if (const auto& buffs = in[a.buffs]; !buffs.empty()) __builtin_prefetch(&buffs[0], 1);
 #else
-    (void)a;
+    (void)in, (void)a;
 #endif
 }
 

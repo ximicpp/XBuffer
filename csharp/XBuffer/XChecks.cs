@@ -4,11 +4,10 @@ using System.Reflection;
 
 namespace XBufferNet {
     // The checks of development builds. While Enabled is true:
-    //   - a view whose element was removed, or moved by its container, throws inside the same Edit too; else such a view reads
-    //     and writes what lies there now, as a reference in C++ does;
-    //   - images from a trusted link are looked through before they are used;
+    //   - a view whose element was removed, or moved by its container, throws; else such a view reads and writes what lies there
+    //     now, as a reference in C++ does;
     //   - a buffer that was never disposed is reported.
-    // On in programs whose own assembly is a debug build. Set it before the first buffer.
+    // On in programs whose own assembly is a debug build. Set it before the first buffer: it counts when a buffer is made.
     public static class XChecks {
         public static bool Enabled { get; set; } = Default();
 

@@ -19,7 +19,8 @@ A program includes `<xbuffer/xbuffer.hpp>` and, for each extension it uses, one 
 | `xbuffer/ext/fixed.hpp` | `XBuffer::fixed` | `write_fixed()`, `view_fixed()` | core |
 | `xbuffer/ext/big_endian.hpp` | `XBuffer::big_endian` | `to_little_endian()`, `to_host_order()` for [hosts with the highest byte first](#big-endian-hosts) | core |
 | `xbuffer/ext/csharp.hpp` | `XBuffer::csharp` | for a small program of the build: it writes the C# code of the messages ([C#](CSHARP.md)) | core |
-| `xbuffer/ext/untyped.hpp`, `xbuffer/ext/untyped_content.hpp` | `XBuffer::untyped` | nothing for a program: C# is built on it | core |
+| `xbuffer/ext/share.hpp` | `XBuffer::share` | `XShared` and `XBuffer<T>::from()`: [one message shared with C#](CSHARP.md#7-one-message-with-c) | core |
+| `xbuffer/ext/untyped.hpp` | `XBuffer::untyped` | nothing for a program: C# is built on it | core |
 | `xbuffer/ext/reflection.hpp` | `XBuffer::reflection` | records without `XBUFFER_RECORD` lines | core, C++26 |
 
 `XBuffer::core` includes the other headers of `include/xbuffer/` except `image.hpp`, which holds the [hooks](#hooks) and which

@@ -128,42 +128,42 @@ struct WorldUnit {
 // Copies of a unit between any two models (std, cista, XBuffer, the world).
 // A string is assigned only when it differs, through a copy (the source may
 // live in the same buffer); a list of the same length is updated in place.
-template <class D, class S> void set_str(D& d, const S& s) {
+template <class D, class S> void set_str(D&& d, const S& s) {
     const std::string_view v = sv(s);
     if (sv(d) == v) return;
     const std::string t(v);
     d = std::string_view(t);
 }
-template <class D, class S, class F> void copy_list(D& d, const S& s, F&& f) {
+template <class D, class S, class F> void copy_list(D&& d, const S& s, F&& f) {
     if (d.size() == s.size()) { for (std::size_t i = 0; i < s.size(); ++i) f(d[i], s[i]); return; }
     d.clear();
     d.reserve(s.size());
     for (const auto& e : s) f(d.emplace_back(), e);
 }
 template <class D, class S> void copy_uhero(D& d, const S& s) { d.id = s.id; d.level = s.level; d.star = s.star; d.skin = s.skin; }
-template <class D, class S> void copy_unit(D& d, const S& s) {
+template <class To, class D, class From, class S> void copy_unit(To& to, D& d, From& from, const S& s) {
 #define SLG_X(f) d.f = s.f;
     SLG_VUNIT_SCALARS(SLG_X)
 #undef SLG_X
-    set_str(d.name, s.name); set_str(d.alliance_tag, s.alliance_tag); set_str(d.owner_name, s.owner_name);
+    set_str(to[d.name], from[s.name]); set_str(to[d.alliance_tag], from[s.alliance_tag]); set_str(to[d.owner_name], from[s.owner_name]);
     copy_uhero(d.commander, s.commander);
-    copy_list(d.heroes, s.heroes, [](auto& a, const auto& b) { copy_uhero(a, b); });
-    copy_list(d.troops, s.troops, [](auto& a, const auto& b) { a.type = b.type; a.count = b.count; a.wounded = b.wounded; });
-    copy_list(d.buffs, s.buffs, [](auto& a, const auto& b) { a.id = b.id; a.stacks = b.stacks; a.expire_ms = b.expire_ms; });
+    copy_list(to[d.heroes], from[s.heroes], [](auto& a, const auto& b) { copy_uhero(a, b); });
+    copy_list(to[d.troops], from[s.troops], [](auto& a, const auto& b) { a.type = b.type; a.count = b.count; a.wounded = b.wounded; });
+    copy_list(to[d.buffs], from[s.buffs], [](auto& a, const auto& b) { a.id = b.id; a.stacks = b.stacks; a.expire_ms = b.expire_ms; });
 }
 // A unit read field by field (what a renderer / client logic touches). A
 // zeroed (free) slot reads as 0.
-template <class U> uint64_t query_unit(const U& u) {
+template <class In, class U> uint64_t query_unit(In& in, const U& u) {
     if (u.id == 0) return 0;
     uint64_t h = 0;
 #define SLG_X(f) h = h * 31u + uint64_t(u.f);
     SLG_VUNIT_SCALARS(SLG_X)
 #undef SLG_X
-    h += sv(u.name).size() * 7u + sv(u.alliance_tag).size() * 11u + sv(u.owner_name).size() * 13u;
+    h += sv(in[u.name]).size() * 7u + sv(in[u.alliance_tag]).size() * 11u + sv(in[u.owner_name]).size() * 13u;
     h += uint64_t(u.commander.id) * 3u + uint64_t(u.commander.level + u.commander.star + u.commander.skin);
-    for (const auto& e : u.heroes) h = h * 17u + uint64_t(e.id) + uint64_t(e.level) * 5u + uint64_t(e.star + e.skin);
-    for (const auto& e : u.troops) h = h * 19u + uint64_t(e.type) + uint64_t(e.count) * 3u + uint64_t(e.wounded);
-    for (const auto& e : u.buffs) h = h * 23u + uint64_t(e.id) + uint64_t(e.stacks) + uint64_t(e.expire_ms);
+    for (const auto& e : in[u.heroes]) h = h * 17u + uint64_t(e.id) + uint64_t(e.level) * 5u + uint64_t(e.star + e.skin);
+    for (const auto& e : in[u.troops]) h = h * 19u + uint64_t(e.type) + uint64_t(e.count) * 3u + uint64_t(e.wounded);
+    for (const auto& e : in[u.buffs]) h = h * 23u + uint64_t(e.id) + uint64_t(e.stacks) + uint64_t(e.expire_ms);
     return h;
 }
 
@@ -458,36 +458,37 @@ struct ViewQuery {
 
 // Fill a viewport snapshot of any model (std, XBuffer, cista) from the world:
 // every tile under r (row-major), the units and marches q found in it.
-template <class V> void fill_view(V& v, const MapWorld& w, const ViewRect& r, const ViewQuery& q, int64_t request_id, int64_t tick) {
+template <class To, class V> void fill_view(To& to, V& v, const MapWorld& w, const ViewRect& r, const ViewQuery& q, int64_t request_id, int64_t tick) {
     const auto& us = q.units;
     const auto& ms = q.marches;
     v.request_id = request_id; v.tick = tick;
     v.x0 = r.x0; v.y0 = r.y0; v.x1 = r.x1; v.y1 = r.y1;
-    v.units.clear();
-    v.units.reserve(us.size());
-    for (int32_t i : us) {
-        copy_unit(v.units.emplace_back(), w.unit(i));
-    }
-    v.marches.clear();
-    v.marches.reserve(ms.size());
-    for (int32_t i : ms) copy_vmarch(v.marches.emplace_back(), w.march(i));
+    auto&& units = to[v.units];
+    units.clear();
+    units.reserve(us.size());
+    for (int32_t i : us) copy_unit(to, units.emplace_back(), direct, w.unit(i));
+    auto&& marches = to[v.marches];
+    marches.clear();
+    marches.reserve(ms.size());
+    for (int32_t i : ms) copy_vmarch(marches.emplace_back(), w.march(i));
     const TileSpan sp = tile_span(r.x0, r.y0, r.x1, r.y1);
-    v.tiles.clear();
-    v.tiles.reserve(std::size_t(sp.cols * sp.rows));
+    auto&& tiles = to[v.tiles];
+    tiles.clear();
+    tiles.reserve(std::size_t(sp.cols * sp.rows));
     for (int32_t ty = sp.ty0; ty < sp.ty0 + sp.rows; ++ty)
-        for (int32_t tx = sp.tx0; tx < sp.tx0 + sp.cols; ++tx) copy_vtile(v.tiles.emplace_back(), w, tx, ty);
+        for (int32_t tx = sp.tx0; tx < sp.tx0 + sp.cols; ++tx) copy_vtile(tiles.emplace_back(), w, tx, ty);
 }
 
 // The client reads every tile, unit and march of the view it holds (what a
 // renderer touches); order-independent, and the result must match across
 // formats. Zeroed (free) unit and march slots add nothing.
 // Not inline: these loops are most of the time to receive a view, and must be the same code wherever they are used.
-template <class V> [[gnu::noinline]] uint64_t query_view(const V& v) {
+template <class In, class V> [[gnu::noinline]] uint64_t query_view(In& in, const V& v) {
     uint64_t h = uint64_t(v.request_id) * 31u + uint64_t(v.tick) + uint64_t(v.x0) * 7u + uint64_t(v.y1);
-    for (const auto& u : v.units) h += query_unit(u);
-    for (const auto& m : v.marches)
+    for (const auto& u : in[v.units]) h += query_unit(in, u);
+    for (const auto& m : in[v.marches])
         h += uint64_t(m.id) * 2654435761u + uint64_t(m.x0 ^ m.y1) + uint64_t(m.x1 ^ m.y0) + uint64_t(m.t0) * 5u + uint64_t(m.t1) + uint64_t(m.owner);
-    for (const auto& t : v.tiles)
+    for (const auto& t : in[v.tiles])
         h += uint64_t(t.owner) * 40503u + uint64_t(t.level) * 3u + uint64_t(t.terrain) + uint64_t(t.x * 131 + t.y) * 17u;
     return h;
 }
@@ -558,36 +559,32 @@ private:
     uint64_t gen_ = 0;
 };
 
-template <class D> void fill_delta(D& d, const MapWorld& w, const ViewRect& r, const DeltaPlan& p, int64_t request_id) {
+template <class To, class D> void fill_delta(To& to, D& d, const MapWorld& w, const ViewRect& r, const DeltaPlan& p, int64_t request_id) {
     d.request_id = request_id; d.tick = w.tick_no();
     d.x0 = r.x0; d.y0 = r.y0; d.x1 = r.x1; d.y1 = r.y1;
-    d.upserts.clear();
-    d.upserts.reserve(p.units.size());
-    for (int32_t i : p.units) {
-        copy_unit(d.upserts.emplace_back(), w.unit(i));
-    }
-    d.removed.clear();
-    d.removed.reserve(p.removed.size());
-    for (int32_t id : p.removed) d.removed.emplace_back(id);
-    d.marches.clear();
-    d.marches.reserve(p.marches.size());
-    for (int32_t i : p.marches) copy_vmarch(d.marches.emplace_back(), w.march(i));
-    d.removed_marches.clear();
-    d.removed_marches.reserve(p.removed_marches.size());
-    for (int32_t id : p.removed_marches) d.removed_marches.emplace_back(id);
-    d.tiles.clear();
-    d.tiles.reserve(p.tiles.size());
-    for (int32_t t : p.tiles) copy_vtile(d.tiles.emplace_back(), w, t % kTiles, t / kTiles);
+    const auto fill = [](auto&& list, const std::vector<int32_t>& of, auto&& f) {
+        list.clear();
+        list.reserve(of.size());
+        for (int32_t i : of) f(list, i);
+    };
+    const auto put = [](auto& list, int32_t id) { list.emplace_back(id); };
+    fill(to[d.upserts], p.units, [&](auto& list, int32_t i) { copy_unit(to, list.emplace_back(), direct, w.unit(i)); });
+    fill(to[d.removed], p.removed, put);
+    fill(to[d.marches], p.marches, [&](auto& list, int32_t i) { copy_vmarch(list.emplace_back(), w.march(i)); });
+    fill(to[d.removed_marches], p.removed_marches, put);
+    fill(to[d.tiles], p.tiles, [&](auto& list, int32_t t) { copy_vtile(list.emplace_back(), w, t % kTiles, t / kTiles); });
 }
 
 // Client side: id -> position of a held view's units and marches.
 struct HeldIndex { FlatHeldIndexMap units, marches; };
 
-template <class V> void build_index(const V& v, HeldIndex& at) {
+template <class In, class V> void build_index(In& in, const V& v, HeldIndex& at) {
+    const auto& units = in[v.units];
+    const auto& marches = in[v.marches];
     at.units.clear(); at.marches.clear();
-    at.units.reserve(v.units.size()); at.marches.reserve(v.marches.size());
-    for (std::size_t i = 0; i < v.units.size(); ++i) at.units.emplace(v.units[i].id, int32_t(i));
-    for (std::size_t i = 0; i < v.marches.size(); ++i) at.marches.emplace(v.marches[i].id, int32_t(i));
+    at.units.reserve(units.size()); at.marches.reserve(marches.size());
+    for (std::size_t i = 0; i < units.size(); ++i) at.units.emplace(units[i].id, int32_t(i));
+    for (std::size_t i = 0; i < marches.size(); ++i) at.marches.emplace(marches[i].id, int32_t(i));
 }
 
 // Marches of a delta into a held list through its index (every model). Short
@@ -603,11 +600,11 @@ template <class V> void build_index(const V& v, HeldIndex& at) {
 #endif
 // Inlined into apply_delta: as a call it costs every model ~15% of the march
 // update (callgrind, S scale).
-template <class Marches, class D>
-SLG_APPLY_INLINE void apply_march_delta(Marches& marches, FlatHeldIndexMap& index, const D& d) {
+template <class Marches, class Removed, class Changed>
+SLG_APPLY_INLINE void apply_march_delta(Marches&& marches, FlatHeldIndexMap& index, const Removed& removed, const Changed& changed) {
     constexpr std::size_t small_march_list = 16;
-    if (d.removed_marches.empty() || d.marches.empty() || marches.size() <= small_march_list) {
-        for (const auto& id : d.removed_marches) {
+    if (removed.empty() || changed.empty() || marches.size() <= small_march_list) {
+        for (const auto& id : removed) {
             const auto it = index.find(id);
             if (it == index.end()) continue;
             const int32_t pos = it->second, last = int32_t(marches.size()) - 1;
@@ -618,7 +615,7 @@ SLG_APPLY_INLINE void apply_march_delta(Marches& marches, FlatHeldIndexMap& inde
             marches.pop_back();
             index.erase(it);
         }
-        for (const auto& m : d.marches) {
+        for (const auto& m : changed) {
             const auto it = index.find(m.id);
             if (it != index.end()) copy_vmarch(marches[std::size_t(it->second)], m);
             else {
@@ -630,13 +627,13 @@ SLG_APPLY_INLINE void apply_march_delta(Marches& marches, FlatHeldIndexMap& inde
     }
     static thread_local std::vector<int32_t> vacant;
     vacant.clear();
-    for (const auto& id : d.removed_marches) {
+    for (const auto& id : removed) {
         if (const auto it = index.find(id); it != index.end()) {
             vacant.push_back(it->second);
             index.erase(it);
         }
     }
-    for (const auto& m : d.marches) {
+    for (const auto& m : changed) {
         const auto [it, inserted] = index.emplace(m.id, 0);
         if (!inserted) {
             copy_vmarch(marches[std::size_t(it->second)], m);
@@ -670,15 +667,16 @@ SLG_APPLY_INLINE void apply_march_delta(Marches& marches, FlatHeldIndexMap& inde
 // Apply a received delta to a held view (any model) through its index. A unit
 // that left is replaced by the last one (order is not kept); a changed one is
 // updated in place; a new one is appended. Tiles are updated at their place.
-template <class V, class D> void apply_delta(V& v, HeldIndex& at, const D& d) {
+template <class To, class V, class From, class D> void apply_delta(To& to, V& v, HeldIndex& at, From& from, const D& d) {
     v.request_id = d.request_id; v.tick = d.tick; v.x0 = d.x0; v.y0 = d.y0; v.x1 = d.x1; v.y1 = d.y1;
-    for (const auto& id : d.removed) {
+    auto&& units = to[v.units];
+    for (const auto& id : from[d.removed]) {
         const auto it = at.units.find(id);
         if (it == at.units.end()) continue;
-        const int32_t pos = it->second, last = int32_t(v.units.size()) - 1;
+        const int32_t pos = it->second, last = int32_t(units.size()) - 1;
         if (pos != last) {
-            auto& dst = v.units[std::size_t(pos)];
-            auto& src = v.units[std::size_t(last)];
+            auto& dst = units[std::size_t(pos)];
+            auto& src = units[std::size_t(last)];
             if constexpr (requires { dst = std::move(src); }) {
                 // Both are elements of the same held list and the last one is
                 // removed next: every model moves it into the vacant slot (the
@@ -686,26 +684,27 @@ template <class V, class D> void apply_delta(V& v, HeldIndex& at, const D& d) {
                 dst = std::move(src);
             } else {
                 static thread_local WorldUnit tmp;
-                copy_unit(tmp, src);
-                copy_unit(dst, tmp);
+                copy_unit(direct, tmp, to, src);
+                copy_unit(to, dst, direct, tmp);
             }
             at.units[dst.id] = pos;
         }
-        v.units.pop_back();
+        units.pop_back();
         at.units.erase(it);
     }
-    for (const auto& u : d.upserts) {
+    for (const auto& u : from[d.upserts]) {
         const auto it = at.units.find(u.id);
         if (it != at.units.end()) {
-            copy_unit(v.units[std::size_t(it->second)], u);
+            copy_unit(to, units[std::size_t(it->second)], from, u);
         } else {
-            at.units.emplace(u.id, int32_t(v.units.size()));
-            copy_unit(v.units.emplace_back(), u);
+            at.units.emplace(u.id, int32_t(units.size()));
+            copy_unit(to, units.emplace_back(), from, u);
         }
     }
-    apply_march_delta(v.marches, at.marches, d);
-    for (const auto& t : d.tiles) {
-        auto& dst = v.tiles[tile_pos(v, t.x, t.y)];
+    apply_march_delta(to[v.marches], at.marches, from[d.removed_marches], from[d.marches]);
+    auto&& tiles = to[v.tiles];
+    for (const auto& t : from[d.tiles]) {
+        auto& dst = tiles[tile_pos(v, t.x, t.y)];
         dst.terrain = t.terrain; dst.level = t.level; dst.owner = t.owner;
     }
 }
@@ -713,7 +712,7 @@ template <class V, class D> void apply_delta(V& v, HeldIndex& at, const D& d) {
 // ---- the driver ---------------------------------------------------------------
 //
 // What a runner provides per case (Ops):
-//   std::size_t snap_encode(auto fill)       fill(message), then encode it; returns the size
+//   std::size_t snap_encode(auto fill)       fill(in, message), then encode it; returns the size
 //   std::string_view snap_wire()             its bytes
 //   void snap_recv(int c)                    receive them into the view of client c. The views behind those of the clients
 //                                            are those of the warm devices
@@ -721,7 +720,7 @@ template <class V, class D> void apply_delta(V& v, HeldIndex& at, const D& d) {
 //   std::size_t delta_encode(auto fill)      the same for a change
 //   std::string_view delta_wire()
 //   void delta_recv(std::string_view)        receive the change into an object that is reused
-//   const auto& delta()                      that object
+//   const auto& delta()                      that object, as one that is held
 
 struct ViewKeys {
     std::string pull, delta;   // the prefixes: EB, UP
@@ -759,10 +758,10 @@ struct ViewSession {
 template <class Ops> void run_view_case(ViewSession& s, Ops& ops, const ViewKeys& k, int cycle, CycleStats& st) {
     MapWorld& w = s.world;
     const ViewScale& vs = w.scale();
-    const auto query = [](const auto& view) { return query_view(view); };
+    const auto query = [](auto& in, const auto& view) { return query_view(in, view); };
     const auto pull = [&](int c, int64_t request_id) {
         const ViewRect rect = w.rect(c);
-        ops.snap_encode([&](auto& v) { fill_view(v, w, rect, s.query, request_id, w.tick_no()); });
+        ops.snap_encode([&](auto& to, auto& v) { fill_view(to, v, w, rect, s.query, request_id, w.tick_no()); });
     };
     if (s.browse) {
         for (int r = 0; r < vs.rounds; ++r) {
@@ -797,11 +796,13 @@ template <class Ops> void run_view_case(ViewSession& s, Ops& ops, const ViewKeys
             s.query.run(w, w.rect(c));
             pull(c, 0);
             ops.snap_recv(slot);
-            change(ops.held(slot), [](auto& view) {
-                view.units.reserve(view.units.size() * 3 / 2 + 16);
-                view.marches.reserve(view.marches.size() * 3 / 2 + 16);
+            change(ops.held(slot), [](auto& in, auto& view) {
+                auto&& units = in[view.units];
+                auto&& marches = in[view.marches];
+                units.reserve(units.size() * 3 / 2 + 16);
+                marches.reserve(marches.size() * 3 / 2 + 16);
             });
-            look_at(ops.held(slot), [&](const auto& view) { build_index(view, s.index[std::size_t(slot)]); });
+            look_at(ops.held(slot), [&](auto& in, const auto& view) { build_index(in, view, s.index[std::size_t(slot)]); });
         };
         for (int c = 0; c < vs.clients; ++c) { s.tracker.plan(w, c, w.rect(c), s.plan); first(c, c); }
         for (int d = 0; d < devices; ++d) first(d, vs.clients + d);
@@ -811,7 +812,9 @@ template <class Ops> void run_view_case(ViewSession& s, Ops& ops, const ViewKeys
     replay.assign(std::size_t(devices), {});
     static thread_local WireLog sent;
     const auto apply = [&](int slot) {
-        change(ops.held(slot), [&](auto& view) { apply_delta(view, s.index[std::size_t(slot)], ops.delta()); });
+        look_at(ops.delta(), [&](auto& from, const auto& delta) {
+            change(ops.held(slot), [&](auto& to, auto& view) { apply_delta(to, view, s.index[std::size_t(slot)], from, delta); });
+        });
     };
     for (int r = 0; r < vs.rounds; ++r) {
         w.tick();
@@ -821,7 +824,7 @@ template <class Ops> void run_view_case(ViewSession& s, Ops& ops, const ViewKeys
             const ViewRect rect = w.rect(c);
             s.tracker.plan(w, c, rect, s.plan);
             if (s.plan.empty()) continue;   // nothing changed in this view, so nothing is sent
-            timed(st, k.usend, [&] { ops.delta_encode([&](auto& d) { fill_delta(d, w, rect, s.plan, base + c); }); });
+            timed(st, k.usend, [&] { ops.delta_encode([&](auto& to, auto& d) { fill_delta(to, d, w, rect, s.plan, base + c); }); });
             timed(st, k.urecv, [&] { ops.delta_recv(ops.delta_wire()); });
             timed(st, k.uapply, [&] { apply(c); });
             st.read_sum += look_at(ops.held(c), query);

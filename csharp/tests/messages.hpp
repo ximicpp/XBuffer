@@ -34,8 +34,13 @@ struct Mark {
     std::uint8_t more;
 };
 
-// Without containers: C# values.
-struct Item {
+struct Cell {
+    std::int16_t x;
+    std::int16_t y;
+};
+
+// Without containers and optionals: a C# value.
+struct Shot {
     std::uint32_t id;
     std::uint16_t count = 1;
     bool locked;
@@ -43,12 +48,21 @@ struct Item {
     std::array<std::int32_t, 3> rolls;
     std::array<Pos, 2> path;
     std::array<std::array<std::int16_t, 3>, 2> table;
-    XOptional<std::int32_t> price;
-    XOptional<Mode> last;
     Mark mark{.kind = 7, .is = 0, .more = 0};
     std::array<bool, 2> seen;
     std::array<char, 5> code;
-    XSpare<11> spare;
+    XSpare<5> spare;
+};
+// The other records are views.
+struct Item {
+    std::uint32_t id;
+    std::uint16_t count = 1;
+    bool locked;
+    std::byte star;
+    XOptional<std::int32_t> price;
+    XOptional<Mode> last;
+    Mark mark{.kind = 7, .is = 0, .more = 0};
+    XSpare<10> spare;
 };
 struct Hero {
     std::uint32_t id;
@@ -81,6 +95,7 @@ struct Kitchen {
     Level level;
     Pos pos;
     Item item;
+    Shot shot;
     Mark mark;
     std::array<bool, 4> switches;
     Hero hero;
@@ -98,6 +113,7 @@ struct Kitchen {
     XVector<char> letters;
     XVector<bool> bits;
     XVector<Mode> modes;
+    XVector<Shot> shots;
     XVector<Item> items;
     XVector<XOptional<std::int32_t>> maybes;
     XVector<std::array<std::int32_t, 3>> triples;
@@ -108,7 +124,7 @@ struct Kitchen {
     XMap<std::uint8_t, double> weights;
     XMap<std::int64_t, std::uint16_t> ledger;
     XMap<std::uint64_t, bool> guids;
-    XMap<Level, Item> by_level;
+    XMap<Level, Shot> by_level;
     XMap<std::uint32_t, Hero> by_id;
     XMap<std::int16_t, XVector<std::int64_t>> groups;
     XMap<std::int8_t, XString> small;
@@ -116,7 +132,9 @@ struct Kitchen {
     XMap<XString, std::int64_t> totals;
     XMap<XString, Hero> by_name;
     XMap<XString, XString> aliases;
-    XSpare<20> spare;
+    XMap<Cell, std::int32_t> cells;
+    XMap<Cell, Hero> areas;
+    XSpare<16> spare;
 };
 
 // Two versions of one message, with a record in them that has two versions as well: C# gets the later ones.
@@ -145,10 +163,16 @@ struct Profile2 {
 };
 
 // A message of a server, with padding.
+struct Loose {
+    std::uint8_t kind;
+    std::uint32_t count = 3;
+};
 struct Report {
     std::uint8_t kind;
     std::uint64_t time;
     XVector<Mark> marks;
+    XVector<Loose> loose;
+    XMap<std::uint32_t, Loose> by_id;
 };
 
 // A message without containers.
@@ -162,17 +186,20 @@ struct Tick {
 
 XBUFFER_RECORD(kitchen::Pos, x, y)
 XBUFFER_RECORD(kitchen::Mark, kind, is, more)
-XBUFFER_RECORD(kitchen::Item, id, count, locked, star, rolls, path, table, price, last, mark, seen, code, spare)
+XBUFFER_RECORD(kitchen::Cell, x, y)
+XBUFFER_RECORD(kitchen::Shot, id, count, locked, star, rolls, path, table, mark, seen, code, spare)
+XBUFFER_RECORD(kitchen::Item, id, count, locked, star, price, last, mark, spare)
 XBUFFER_RECORD(kitchen::Hero, id, alive, initials, name, bag, power, marks, spare)
 XBUFFER_RECORD(kitchen::Kitchen, i8, u8, i16, u16, old, i32, u32, i64, u64, f32, region, f64, flag, letter, raw, mode, level, pos,
-               item, mark, switches, hero, pair, maybe_hero, maybe, maybe_pos, maybe_name, title, tags, quad, path, scores, doubles,
-               letters, bits, modes, items, maybes, triples, lines, grid, heroes, quests, weights, ledger, guids, by_level, by_id,
-               groups, small, stats, totals, by_name, aliases, spare)
+               item, shot, mark, switches, hero, pair, maybe_hero, maybe, maybe_pos, maybe_name, title, tags, quad, path, scores,
+               doubles, letters, bits, modes, shots, items, maybes, triples, lines, grid, heroes, quests, weights, ledger, guids,
+               by_level, by_id, groups, small, stats, totals, by_name, aliases, cells, areas, spare)
 XBUFFER_RECORD(kitchen::Badge1, id, spare)
 XBUFFER_RECORD(kitchen::Badge2, id, color, spare)
 XBUFFER_RECORD(kitchen::Profile1, id, name, badge, spare)
 XBUFFER_RECORD(kitchen::Profile2, id, name, badge, rank, vip, spare)
-XBUFFER_RECORD(kitchen::Report, kind, time, marks)
+XBUFFER_RECORD(kitchen::Loose, kind, count)
+XBUFFER_RECORD(kitchen::Report, kind, time, marks, loose, by_id)
 XBUFFER_RECORD(kitchen::Tick, frame, paused, spare)
 XBUFFER_CLIENT_MESSAGE(kitchen::Kitchen, "kitchen.Kitchen")
 XBUFFER_MESSAGE(kitchen::Profile1, "kitchen.Profile")
