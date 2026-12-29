@@ -11,8 +11,10 @@
 #include <xbuffer/status.hpp>
 #include <xbuffer/walk.hpp>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <utility>
 
@@ -218,6 +220,23 @@ XBUFFER_INLINE std::uint32_t pack_message(Target& target) noexcept {
 // What is written at most: pack() never writes more than there is.
 XBUFFER_INLINE std::size_t pack_bound(const Space& space) noexcept { return std::size_t{space.end} + COPY_SLACK; }
 
+// A program that packs and never calls tidy(), borrow() or next() keeps all that is dead. A debug build says so once.
+constexpr std::uint32_t MIN_BYTES_TO_SAY = 16384;
+XBUFFER_COLD void say_untidy() noexcept {
+    static std::atomic<bool> said{false};
+    if (!said.exchange(true, std::memory_order_relaxed)) {
+        std::fputs("XBuffer: pack() writes less than a quarter of a message, the rest is not in use: call tidy() after each round of changes\n",
+                   stderr);
+    }
+}
+XBUFFER_INLINE void look_at_pack([[maybe_unused]] const Space& space, [[maybe_unused]] std::uint32_t used) noexcept {
+    if constexpr (XBUFFER_DEBUG != 0) {
+        if (space.end >= MIN_BYTES_TO_SAY && used < space.end / 4) {
+            say_untidy();
+        }
+    }
+}
+
 // Into a string or a vector of the program, which can throw when it takes memory.
 template <class Bytes>
 XBUFFER_NOINLINE void make_size(Bytes& out, std::size_t bytes) {
@@ -243,6 +262,7 @@ XErrc pack_to(const Space& space, Bytes& out) {
                       return reinterpret_cast<std::byte*>(it.data());
                   }};
     const std::uint32_t used = pack_message<TABLE>(target);
+    look_at_pack(space, used);
     if (out.size() != used) {
         out.resize(used);
     }
@@ -255,6 +275,7 @@ XWire pack_into(const Space& space, std::byte* out, std::size_t bytes) noexcept 
     }
     Target target{space.windows, out, out + bytes, nullptr, 0, nullptr};
     const std::uint32_t used = pack_message<TABLE>(target);
+    look_at_pack(space, used);
     return XWire(XBytes(out, used), used <= space.limit ? XErrc::ok : XErrc::over_limit);
 }
 

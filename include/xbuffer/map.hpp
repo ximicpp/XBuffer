@@ -229,6 +229,7 @@ private:
 
 template <class K, class V>
 XBUFFER_INLINE XMapView<K, V> XConstSpace::operator[](const XMap<K, V>& map) const noexcept {
+    image::look_at(mSpace, &map, &image::CONTENTS_OF<XMap<K, V>>);
     return {*mWindows, image::handle_of(map)};
 }
 template <class K, class V>
@@ -261,6 +262,7 @@ XBUFFER_INLINE bool XMapView<K, V>::empty() const noexcept {
 
 template <class K, class V>
 XBUFFER_INLINE XMapAccess<K, V> XSpace::operator[](XMap<K, V>& map) noexcept {
+    image::look_at(&mSpace, &map, &image::CONTENTS_OF<XMap<K, V>>);
     return {mSpace, image::handle_of(map)};
 }
 template <class K, class V>

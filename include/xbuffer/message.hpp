@@ -26,7 +26,7 @@ namespace xbuffer::image {
 // An empty one, which has no memory: `first` leads to the constant T{} of the type.
 void set_up(Space& space, const Table& table, std::size_t limit, const MemoryFunctions& memory = HEAP) noexcept;
 void tear_down(Space& space) noexcept;
-// `to` has been torn down, or never had memory. `from` is empty then and keeps its limit.
+// `to` gives up what it had. `from` is empty then and keeps its limit.
 void take_over(Space& to, Space& from) noexcept;
 
 XBUFFER_INLINE bool has_memory(const Space& space) noexcept { return space.room != 0; }
@@ -168,6 +168,10 @@ XBUFFER_INLINE void show_empty(Space& space) noexcept {
     space.pieces = nullptr;
     space.owned = nullptr;
     set_enter(space, EMPTY_BUFFER);
+    if (space.ledger != nullptr) [[unlikely]] {
+        space.ledger->calls->forgets(*space.ledger);
+        space.ledger->calls->moves(*space.ledger, space);
+    }
 }
 XBUFFER_INLINE void set_up(Space& space, const Table& table, std::size_t limit, const MemoryFunctions& memory) noexcept {
     space.table = &table;
@@ -177,7 +181,7 @@ XBUFFER_INLINE void set_up(Space& space, const Table& table, std::size_t limit, 
     space.stamp = space.current = Stamp{1};
     space.version = SHARED_VERSION;
     space.watchers = nullptr;
-    space.ledger = nullptr;
+    space.ledger = nullptr;   // before show_empty()
     space.drops = &dropped;
     space.drops_seen = 0;
     show_empty(space);
@@ -195,16 +199,20 @@ XBUFFER_INLINE void tear_down(Space& space) noexcept {
         fail_held();
     }
     if (space.ledger != nullptr) [[unlikely]] {
-        space.ledger->calls->ends(*space.ledger);
+        space.ledger->calls->settles(*space.ledger, space);
+        space.ledger->calls->ends(*std::exchange(space.ledger, nullptr));
     }
     if (has_memory(space)) {
         give_back_all(space);
     }
 }
 XBUFFER_NOINLINE void take_over(Space& to, Space& from) noexcept {
-    if (is_held(from)) {
+    if (is_held(from) || is_held(to)) {
         fail_held();
     }
+    end_references(from);
+    end_references(to);
+    give_back_all(to);
     if (from.chains != Chains{0}) {
         std::memcpy(to.heads, from.heads, sizeof(to.heads));
     }
@@ -227,9 +235,9 @@ XBUFFER_NOINLINE void take_over(Space& to, Space& from) noexcept {
     to.drops = from.drops;
     set_enter(to, enter_of(from));
     show_empty(from);
-    end_references(from);
-    end_references(to);
+    forget_blocks_of(to);
     show_windows(to);
+    move_memory(to);
 }
 
 XBUFFER_NOINLINE bool take_first_memory(Space& space) noexcept {
@@ -267,15 +275,23 @@ XBUFFER_INLINE void begin_with(Space& space, std::uint32_t used, std::uint32_t d
     space.careful &= ~FOLLOWS;
     space.change = space.base = next_change();
     set_enter(space, FREE_TO_CHANGE);
-    if (space.ledger != nullptr) [[unlikely]] {
-        space.ledger->calls->forgets(*space.ledger);
-    }
+    forget_blocks_of(space);
 }
 // Memory for a message of this size that replaces the content: what the buffer has, or new one. False: there is none, and nothing
 // has changed.
 XBUFFER_INLINE bool provide(Space& space, std::uint32_t bytes) noexcept {
     const std::uint32_t room = space.pieces != nullptr ? std::uint32_t{space.pieces->first_room} : std::uint32_t{space.room};
-    if (bytes <= room && space.ledger == nullptr) [[likely]] {
+    if (space.ledger != nullptr) [[unlikely]] {
+        forget_blocks_of(space);
+        if (bytes <= room) {   // other memory all the same, see move_memory()
+            if (void* const owned = memory_for(space, room)) {
+                give_back_all(space);
+                use_memory(space, owned, room, bytes);
+                return true;
+            }
+        }
+    }
+    if (bytes <= room) [[likely]] {
         if (space.pieces != nullptr) [[unlikely]] {
             give_back_pieces(space);
         }
@@ -326,6 +342,7 @@ XBUFFER_NOINLINE XErrc reserve(Space& space, std::size_t bytes) noexcept {
         return XErrc::ok;
     }
     if (space.pieces == nullptr && room <= space.room) {
+        move_memory(space);
         return XErrc::ok;
     }
     return join(space, std::max<std::uint32_t>(room, space.end)) ? XErrc::ok : XErrc::no_memory;
@@ -425,11 +442,7 @@ XBUFFER_NOINLINE bool count_drops(Space& space) noexcept {
     space.dead = space.end - in_use;
     return is_clean(space) && in_use != known;
 }
-XBUFFER_NOINLINE XErrc tidy(Space& space, For whom) noexcept {
-    if (is_held(space)) {
-        return XErrc::busy;
-    }
-    end_references(space);
+XBUFFER_INLINE XErrc tidy_up(Space& space, For whom) noexcept {
     if (has_memory(space)) {
         const bool from_unmarked = is_clean(space) && (object_at<Header>(space.windows.first)->flags & CLEAN) == 0;
         // What came with a delta keeps its header, for the next one changes that too. A delta can come from a program without the
@@ -448,6 +461,18 @@ XBUFFER_NOINLINE XErrc tidy(Space& space, For whom) noexcept {
         }
     }
     return space.end <= space.limit ? XErrc::ok : XErrc::over_limit;
+}
+XBUFFER_NOINLINE XErrc tidy(Space& space, For whom) noexcept {
+    if (is_held(space)) {
+        return XErrc::busy;
+    }
+    end_references(space);
+    const void* const before = space.owned;
+    const XErrc result = tidy_up(space, whom);
+    if (space.owned == before) {
+        move_memory(space);
+    }
+    return result;
 }
 
 XBUFFER_NOINLINE XErrc prepare_to_borrow(Space& space, For whom) noexcept {
@@ -534,7 +559,6 @@ XBUFFER_NOINLINE XErrc hand_over(Space& from, Space& to) noexcept {
         return XErrc::no_memory;
     }
     const std::uint32_t limit = to.limit;
-    give_back_all(to);
     take_over(to, from);
     to.limit = limit;
     return XErrc::ok;
@@ -580,6 +604,7 @@ XBUFFER_NOINLINE XErrc prepare(Space& memory, Space& reuse, std::size_t bytes) n
     if (bytes > memory.limit) {
         return XErrc::over_limit;
     }
+    end_references(reuse);
     if (!provide(reuse, std::max(static_cast<std::uint32_t>(round_up(bytes)), start_of_blocks(reuse)))) {
         return XErrc::no_memory;
     }
@@ -611,9 +636,12 @@ XBUFFER_NOINLINE XErrc open_image(Space& space, std::uint32_t used, std::byte*& 
     if (!has_memory(space) && !take_first_memory(space)) {
         return XErrc::no_memory;
     }
-    if ((space.pieces != nullptr || used > space.room) && !join(space, with_room(std::max<std::uint32_t>(used, space.end)))) {
+    if (space.pieces == nullptr && used <= space.room) {
+        move_memory(space);
+    } else if (!join(space, with_room(std::max<std::uint32_t>(used, space.end)))) {
         return XErrc::no_memory;
     }
+    forget_blocks_of(space);
     image = space.windows.first;
     open(image, space.room);
     if (used > space.end) {
@@ -634,10 +662,11 @@ XBUFFER_NOINLINE XErrc hold(Space& space, Held& held) noexcept {
     if (is_held(space)) {
         return XErrc::busy;
     }
+    end_references(space);
     if (has_memory(space) ? space.pieces != nullptr && !join(space, with_room(space.end)) : !take_first_memory(space)) {
         return XErrc::no_memory;
     }
-    end_references(space);
+    move_memory(space);
     held = {space.end, space.dead, space.lowest, space.chains, space.change, space.base, enter_of(space)};
     space.careful |= IS_HELD;
     space.lowest = space.end;
@@ -654,8 +683,10 @@ XBUFFER_NOINLINE void keep(Space& space, const Held& held) noexcept {
     if (enter_of(space) == HELD) {
         set_enter(space, held.enter);
     }
+    move_memory(space);
 }
 XBUFFER_NOINLINE void go_back(Space& space, const Held& held) noexcept {
+    forget_blocks_of(space);
     end_references(space);
     if (space.pieces != nullptr) {
         give_back_pieces(space);
@@ -668,9 +699,7 @@ XBUFFER_NOINLINE void go_back(Space& space, const Held& held) noexcept {
     space.change = held.change;
     space.base = held.base;
     set_enter(space, held.enter);
-    if (space.ledger != nullptr) [[unlikely]] {
-        space.ledger->calls->forgets(*space.ledger);
-    }
+    move_memory(space);
 }
 
 }  // namespace xbuffer::image

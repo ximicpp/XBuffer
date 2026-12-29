@@ -133,6 +133,7 @@ private:
 
 template <class T>
 XBUFFER_INLINE XOptionalAccess<T> XSpace::operator[](XOptional<T>& optional) noexcept {
+    image::look_at(&mSpace, &optional);
     return {mSpace, optional};
 }
 

@@ -155,10 +155,12 @@ private:
 
 template <class T>
 XBUFFER_INLINE XVectorAccess<T> XSpace::operator[](XVector<T>& list) noexcept {
+    image::look_at(&mSpace, &list, &image::CONTENTS_OF<XVector<T>>);
     return {mSpace, image::handle_of(list)};
 }
 template <class T>
 XBUFFER_INLINE const std::span<const T> XConstSpace::operator[](const XVector<T>& list) const noexcept {
+    image::look_at(mSpace, &list, &image::CONTENTS_OF<XVector<T>>);
     const image::Handle& handle = image::handle_of(list);
     return {image::object_at<T>(static_cast<const std::byte*>(image::content_of(*mWindows, handle))), handle.size};
 }

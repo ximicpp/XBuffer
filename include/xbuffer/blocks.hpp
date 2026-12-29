@@ -62,6 +62,15 @@ XBUFFER_INLINE void show_windows(Space& space) noexcept {
     space.stamp = plain ? space.current : Stamp{0};
     space.windows.room_first = plain && space.room != 0 ? space.windows.first_units : Units{0};
     space.room_last = plain ? space.windows.last_units : Units{0};
+    if (space.ledger != nullptr) [[unlikely]] {
+        space.ledger->calls->moves(*space.ledger, space);
+    }
+}
+XBUFFER_INLINE void give_back(Space& space, void* memory, std::size_t bytes) noexcept {
+    if (space.ledger != nullptr) [[unlikely]] {
+        return space.ledger->calls->keeps(*space.ledger, *space.memory, memory, bytes);
+    }
+    space.memory->give_back(memory);
 }
 // `owned` is the only piece, with this room for a message, of which there are `end` bytes. All before has been given back.
 XBUFFER_INLINE void use_memory(Space& space, void* owned, std::uint32_t room, std::uint32_t end) noexcept {
@@ -78,9 +87,14 @@ XBUFFER_INLINE void use_memory(Space& space, void* owned, std::uint32_t room, st
 XBUFFER_NOINLINE void give_back_pieces(Space& space) noexcept {
     std::uint32_t room = space.room;
     while (Piece* const piece = space.pieces) {
-        room = piece->first_room;
+        const std::size_t bytes = sizeof(Piece) + std::size_t{room - piece->from} + COPY_SLACK;
+        room = piece->from;
         space.pieces = piece->before;
-        space.memory->give_back(piece);
+        if (space.pieces == nullptr) {
+            room = piece->first_room;
+        }
+        open(piece, bytes);
+        give_back(space, piece, bytes);
     }
     space.windows.last = nullptr;
     space.windows.last_from = space.windows.last_units = Units{0};
@@ -143,7 +157,7 @@ inline constexpr std::uint32_t MIN_BYTES_TO_REMAP = 64u << 10;
 XBUFFER_NOINLINE bool lengthen_piece(Space& space, std::uint32_t bytes) noexcept {
     Piece* const piece = space.pieces;
     const std::uint32_t from = piece->from;
-    if (XBUFFER_DEBUG != 0 || space.careful != 0 || bytes > MAX_USED - from) {
+    if (space.careful != 0 || bytes > MAX_USED - from) {
         return false;
     }
     const std::uint32_t room = std::min(static_cast<std::uint32_t>(round_up(bytes + bytes / 2)), MAX_USED - from);
@@ -183,8 +197,9 @@ XBUFFER_INLINE void* memory_for(const Space& space, std::uint32_t room) noexcept
 // The memory of a message that is somewhere else now, or not needed. The pieces are gone already.
 XBUFFER_INLINE void give_back_memory(Space& space) noexcept {
     if (space.owned != nullptr) {
-        open(space.owned, std::size_t{space.room} + MESSAGE_EXTRA);
-        space.memory->give_back(std::exchange(space.owned, nullptr));
+        const std::size_t bytes = std::size_t{space.room} + MESSAGE_EXTRA;
+        open(space.owned, bytes);
+        give_back(space, std::exchange(space.owned, nullptr), bytes);
     }
 }
 
@@ -240,6 +255,17 @@ XBUFFER_NOINLINE bool join(Space& space, std::uint32_t room) noexcept {
     give_back_memory(space);
     use_memory(space, owned, room, used);
     return true;
+}
+// Whoever goes on with a reference that has ended finds other bytes there, if there is a ledger.
+XBUFFER_INLINE void move_memory(Space& space) noexcept {
+    if (space.ledger != nullptr && space.room != 0) [[unlikely]] {
+        static_cast<void>(join(space, space.room));
+    }
+}
+XBUFFER_INLINE void forget_blocks_of(Space& space) noexcept {
+    if (space.ledger != nullptr) [[unlikely]] {
+        space.ledger->calls->forgets(*space.ledger);
+    }
 }
 
 // ---------------------------------------------------------------- blocks
@@ -328,10 +354,14 @@ XBUFFER_NOINLINE std::uint32_t take_slowly(Space& space, std::uint32_t bytes) {
     }
     return found;
 }
+void give_untold(Space& space, std::uint32_t offset, std::uint32_t bytes) noexcept;
 XBUFFER_NOINLINE void give_slowly(Space& space, std::uint32_t offset, std::uint32_t bytes) noexcept {
-    if ((space.careful & IS_TOLD) != 0 && tell_gives(space, offset, bytes)) {
-        return;
+    if ((space.careful & IS_TOLD) == 0 || !tell_gives(space, offset, bytes)) {
+        give_untold(space, offset, bytes);
     }
+}
+// A block that whoever kept it for a while does not need any more.
+XBUFFER_NOINLINE void give_untold(Space& space, std::uint32_t offset, std::uint32_t bytes) noexcept {
     if ((space.careful & IS_CLEAN) != 0) {
         std::memset(at(space.windows, offset), 0, bytes);
     }
@@ -346,7 +376,7 @@ XBUFFER_NOINLINE void give_slowly(Space& space, std::uint32_t offset, std::uint3
 }
 // The last block, which begins here, grows from `before` bytes to `bytes` where it is. False: it cannot.
 XBUFFER_INLINE bool extend_block(Space& space, std::uint32_t offset, std::uint32_t before, std::uint32_t bytes) noexcept {
-    if (offset + before != space.end || offset < space.lowest) {
+    if (offset + before != space.end || offset < space.lowest || space.ledger != nullptr) {   // a ledger finds who uses the old place
         return false;
     }
     if (bytes - before > space.room - space.end) {
@@ -376,6 +406,9 @@ XBUFFER_INLINE void shorten_block(Space& space, std::uint32_t offset, std::uint3
 // ---------------------------------------------------------------- references, and who watches them
 
 XBUFFER_INLINE void end_references(Space& space) noexcept {
+    if (space.ledger != nullptr) [[unlikely]] {
+        space.ledger->calls->settles(*space.ledger, space);
+    }
     const std::uint32_t next = static_cast<std::uint32_t>(space.current) + 1;
     space.current = static_cast<Stamp>(next != 0 ? next : 1);
     space.stamp = space.watchers == nullptr ? space.current : Stamp{0};

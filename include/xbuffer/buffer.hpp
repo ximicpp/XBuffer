@@ -22,6 +22,9 @@
 #pragma once
 
 #include <xbuffer/content.hpp>
+#if XBUFFER_DEBUG
+#include <xbuffer/debug.hpp>
+#endif
 #include <xbuffer/layout.hpp>
 #include <xbuffer/message.hpp>
 #include <xbuffer/pack.hpp>
@@ -51,6 +54,7 @@ public:
     // The root. An empty buffer that is not constant takes its memory now; what a constant one gave before is T{} and stays so.
     XBUFFER_INLINE T* operator->() { return &**this; }
     XBUFFER_INLINE T& operator*() {
+        image::start_checks(image::space_of(*this));
         image::enter(image::space_of(*this));
         return *image::object_at<T>(image::space_of(*this).windows.first + sizeof(image::Header));
     }
@@ -83,6 +87,7 @@ public:
 
     // The limit stays.
     XStatus copy_from(const XBuffer& other) noexcept {
+        image::start_checks(image::space_of(*this));
         return image::copy_message(image::space_of(*this), image::space_of(other));
     }
     XStatus clear() noexcept { return image::clear(image::space_of(*this)); }   // the content is T{}; the memory stays
@@ -102,11 +107,13 @@ public:
 inline XSpace::XSpace(const image::Table& table, std::size_t limit) noexcept { image::set_up(mSpace, table, limit); }
 inline XSpace::XSpace(XSpace&& other) noexcept {
     image::set_up(mSpace, *other.mSpace.table, 0);
+    if (other.mSpace.ledger != nullptr) {
+        image::start_checks(mSpace);
+    }
     image::take_over(mSpace, other.mSpace);
 }
 inline XSpace& XSpace::operator=(XSpace&& other) noexcept {
     if (this != &other) {
-        image::tear_down(mSpace);
         image::take_over(mSpace, other.mSpace);
     }
     return *this;
@@ -115,6 +122,8 @@ inline XSpace::~XSpace() { image::tear_down(mSpace); }
 
 template <class T>
 void XSpace::copy(T& to, XConstSpace source, const T& from) {
+    image::look_at(&mSpace, &to);
+    image::look_at(image::Inside::space_of(source), &from);
     if constexpr (image::IS_PLAIN<T>) {
         to = from;
     } else {
