@@ -193,9 +193,11 @@ A 32-bit host has the same fields, with 4 bytes for each address.
 of a build: `version` stands for all of it, for both sides change the ends, chains and limits behind the fields above as well.
 
 **Pieces.** The first piece holds the message. When it is full, a new piece continues the offsets; no block is moved and no
-reference ends. A new piece is as large as twice the message so far, or as the block that needs it plus 1 KB. `borrow()` puts
-all pieces into one memory, for which no handle changes, and leaves an eighth of room, at least 256 bytes; the next round of the
-same message then stays in one piece.
+reference ends. A new piece is as large as twice the message so far, as four times a message below 16 KB plus twice the block,
+or as the block plus 1 KB, whichever is most. `borrow()` puts all pieces into one memory, for which no handle changes, and
+leaves an eighth of room, at least 256 bytes; the next round of the same message then stays in one piece. If the last piece is
+large enough for all, it becomes this memory, and the heap takes back what is too much of it: a new object then needs no third
+memory for its first message.
 
 A list of 64 KB or more that lies alone in the last piece grows with `realloc()`, which moves pages and copies nothing; without
 it `small.grow_100k` takes 1.4 of 2.x, with it 0.1. A shorter one is copied, and its old piece stays until all references end.
@@ -219,8 +221,10 @@ of 2.x to fill and send, with it 0.97.
 **Blocks.** A block comes from the chain of dead blocks of its size, or from the end. Chains: one for each size up to 256 bytes,
 then one for each factor of 4, of which the first 8 blocks are looked at. Their heads live in the buffer object and the links in the dead blocks, neither is in
 the format; a message that arrives has no chains, and its dead bytes come back with the next tidying. The last block goes back
-to the end. A list or a map that is the last block grows where it is. In messages for players a block with room is filled with
-zeros when it is taken, and a dead one as soon as it is dead, so that no form contains old content.
+to the end. A list or a map that is the last block grows where it is. In messages for players a dead block is filled with zeros,
+so that no form contains old content. What lies behind the end can hold anything in every message: whoever takes it clears it,
+and a block at the end that is given back is not cleared, only the end moves. What is below a record or a list is given back from
+the last block to the first, so a program that fills it again gets the same block for the same field, and a delta has less to say.
 
 **Tidying** lays the content out again without dead blocks. Blocks of 64 bytes or more that had room keep some: an eighth of
 their content at least, half of it at most, from 4 KB on all of it.
@@ -253,8 +257,8 @@ changes stay in the first piece. Without it renaming a tenth of 1,000 units cost
 time, and the memory of a received object is 0.90 of 2.x, of a small one 0.71, of a small character that has grown 1.03.
 
 **Zeros.** In messages for players everything that is no longer content is zeroed at once, as
-[API.md](API.md#messages-exchanged-with-players) says: dead blocks, removed elements, the tail of a shortened text, the value
-that a map has given up, and room when it is taken. A message with dropped records is tidied before its bytes go anywhere; if
+[API.md](API.md#messages-exchanged-with-players) says: dead blocks, removed elements, the tail of a shortened text and the value
+that a map has given up. Room is zeroed when it is taken, up to 128 bytes with a few stores. A message with dropped records is tidied before its bytes go anywhere; if
 there is no memory for that, it is not given out, also not by the next call.
 
 In all other messages nobody clears new room, unlike on `rewrite/core`: it would cost 4 to 7% where messages are filled
@@ -277,10 +281,13 @@ All of them were measured, and none is obvious from the source:
   times as slow. The same for a `Room`.
 - The slow way of a push must be a call that finishes the push. If it comes back into the fast way, the compiler keeps `size`
   and the address in memory instead of registers.
-- Fields of the buffer have types that no field of a program has (`char32_t` and enums), or every write
+- Fields of the buffer have types that no field of a program has (the class `Own` and enums), or every write
   into the message makes the compiler read them again.
 - What is rare goes into one function that is not inlined, and the usual way ends with a jump into it, so that it saves no
-  registers.
+  registers. That function too ends with its `memset`: one that comes back costs six registers.
+- What is not usual is one number in the buffer, `careful`: a transaction is open, somebody is told of blocks, the message is for
+  players. The usual way asks once. Messages for players take it too and only clear what they give back.
+- GCC makes `rep stos`, 10 ns, of a short `memset` in a branch that it takes for rare. Two overlapping stores of 16 bytes are 0.2.
 - Two fields of 8 bytes that are read together must not stand side by side if one was written a moment before: GCC reads both
   with one load of 16.
 - What lies between the first and the last piece takes 4 times as long to change, so a small message gets a second piece that is
@@ -355,7 +362,9 @@ Constant access does not look and stays free for any number of threads.
 
 `enter` is read and written as a relaxed atomic.
 
-**Two change numbers.** A buffer has two, both unique in the process, for two questions:
+**Two change numbers.** A buffer has two, both unique in the process, for two questions. They are given in
+[ext/changes.hpp](../include/xbuffer/ext/changes.hpp), when a sender or a receiver of deltas asks for them; until then a buffer
+has 0, and a program without deltas pays nothing:
 
 | | Whose question | A new one comes from |
 | --- | --- | --- |
@@ -376,7 +385,7 @@ Constant access does not look and stays free for any number of threads.
 
 ### States
 
-`busy` changes nothing.
+`busy` changes nothing. `load()` inspects the message first, so it reports a damaged one also in a buffer that is busy.
 
 | State | Root to change, `buffer[...]` | Constant root, `view` | `borrow`, `next`, `tidy` | `pack` | `transact` | `load` `commit` `prepare` `apply` `copy_from` `clear` `reserve` | Moved, swapped | Destroyed |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |

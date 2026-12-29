@@ -204,7 +204,7 @@ public:
     XBUFFER_INLINE iterator find(key_argument key) const noexcept { return iterator::find(mSpace.windows, *mHandle, key); }
     bool contains(key_argument key) const noexcept { return search(key).found; }
     // Was there an entry?
-    bool erase(key_argument key) const noexcept {
+    inline bool erase(key_argument key) const noexcept {
         const image::Found place = search(key);
         if (place.found) {
             image::erase_entry(mSpace, *mHandle, contents(), place.index);
@@ -234,7 +234,7 @@ private:
     XBUFFER_INLINE static bool comes_last(const std::byte* keys, std::uint32_t size, key_argument key) noexcept {
         return size == 0 || image::load<K>(keys + (std::size_t{size} - 1) * sizeof(K)) < key;
     }
-    static V& new_value(image::Space& space, image::Handle& handle, std::uint32_t index, key_argument key) {
+    static inline V& new_value(image::Space& space, image::Handle& handle, std::uint32_t index, key_argument key) {
         return *::new (static_cast<void*>(image::insert_entry(space, handle, contents(), index, image::new_key<K>(key)))) V{};
     }
 

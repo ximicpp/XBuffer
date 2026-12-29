@@ -120,7 +120,8 @@ public:
         requires image::Takes<T, std::iter_reference_t<I>>
     T* insert(const T* at, I first, S last) const;
     T* erase(const T* at) const noexcept { return erase(at, at + 1); }
-    T* erase(const T* first, const T* last) const noexcept {
+    // `inline` tells Clang something also inside of a class: it asks for less before it makes such a function part of its caller.
+    inline T* erase(const T* first, const T* last) const noexcept {
         const std::uint32_t index = index_of(first);
         image::expects(first <= last, "erase() gets the end in front of the beginning");
         image::erase(mSpace, *mHandle, contents(), index, index_of(last) - index);
@@ -149,7 +150,7 @@ public:
     void clear() const noexcept { image::clear(mSpace, *mHandle, contents()); }
     // For a count that came from outside. False, and nothing done, if it cannot fit under the limit of the buffer or there is no
     // memory.
-    [[nodiscard]] bool try_resize(std::size_t count) const {
+    [[nodiscard]] inline bool try_resize(std::size_t count) const {
         if (count > mHandle->size && (count > mSpace.limit / sizeof(T) || !image::try_reserve(mSpace, *mHandle, contents(), count))) {
             return false;
         }
