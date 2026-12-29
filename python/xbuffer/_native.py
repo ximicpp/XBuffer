@@ -2,6 +2,7 @@
 import ctypes
 import os
 import sys
+from operator import index as to_index
 
 INTERFACE = 66      # XC_INTERFACE
 
@@ -186,6 +187,20 @@ def content(c, at):
         return c.first + at
     there = at - c.last_from
     return c.last + there if 0 <= there < c.last_bytes else xc_at(c.address, at)
+
+
+def count_for(count, stride=1):
+    """`count` for a call that takes a u32: ctypes would drop the upper bits of any other number and say nothing. It is at most what
+    a message can hold of elements with `stride` bytes."""
+    count = to_index(count)
+    if not 0 <= count <= MOST_BYTES // stride:
+        raise OverflowError(f"XBuffer: {count} elements or bytes: a message has 0 to {MOST_BYTES} bytes")
+    return count
+
+
+def size_for(size):
+    """The same for sizes and limits: those of more than a message can have are over every limit, and limit nothing."""
+    return min(count_for(size) if size < 0 else to_index(size), 2 ** 32 - 1)
 
 
 def up8(size):

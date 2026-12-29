@@ -6,8 +6,8 @@ import functools
 import types
 from operator import index as to_index
 
-from ._native import (address_of, byref, content, in_use, lend, look, u32, up8, xc_assign, xc_clear_elements, xc_erase,
-                      xc_erase_entry, xc_erase_marked, xc_find, xc_insert, xc_insert_entry, xc_insert_text, xc_push,
+from ._native import (address_of, byref, content, count_for, in_use, lend, look, u32, up8, xc_assign, xc_clear_elements,
+                      xc_erase, xc_erase_entry, xc_erase_marked, xc_find, xc_insert, xc_insert_entry, xc_insert_text, xc_push,
                       xc_reserve_elements, xc_resize, xc_shape, xc_value)
 from ._types import ARRAY, MAP, VECTOR, Text, Type, View, encode, number_of_new, plain, to_python, view_at
 
@@ -99,6 +99,7 @@ class Container(View):
 
     def reserve(self, count):
         """Makes room for `count` elements in all, so that adding them moves nothing."""
+        count = count_for(count, self._type.held.size)
         c, place, _ = self._change()
         xc_reserve_elements(c.address, self._type.handle, place, count)
 
@@ -179,12 +180,13 @@ class List(Container):
         first, places = self._entries(c)
         if element.code:
             return iter(element.many(first, size) if size else ())
-        return self._walk(c, element, self._at, size, places)
+        return self._walk(c, element, self._at, size, places, c.last)
 
-    def _walk(self, c, element, at, size, places):
+    def _walk(self, c, element, at, size, places, last):
+        # The list has changed if its handle has. A large one can also get other memory and keep it: the last piece has moved then.
         for place in places:
             _, _, number = self._open()
-            if self._size != size or self._at != at:
+            if self._size != size or self._at != at or c.last != last and content(c, at) != places.start:
                 raise RuntimeError("XBuffer: the list has changed in the loop; take the elements to remove with remove_if()")
             yield element.get(c, place, number)
 
@@ -285,6 +287,7 @@ class List(Container):
 
     def resize(self, count):
         """New elements are as C++ starts them."""
+        count = count_for(count, self._type.element.size)
         c, place, _ = self._change(drops=count < self._size)
         xc_resize(c.address, self._type.handle, place, count)
 
@@ -451,9 +454,14 @@ class Map(Container):
     def values(self):
         c, _, _ = self._open()
         t, size, at = self._type.value, self._size, self._at
-        for place in self._entries(c)[1]:
+        last, (keys, places) = c.last, self._entries(c)
+        # As in List._walk(). And the values lie behind room for keys, so they move when the block gets larger where it is.
+        room = u32.from_address(keys - 8) if size and not at & 1 else u32()
+        capacity = room.value
+        for place in places:
             _, _, number = self._open()
-            if self._size != size or self._at != at:
+            if (self._size != size or self._at != at or c.last != last and content(c, at) != keys
+                    or room.value != capacity):
                 raise RuntimeError("XBuffer: the map has changed in the loop; loop over list(map) to change it")
             yield t.get(c, place, number)
 

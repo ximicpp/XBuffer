@@ -236,6 +236,27 @@ class Lists(unittest.TestCase):
             del k.by_id[key]
         self.assertEqual((k.by_id, k.items.remove_if(lambda item: item.id == 5)), ({}, 3))
 
+    def test_a_loop_whose_list_gets_other_memory(self):
+        # A large list with a piece of memory for itself keeps its handle then. The loop must not go on in the old memory.
+        for what in "loose", "by_id":
+            buffer = Report()
+            values = getattr(buffer.root, what)
+            if what == "loose":
+                values.resize(9000)
+            else:
+                values.update((i, {}) for i in range(9000))
+            for turn in range(20):
+                done = 0
+                try:
+                    for value in values if what == "loose" else values.values():
+                        value.count = done = done + 1
+                        if done % 100 == 50:
+                            values.reserve(20000 * (turn + 1) + 100 * done)
+                except RuntimeError:
+                    pass
+                self.assertGreaterEqual(done, 50)
+                self.assertTrue(all(values[i].count == i + 1 for i in range(done)), (what, turn, done))
+
     def test_a_value_that_does_not_fit_leaves_nothing(self):
         k = self.k
         k.items, k.by_id = [{"id": 1}], {1: {}}
@@ -368,6 +389,32 @@ class Messages(unittest.TestCase):
         b.load(raised.exception.message)
         self.assertRaises(xbuffer.OverLimit, b.load, raised.exception.message, limit=100)
         self.assertEqual(len(b.root.units), 100)
+
+    def test_sizes_that_no_message_has(self):
+        a = Kitchen()
+        k = a.root
+        k.scores, k.quests = [1, 2, 3], {1: 2}
+        for count in -1, -2 ** 32, 2 ** 31, 2 ** 32, 2 ** 32 + 1, 2 ** 70:
+            for call in k.scores.resize, k.scores.reserve, k.quests.reserve, k.heroes.resize, k.heroes.reserve:
+                self.assertRaises(OverflowError, call, count)
+        self.assertRaises(OverflowError, k.heroes.resize, 2 ** 31 - 8)      # each has more than one byte
+        self.assertRaises(TypeError, k.scores.resize, 1.0)
+        self.assertEqual((k.scores, k.quests, k.heroes), ([1, 2, 3], {1: 2}, []))
+        wire = a.pack()
+        for call in a.reserve, a.prepare, a.set_limit, Kitchen, lambda limit: a.load(wire, limit=limit):
+            self.assertRaises(OverflowError, call, -1)
+        for size in 2 ** 31, 2 ** 32 + 8, 2 ** 70:      # of which only the lowest bits would fit into the room
+            self.assertRaises(xbuffer.OverLimit, a.prepare, size)
+            self.assertRaises(xbuffer.OverLimit, a.prepare, size, limit=size)
+            self.assertRaises(xbuffer.OverLimit, a.reserve, size)
+            b = Kitchen(limit=size)                     # no limit
+            b.load(wire, limit=size)
+            b.set_limit(size)
+            self.assertEqual(b.borrow()[:2], b"XO")
+            room = b.prepare(len(wire), limit=size)
+            room[:] = wire
+            self.assertRaises(xbuffer.Error, b.commit, size)
+        self.assertEqual(a.root.scores, [1, 2, 3])
 
     def test_what_borrow_gives(self):
         a = WorldView()
