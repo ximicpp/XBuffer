@@ -1,5 +1,5 @@
 // The records of the rich character, a player of an online game with 11 to 19 KB. Included in a namespace that has the names
-// String, Vector and Map: the containers of std for the data, those of XBuffer for the message.
+// String, Vector and Map: the containers of std for the data, those of XBuffer for the message. frame.hpp comes before it.
 struct Position {
     float x, y, z;
 };
@@ -18,7 +18,7 @@ struct RichItem {
     String name;
     Vector<Affix> affixes;
     Vector<std::uint32_t> flags;
-    std::uint32_t reserved;  // no padding, as marked types need it
+    ONLY_2X(std::uint32_t reserved;)   // frame.hpp
 };
 struct RichEquip {
     std::uint32_t id, number;
@@ -61,4 +61,5 @@ struct RichCharacter {
     Vector<RichEquip> equips;
     Vector<RichSkill> skills;
     Map<std::uint32_t, Quest> quests;
+    ONLY_NEW(std::uint32_t reserved;)
 };

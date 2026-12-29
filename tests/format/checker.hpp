@@ -860,6 +860,7 @@ struct Result {
     Value content;            // only if the verdict is ok
     std::vector<Spot> spots;  // as far as the message could be read
     std::vector<Spot> padding = {};
+    std::size_t faults = 0;   // `reason` is the first one
 };
 
 // What the untrusted link has to say about these bytes: load() and commit() with Form::compact. view() may take more, but nothing
@@ -893,6 +894,7 @@ inline Result check_compact(const Message& message, u64 type, std::string_view b
     if (!walk.faults.empty()) {
         result.verdict = walk.rooms != 0 ? Verdict::damaged_or_not_compact : Verdict::damaged;
         result.reason = walk.faults.front();
+        result.faults = walk.faults.size();
     } else if (walk.rooms != 0) {
         result.verdict = Verdict::not_compact;
         result.reason = "[C3] a block with room";

@@ -1,16 +1,40 @@
 // The untrusted link against the checker of tests/format, which shares no code with the library: both take the same
 // messages and refuse the same ones with the same code, a refused message changes nothing, and what is taken packs to the
 // same bytes again. view() only makes sure that the content can be read: it takes every message that load() takes, and
-// what it takes besides can be read to its end and searched.
+// what it takes besides can be read to its end and searched. Each rule for compact messages in docs/FORMAT.md is broken alone.
 //
 //   test_damaged_messages [SEED [MESSAGES]]     best with the address and undefined behaviour sanitizers
 #include "../format/random_messages.hpp"
+#include "samples.hpp"
 #include "verify.hpp"
 
 #include <algorithm>
 #include <map>
 #include <memory>
 #include <string>
+
+namespace game {
+
+// It ends 4 bytes in front of the first block.
+template <class In>
+struct Odd {
+    std::uint32_t id;
+    typename In::template Map<std::uint16_t, std::uint8_t> small;
+    typename In::template Map<typename In::String, std::int16_t> texts;
+    typename In::template Vector<std::uint16_t> list;
+};
+GAME_FIELDS(Odd, a, b, c, d)
+
+template <class In>
+checker::Message describe(const Odd<In>*) {
+    return checker::parse("test.Odd {id u32, small <u16 u8>, texts <string i16>, list [u16]}");
+}
+
+}  // namespace game
+
+GAME_RECORD(game::Odd, id, small, texts, list)
+XBUFFER_MESSAGE(game::Odd<game::Lib>, "test.Odd")
+XBUFFER_CLIENT_MESSAGE(game::Odd<game::Marked>, "test.Odd")
 
 namespace {
 
@@ -20,6 +44,9 @@ using test::Random;
 constexpr std::size_t LIMIT = std::size_t{1} << 26;
 const lib::XReceiver<lib::XLink::untrusted> UNTRUSTED(LIMIT);
 const lib::XReceiver<lib::XLink::trusted> TRUSTED(LIMIT);
+
+// What was wrong with the damaged messages in which nothing else is, and how often.
+std::map<std::string, int> gFaults;
 
 // The bytes in memory of just their size, so that a sanitizer sees a read behind them.
 class Bytes {
@@ -57,8 +84,8 @@ class Test {
 public:
     explicit Test(std::uint64_t seed) : mRandom(seed) {
         EXPECT(checker::fingerprint(TYPE) == FINGERPRINT);
-        mTarget[mTarget->name] = "what was there before";
-        mBefore = test::packed(mTarget);
+        mBefore = checker::pack(TYPE, FINGERPRINT, checker::random_value(*TYPE.root, mRandom, 3));   // what was there before
+        EXPECT(UNTRUSTED.load(mTarget, Bytes(mBefore)));
     }
 
     void run(int messages) {
@@ -78,6 +105,8 @@ public:
                 }
                 compare(damaged);
             }
+            test::gWhere = "message " + std::to_string(i) + ", keys";
+            damage_keys(content);
         }
         test::gWhere.clear();
         for (const auto& [verdict, count] : mCounts) {
@@ -103,9 +132,32 @@ private:
         EXPECT(test::packed(buffer) == message);
     }
 
+    // Two neighbours in a map have the same key, or stand in the wrong order: nothing else about the message is wrong.
+    void damage_keys(const checker::Value& content) {
+        for (std::size_t i = 0; i != content.parts.size(); ++i) {
+            const std::size_t size = content.parts[i].parts.size();
+            if (TYPE.root->fields[i].type->kind != checker::Kind::map || size < 2) {
+                continue;
+            }
+            const std::size_t first = mRandom() % (size - 1);
+            for (const bool equal : {true, false}) {
+                checker::Value other = content;
+                checker::Value& key = other.parts[i].parts[first].parts[0];
+                checker::Value& next = other.parts[i].parts[first + 1].parts[0];
+                equal ? void(next = key) : std::swap(key, next);
+                const std::string damaged = checker::pack(TYPE, FINGERPRINT, other);
+                EXPECT(checker::check_compact(TYPE, FINGERPRINT, damaged).verdict == Verdict::damaged);
+                compare(damaged);
+            }
+        }
+    }
+
     void compare(const std::string& damaged) {
         const checker::Result expected = checker::check_compact(TYPE, FINGERPRINT, damaged);
         ++mCounts[expected.verdict];
+        if (expected.faults <= 1) {
+            ++gFaults[expected.reason.substr(0, expected.reason.find(" at "))];
+        }
         const auto check = [&](const char* call, lib::XErrc code) {
             const std::string more = std::string(call) + " returns " + std::to_string(static_cast<int>(code)) +
                                      ", the checker says " + name_of(expected.verdict) + ": " + expected.reason;
@@ -155,19 +207,27 @@ private:
             EXPECT(content == expected.content);
         }
         // Keys in the wrong order may not be found, but nobody looks for them outside the message.
-        for (const auto& item : view[view->bag]) {
-            EXPECT(view[view->bag].contains(item.first) || expected.verdict != Verdict::ok);
+        const auto find_all = [&](const auto& map) {
+            for (const auto& entry : view[map]) {
+                EXPECT(view[map].contains(entry.first) || expected.verdict != Verdict::ok);
+            }
+        };
+        if constexpr (requires { view->bag; }) {
+            find_all(view->bag);
+            find_all(view->notes);
+        } else if constexpr (requires { view->small; }) {
+            find_all(view->small);
+            find_all(view->texts);
+        } else {
+            find_all(view->by_i16);
+            find_all(view->by_level);
+            find_all(view->by_key);
+            find_all(view->by_text);
         }
-        std::size_t found = 0;
-        for (const auto& note : view[view->notes]) {
-            found += view[view->notes].contains(note.first);
-        }
-        const std::size_t notes = view[view->notes].size();
-        EXPECT(found <= notes && (found == notes || expected.verdict != Verdict::ok));
     }
 
     static constexpr std::uint64_t FINGERPRINT = lib::fingerprint<Message>();
-    const checker::Message TYPE = game::unit_type();
+    const checker::Message& TYPE = test::type_of<Message>();
 
     Random mRandom;
     lib::XBuffer<Message> mTarget;
@@ -204,6 +264,24 @@ int main(int argc, char** argv) {
     const int messages = static_cast<int>(test::argument(argc, argv, 2, 400));
     Test<game::Unit<game::Lib>>(seed).run(messages);
     Test<game::Unit<game::Marked>>(seed).run(messages);
+    Test<sample::Kinds<game::Lib>>(seed).run(messages);
+    Test<sample::Kinds<game::Marked>>(seed).run(messages);
+    Test<game::Odd<game::Lib>>(seed).run(2 * messages);
+    Test<game::Odd<game::Marked>>(seed).run(2 * messages);
+    for (const auto& [fault, count] : gFaults) {
+        std::printf("%8d %s\n", count, fault.c_str());
+    }
+    for (const char* const fault :
+         {"header", "[B1] a handle that is none", "[B2] a block that ends outside the message",
+          "[B2] a handle that leads outside the blocks", "[B3] an exact block without elements", "[B4] a capacity",
+          "[C1] an image", "[C1] the flags or the reserved bytes of the header", "[C2] the bytes behind the root",
+          "[C2] the bytes behind a string", "[C2] the bytes behind the elements", "[C2] the bytes behind the keys",
+          "[C2] the bytes behind the values", "[C3] a short string outside its handle",
+          "[C4] a block that is not where pack() puts it", "[C4] bytes behind the last block",
+          "[C5] a bool that is neither 0 nor 1", "[C5] a value in an optional that has none",
+          "[C5] the bytes behind an optional", "[P3] a key that is not greater than the one before"}) {
+        EXPECT_THAT(gFaults.contains(fault), std::string("no message with this fault alone: ") + fault);
+    }
     one_block_for_many_strings<game::Unit<game::Lib>>();
     one_block_for_many_strings<game::Unit<game::Marked>>();
     return test::finish("test_damaged_messages");

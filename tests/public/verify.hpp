@@ -104,7 +104,7 @@ void verify_packed(const lib::XBuffer<T>& buffer, const checker::Value& content)
     const std::string message = packed(buffer);
     EXPECT(message.size() <= buffer.pack_room());
     const Aligned aligned(message);
-    const auto view = Untrusted(LARGE_LIMIT).template view<T>(aligned.bytes());
+    const auto view = Untrusted(std::max(LARGE_LIMIT, message.size())).template view<T>(aligned.bytes());
     EXPECT(view && content_in(view) == content);
     const std::string expected = checker::pack(type_of<T>(), lib::fingerprint<T>(), content);
     EXPECT_THAT(expected == message, difference(expected, message));

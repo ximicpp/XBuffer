@@ -8,6 +8,7 @@
 #include "samples.hpp"
 #include "verify.hpp"
 
+#include <xbuffer/ext/delta.hpp>
 #include <xbuffer/ext/fixed.hpp>
 #include <xbuffer/ext/handshake.hpp>
 
@@ -237,6 +238,132 @@ void images() {
     foreign_image();
 }
 
+// ---------------------------------------------------------------- deltas
+
+struct Frame {
+    const char* what;
+    std::uint32_t from, to;      // steps of change()
+    bool numbers, empty, whole;
+};
+constexpr Frame STREAM[] = {
+    {"the whole content", 0, 4, false, false, true},
+    {"numbers in place", 0, 0, true, false, false},
+    {"a larger message", 4, 5, false, false, false},
+    {"another change", 5, 8, false, false, false},
+    {"maps that begin to use their places", 8, 40, false, false, false},
+    {"a smaller message", 0, 0, false, true, false},
+    {"nothing", 0, 0, false, false, false},
+    {"the whole content again, as another stream", 40, 41, false, false, true},
+    {"many places", 41, 48, true, false, false},
+};
+constexpr std::size_t SECOND_START = 7;
+std::string frame_name(std::size_t i) { return "town" + std::to_string(i + 1); }
+
+template <class M, class In>
+void change(M&& in, Town<In>& town, const Frame& frame) {
+    for (std::uint32_t step = frame.from; step != frame.to; ++step) {
+        change(in, town, step);
+    }
+    if (frame.numbers) {
+        town.tick += 1;
+        for (auto&& entry : in[town.counts]) {
+            entry.second = -entry.second - 1;
+        }
+        for (auto& part : in[town.parts]) {
+            part.count = ~part.count;
+        }
+    }
+    if (frame.empty) {
+        in[town.parts].clear();
+        in[town.by_id].clear();
+        in[town.log].resize(2);
+    }
+}
+
+void write_stream() {
+    lib::XBuffer<Town<Lib>> buffer;
+    lib::XDeltaSender<Town<Lib>> sender;
+    test::gFill = 0xcd;
+    for (std::size_t i = 0; i != std::size(STREAM); ++i) {
+        if (i != SECOND_START - 1) {
+            change(buffer, *buffer, STREAM[i]);
+        }
+        if (STREAM[i].empty) {
+            EXPECT(buffer.borrow());   // tidies up earlier than next()
+        }
+        if (STREAM[i].whole) {
+            sender.restart();
+        }
+        std::string bytes;
+        EXPECT(sender.next(buffer, bytes));
+        write(frame_name(i) + ".delta", bytes);
+        write(frame_name(i) + ".packed", test::packed(buffer));
+    }
+    test::gFill = -1;
+}
+
+// The frames as the checker reads them, and that they have what makes the sample worth something.
+void look_at_stream() {
+    const checker::Message type = describe(NO_OBJECT<Town<Lib>>);
+    const checker::u64 fingerprint = checker::fingerprint(type);
+    checker::DeltaReader reader(type, fingerprint);
+    std::size_t size = 0;
+    bool larger = false, smaller = false, same = false, places = false;
+    for (std::size_t i = 0; i != std::size(STREAM); ++i) {
+        test::gWhere = frame_name(i);
+        const std::string frame = contents(frame_name(i) + ".delta");
+        EXPECT(reader.apply(frame) == checker::DeltaReader::Answer::ok);
+        const checker::Image seen = checker::check_image(type, fingerprint, reader.image(), false);
+        EXPECT_THAT(seen.faults.empty(), seen.faults.empty() ? "" : seen.faults[0]);
+        EXPECT(checker::pack(type, fingerprint, seen.content) == contents(frame_name(i) + ".packed"));
+        const std::size_t now = reader.image().size();
+        std::printf("%s.delta: %s: %zu bytes, for an image of %zu\n", frame_name(i).c_str(), STREAM[i].what, frame.size(), now);
+        const bool goes_on = !STREAM[i].whole;
+        larger = larger || (goes_on && now > size);
+        smaller = smaller || (goes_on && now < size);
+        same = same || (goes_on && now == size && frame.size() > 20);
+        places = places || (goes_on && seen.places_in_use != 0);
+        size = now;
+    }
+    test::gWhere.clear();
+    EXPECT(larger && smaller && same && places);
+}
+
+template <class In>
+void read_stream() {
+    using T = Town<In>;
+    Town<Std> model{};
+    lib::XBuffer<T> buffer, late;
+    lib::XDeltaReceiver<T> receiver, late_receiver;
+    for (std::size_t i = 0; i != std::size(STREAM); ++i) {
+        test::gWhere = frame_name(i);
+        change(game::Direct{}, model, STREAM[i]);
+        const std::string frame = contents(frame_name(i) + ".delta");
+        const std::string packed = contents(frame_name(i) + ".packed");
+        EXPECT(receiver.apply(buffer, frame, test::LARGE_LIMIT));
+        EXPECT(test::content_in(buffer) == test::content_of(model));
+        EXPECT(test::packed(buffer) == packed);
+        // One that missed the first frame has to wait for the next whole one.
+        if (i != 0) {
+            const bool takes = i >= SECOND_START;
+            EXPECT(late_receiver.apply(late, frame, test::LARGE_LIMIT).code() == (takes ? XErrc::ok : XErrc::need_whole));
+            EXPECT(!takes || test::packed(late) == packed);
+        }
+    }
+    test::gWhere.clear();
+    test::verify(buffer, model);
+    test::verify(late, model);
+}
+
+void deltas() {
+    if (gWriting) {
+        write_stream();
+    }
+    look_at_stream();
+    read_stream<Lib>();
+    read_stream<Marked>();
+}
+
 // ---------------------------------------------------------------- versions of a type
 
 // The program with version T reads the message of another version, changes its name and sends it on.
@@ -347,6 +474,7 @@ int main(int argc, char** argv) {
     gDirectory = argv[1];
     compact_messages();
     images();
+    deltas();
     versions();
     handshake();
     fixed_messages();

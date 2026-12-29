@@ -202,3 +202,13 @@ int main(int argc, char** argv) {
 #endif
 
 #include BENCH_SUBJECT
+
+// A container has 12 bytes in 2.x and 8 bytes here, and a marked type must not have padding: each library gets the records that
+// a program would write for it, with a field where there is a gap.
+#if BENCH_2X
+#define ONLY_2X(...) __VA_ARGS__
+#define ONLY_NEW(...)
+#else
+#define ONLY_2X(...)
+#define ONLY_NEW(...) __VA_ARGS__
+#endif
