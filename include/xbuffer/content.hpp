@@ -143,6 +143,10 @@ XBUFFER_NOINLINE void release_below(Space& space, const std::byte* values, std::
 template <const Table& TABLE>
 XBUFFER_INLINE void release_known(Space& space, const std::byte* value) noexcept {
     constexpr std::uint32_t FEW = 4;
+    if constexpr (TABLE.slot_count == 1) {
+        const Handle& only = *object_at<Handle>(value + TABLE.slots[0].offset);
+        return only.in_block() ? release_block(space, only, TABLE.slots[0].contents) : void();
+    }
     const bool any = []<std::size_t... I>(const std::byte* at, std::index_sequence<I...>) XBUFFER_INLINE_LAMBDA {
         return TABLE.slot_count > FEW || (object_at<Handle>(at + TABLE.slots[I].offset)->in_block() || ...);
     }(value, std::make_index_sequence<TABLE.slot_count <= FEW ? TABLE.slot_count : 0>{});
@@ -180,7 +184,7 @@ XBUFFER_NOINLINE void release_slowly(Space& space, const Handle& container, cons
 }
 XBUFFER_NOINLINE void release_block(Space& space, const Handle& container, const Contents& contents) noexcept {
     const std::byte* const content = at<true>(space.windows, container.at);
-    if (!contents.plain || !container.has_room() || content == nullptr) {
+    if (!contents.plain || (container.at & EXACT) != 0 || content == nullptr) {
         return release_slowly(space, container, contents);
     }
     const Extent block = extent_with_room(container, contents, content);
@@ -259,15 +263,15 @@ XBUFFER_NOINLINE std::byte* first_block_slowly(Space& space, Handle& list, std::
     }
     const NewBlock block = take(space, static_cast<std::uint32_t>(bytes));
     will_write(space, &list, sizeof(Handle));
-    return begin_list(list, block, capacity_in(static_cast<std::uint32_t>(bytes), stride, count), size);
+    return begin_list(list, block, static_cast<std::uint32_t>(count), size);
 }
 // The first block of a list or a text, with room for `count` elements, of which the caller writes the first `size` ones. Returns
 // its content.
 XBUFFER_NOINLINE std::byte* first_block(Space& space, Handle& list, std::uint32_t stride, std::uint64_t count, std::uint32_t size) {
-    const std::uint64_t bytes = round_up(count * stride) + sizeof(Room);
-    if (count <= MAX_SMALL_BLOCK && bytes <= MAX_SMALL_BLOCK) [[likely]] {
-        if (const NewBlock block = take_quickly(space, static_cast<std::uint32_t>(bytes)); block.place != nullptr) [[likely]] {
-            return begin_list(list, block, capacity_in(static_cast<std::uint32_t>(bytes), stride, count), size);
+    if (count <= MAX_SMALL_BLOCK) [[likely]] {   // so the product cannot be too large
+        const NewBlock block = take_quickly(space, round_up(count * stride) + sizeof(Room));
+        if (block.place != nullptr) [[likely]] {
+            return begin_list(list, block, static_cast<std::uint32_t>(count), size);
         }
     }
     return first_block_slowly(space, list, stride, count, size);
@@ -546,7 +550,7 @@ XBUFFER_NOINLINE std::byte* push_with_room(Space& space, Handle& list, const Con
             const std::uint32_t bytes = static_cast<std::uint32_t>(round_up(2 * used)) + std::uint32_t{sizeof(Room)};
             if (const NewBlock block = take_quickly(space, bytes); block.place != nullptr) {
                 const Handle before = list;
-                std::byte* const now = begin_list(list, block, capacity_in(bytes, contents.stride, 2 * std::uint64_t{size}), size + 1);
+                std::byte* const now = begin_list(list, block, 2 * size, size + 1);
                 std::memcpy(now, content, used);
                 give(space, before.content() - std::uint32_t{sizeof(Room)}, static_cast<std::uint32_t>(round_up(used)) + sizeof(Room));
                 return now + used;
@@ -554,6 +558,10 @@ XBUFFER_NOINLINE std::byte* push_with_room(Space& space, Handle& list, const Con
         }
     }
     return push_anyhow(space, list, contents);
+}
+XBUFFER_NOINLINE std::byte* clear_room(std::byte* element, std::byte* from, std::uint64_t bytes) noexcept {
+    clear_new(from, static_cast<std::size_t>(bytes));
+    return element;
 }
 // A place for one more element at the end, which counts from now on. The caller writes it. What a short list needs most often
 // is here, without a stack frame: its first block, and more room in the last block of the message.
@@ -564,19 +572,15 @@ XBUFFER_NOINLINE std::byte* push_slowly(Space& space, Handle& list, const Conten
     }
     const std::uint32_t begin = list.content();
     const std::uint32_t size = list.size;
-    const std::size_t used = std::size_t{size} * stride;
-    if (list.has_room() && size >= FIRST_ELEMENTS && used <= MAX_SMALL_BLOCK && begin + round_up(used) == space.end &&
-        begin > space.lowest && is_usual(space) && !XBUFFER_POISON) {
-        const std::uint32_t bytes = static_cast<std::uint32_t>(round_up(2 * used));
+    const std::uint64_t used = std::uint64_t{size} * stride;
+    if (list.has_room() && size >= FIRST_ELEMENTS && begin + round_up(used) == space.end && begin > space.lowest && is_usual(space)) {
         std::byte* const content = at<true>(space.windows, begin);
-        if (content != nullptr && size == room_at(content).capacity && bytes <= space.room - begin) {
-            space.end = begin + bytes;
-            room_at(content).capacity = capacity_in(bytes + sizeof(Room), stride, 2 * std::uint64_t{size});
+        const std::uint64_t end = begin + round_up(2 * used);
+        if (!XBUFFER_POISON && content != nullptr && size == room_at(content).capacity && end <= space.room) {
+            const std::uint32_t before = std::exchange(space.end, static_cast<std::uint32_t>(end));
+            room_at(content).capacity = 2 * size;
             list.size = size + 1;
-            if (is_clean(space)) {
-                clear_new(content + round_up(used), bytes - static_cast<std::size_t>(round_up(used)));
-            }
-            return content + used;
+            return is_clean(space) ? clear_room(content + used, content + (before - begin), end - before) : content + used;
         }
     }
     return push_with_room(space, list, contents);

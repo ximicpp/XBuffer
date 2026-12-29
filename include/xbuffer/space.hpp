@@ -232,8 +232,9 @@ struct NewBlock {
     std::byte* place;
 };
 // The same, or null if take_slowly() has to do it.
-XBUFFER_INLINE NewBlock take_quickly(Space& space, std::uint32_t bytes, Fill fill = Fill::some) noexcept {
-    if (!XBUFFER_POISON && is_usual(space) && bytes <= MAX_SMALL_BLOCK) [[likely]] {
+XBUFFER_INLINE NewBlock take_quickly(Space& space, std::uint64_t size, Fill fill = Fill::some) noexcept {
+    if (!XBUFFER_POISON && is_usual(space) && size <= MAX_SMALL_BLOCK) [[likely]] {
+        const std::uint32_t bytes = static_cast<std::uint32_t>(size);
         const std::uint32_t chain = bytes / BLOCK_ALIGN - 1;
         if ((static_cast<std::uint64_t>(space.chains) >> chain & 1) != 0) {
             const std::uint32_t found = space.heads[chain];
