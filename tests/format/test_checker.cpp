@@ -164,7 +164,7 @@ void test_rules() {
     changed("header", "fingerprint", 9, UNIT_MESSAGE[9] ^ 1, Verdict::wrong_type);
     changed("header", "used", 4, 0x78, Verdict::damaged);
     changed("[C1]", "flag CLEAN", 3, 0, Verdict::not_compact);
-    changed("[C1]", "another flag", 3, 3, Verdict::not_compact);
+    changed("[C1]", "another flag", 3, 3, Verdict::damaged);
     changed("[C1]", "dead", 16, 8, Verdict::not_compact);
     changed("[C1]", "free", 20, 11, Verdict::damaged);
     changed("[C1]", "reserved", 31, 1, Verdict::damaged);

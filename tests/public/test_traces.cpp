@@ -1,13 +1,13 @@
-// No message brings along what is not its content. Every value that is written is used once, all memory that the library gets
-// is filled with one byte before, and so is the stack. Then
-//   - no message contains this byte: nothing comes from elsewhere in the process;
-//   - no message of a type that is exchanged with players contains a value that was removed.
+// No message that leaves our own servers brings along what is not its content: what pack() writes, and the images of a type that
+// is exchanged with players. Every value that is written is used once, all memory that the library gets is filled with one byte
+// before, and so is the stack. Then
+//   - none of these messages contains this byte: nothing comes from elsewhere in the process;
+//   - and none contains a value that was removed.
 //
-//   test_traces [SEED [SCOPES]]
+//   test_traces [SEED [ROUNDS]]
 #include "heap.hpp"
 #include "verify.hpp"
 
-#include <bit>
 #include <cstdint>
 #include <cstring>
 #include <set>
@@ -54,11 +54,11 @@ private:
     std::uint32_t mCount = 0;
 };
 
-void fill(auto& item, Values& values) {
+void fill(auto&& in, auto& item, Values& values) {
     item.id = values.number();
-    item.name = values.text();
-    item.marks.resize(values.below(6));
-    for (auto& mark : item.marks) {
+    in[item.name] = values.text();
+    in[item.marks].resize(values.below(6));
+    for (auto& mark : in[item.marks]) {
         mark = values.number();
     }
     if (values.below(2) != 0) {
@@ -69,75 +69,77 @@ void fill(auto& item, Values& values) {
 }
 
 // Called twice with a copy of the same generator, for the model and for the message.
-template <class U>
-void change(U& u, Values& values) {
+template <class In, class U>
+void change(In&& in, U& u, Values& values) {
     const auto below = [&](std::size_t n) { return values.below(n); };
     const std::uint32_t key = static_cast<std::uint32_t>(below(12));
-    switch (below(20)) {
+    auto&& items = in[u.items];
+    switch (below(22)) {
         case 0:
-            u.name = values.text();
+            in[u.name] = values.text();
             break;
         case 1:
-            u.name.append(values.text());
-            if (u.name.size() > 1000) {
-                u.name = values.text();
+            in[u.name].append(values.text());
+            if (in[u.name].size() > 1000) {
+                in[u.name] = values.text();
             }
             break;
         case 2:
-            u.name.clear();
+            in[u.name].clear();
             break;
         case 3:
         case 4:
-            fill(u.items.emplace_back(), values);
+            fill(in, items.emplace_back(), values);
             break;
         case 5:
-            fill(test::emplace_at(u.items, below(u.items.size() + 1)), values);
+            fill(in, test::emplace_at(items, below(items.size() + 1)), values);
             break;
         case 6:
-            if (!u.items.empty()) {
-                u.items.erase(u.items.begin() + static_cast<std::ptrdiff_t>(below(u.items.size())));
+            if (!items.empty()) {
+                test::erase_at(items, below(items.size()));
             }
             break;
         case 7:
-            if (!u.items.empty()) {
-                u.items.pop_back();
+            if (!items.empty()) {
+                items.pop_back();
             }
             break;
         case 8:
-            u.items.resize(below(8));
+            items.resize(below(8));
             break;
         case 9:
-            if (u.items.size() > 1) {
-                u.items.back() = u.items.front();
+            if (items.size() > 1) {
+                in.copy(items.back(), in, items.front());
             }
             break;
         case 10:
         case 11:
-            fill(u.bag[key], values);
+            fill(in, in[u.bag][key], values);
             break;
         case 12:
         case 13:
-            u.bag.erase(key);
+            in[u.bag].erase(key);
             break;
         case 14: {
             const std::string text = values.text();
-            u.notes[text] = static_cast<std::int32_t>(values.number());
-            if (u.notes.size() > 10) {
-                u.notes.erase(u.notes.begin()->first);
+            in[u.notes][text] = static_cast<std::int32_t>(values.number());
+            if (in[u.notes].size() > 10) {
+                const std::string first(in[u.notes].begin()->first);
+                in[u.notes].erase(first);
             }
             break;
         }
         case 15:
             if (below(2) != 0) {
-                u.title.emplace() = values.text();
+                in[u.title] = values.text();
             } else {
-                u.title.reset();
+                in[u.title].reset();
             }
             break;
         case 16:
-            u.lines.emplace_back() = values.text();
-            if (u.lines.size() > 9) {
-                u.lines.erase(u.lines.begin(), u.lines.begin() + 5);
+            in[u.lines].emplace_back(values.text());
+            if (in[u.lines].size() > 9) {
+                in[u.lines].erase(in[u.lines].begin(), in[u.lines].begin() + 5);
             }
             break;
         case 17: {
@@ -145,17 +147,27 @@ void change(U& u, Values& values) {
             for (std::string& text : texts) {
                 text = values.text();
             }
-            test::assign(u.lines, texts);
+            test::assign(in[u.lines], texts);
             break;
         }
         case 18:
-            test::remove_if(u.items, [](const auto& item) { return item.id % 2 == 0; });
+            test::remove_if(items, [](const auto& item) { return item.id % 2 == 0; });
+            break;
+        case 19:   // records that are dropped with all that is below them: nobody tells the message
+            if (!items.empty()) {
+                items[below(items.size())] = {};
+            }
+            break;
+        case 20:
+            if (!items.empty()) {
+                [[maybe_unused]] const auto dropped = test::extract(items, below(items.size()));
+            }
             break;
         default:
-            u.tags[below(2)] = values.text();
-            u.counts[static_cast<std::int16_t>(key)] = values.number();
+            in[u.tags[below(2)]] = values.text();
+            in[u.counts][static_cast<std::int16_t>(key)] = values.number();
             if (below(3) == 0) {
-                u.counts.clear();
+                in[u.counts].clear();
             }
     }
 }
@@ -169,8 +181,7 @@ std::set<std::string> values_in(std::string_view bytes) {
     for (std::size_t at = 0; at + 4 <= bytes.size(); at += 4) {
         std::uint32_t number;
         std::memcpy(&number, bytes.data() + at, 4);
-        // Not those that end in 00 or ff: on a host with the highest byte first a distance can look like one.
-        if (number >> 24 == NUMBER >> 24 && (number + 1) % 256 > 1) {
+        if (number >> 24 == NUMBER >> 24) {
             found.insert(std::to_string(number));
         }
     }
@@ -182,14 +193,16 @@ class Traces {
 public:
     explicit Traces(std::uint64_t seed) : mValues(seed) {}
 
-    void run(int scopes) {
+    void run(int rounds) {
         test::gFill = DIRT;
-        for (int i = 0; i != scopes && test::gFailures == 0; ++i) {
-            test::gWhere = "scope " + std::to_string(i) + (test::IS_MARKED<Message> ? ", marked" : "");
+        for (int i = 0; i != rounds && test::gFailures == 0; ++i) {
+            test::gWhere = "round " + std::to_string(i) + (test::IS_MARKED<Message> ? ", marked" : "");
             step();
             const lib::XWire wire = mBuffer.borrow();
             REQUIRE(wire);
-            check(test::text_of(wire));
+            if (test::IS_MARKED<Message>) {
+                check(test::text_of(wire));
+            }
             check(test::packed(mBuffer));
         }
         test::gFill = -1;
@@ -201,7 +214,6 @@ public:
 private:
     void step() {
         make_stack_dirty();
-        std::vector<Values> before;
         const std::size_t count = mValues.below(6);
         switch (mValues.below(12)) {
             case 0: {
@@ -224,59 +236,38 @@ private:
             case 3:
                 EXPECT(mBuffer.reserve(mValues.below(20000)));
                 break;
-#if TEST_WITH_TRANSACT
             case 4:
-            case 5: {
-                Values discarded = mValues;
-                const lib::XStatus status = transact(mBuffer, [&](const Message& unit, lib::XWriter& writer) {
-                    for (std::size_t n = 0; n != count; ++n) {
-                        change(writer.write(unit), discarded);
-                    }
-                    return false;
-                });
-                EXPECT(status.code() == lib::XErrc::refused);
-                mValues = discarded;  // these values are never part of the content
+                EXPECT(mBuffer.tidy());
+                break;
+            case 5: {   // from a program without the mark
+                lib::XBuffer<game::Unit<game::Lib>> other(test::LARGE_LIMIT);
+                EXPECT(test::Trusted(test::LARGE_LIMIT).load(other, test::packed(mBuffer)));
+                Values same = mValues;
+                for (std::size_t n = 0; n != count; ++n) {
+                    change(other, *other, same);
+                    change(game::Direct{}, mModel, mValues);
+                }
+                EXPECT(test::Trusted(test::LARGE_LIMIT).load(mBuffer, other.borrow()));
                 break;
             }
-            case 6:
-                EXPECT(transact(mBuffer, [&](const Message& unit, lib::XWriter& writer) {
-                    Values same = mValues;
-                    for (std::size_t n = 0; n != count; ++n) {
-                        change(writer.write(unit), same);
-                    }
-                    return true;
-                }));
+            default: {
+                Values same = mValues;
                 for (std::size_t n = 0; n != count; ++n) {
-                    change(mModel, mValues);
+                    change(mBuffer, *mBuffer, same);
+                    change(game::Direct{}, mModel, mValues);
                 }
-                break;
-#endif
-            default:
-                EXPECT(mBuffer.edit([&](Message& unit) {
-                    Values same = mValues;
-                    for (std::size_t n = 0; n != count; ++n) {
-                        change(unit, same);
-                    }
-                }));
-                for (std::size_t n = 0; n != count; ++n) {
-                    change(mModel, mValues);
-                }
+            }
         }
     }
 
     void check(std::string_view message) {
-        // One such byte can be a part of a distance or a size, two cannot in a message this small. With the highest byte first
-        // the last one of a number and the first one of a distance can stand side by side.
-        constexpr std::size_t TOO_MANY = std::endian::native == std::endian::big ? 3 : 2;
+        // One such byte can be a part of an offset or a size, two cannot in a message this small.
         EXPECT(message.size() < DIRT * 256);
-        EXPECT_THAT(message.find(std::string(TOO_MANY, static_cast<char>(DIRT))) == std::string_view::npos,
+        EXPECT_THAT(message.find(std::string(2, static_cast<char>(DIRT))) == std::string_view::npos,
                     "bytes from elsewhere in the process");
-        if (!test::IS_MARKED<Message>) {
-            return;
-        }
         static const checker::Message TYPE = game::unit_type();
         const std::string clean = checker::pack(TYPE, checker::fingerprint(TYPE), test::content_of(mModel));
-        const std::set<std::string> content = values_in(test::from_wire<Message>(clean));
+        const std::set<std::string> content = values_in(clean);
         for (const std::string& value : values_in(message)) {
             EXPECT_THAT(content.contains(value), value + " was removed");
         }
@@ -286,17 +277,15 @@ private:
     Values mValues;
     lib::XBuffer<Message> mBuffer{test::LARGE_LIMIT};
     Model mModel{};
-    std::size_t mFound = test::IS_MARKED<Message> ? 0 : 1001;
+    std::size_t mFound = 0;
 };
 
 }  // namespace
 
 int main(int argc, char** argv) {
     const std::uint64_t seed = test::argument(argc, argv, 1, 1);
-    const int scopes = static_cast<int>(test::argument(argc, argv, 2, 3000));
-    if (!test::ON_2X) {  // where an image can have bytes from elsewhere
-        Traces<game::Unit<game::Lib>>(seed).run(scopes);
-    }
-    Traces<game::Unit<game::Marked>>(seed).run(scopes);
+    const int rounds = static_cast<int>(test::argument(argc, argv, 2, 3000));
+    Traces<game::Unit<game::Lib>>(seed).run(rounds);
+    Traces<game::Unit<game::Marked>>(seed).run(rounds);
     return test::finish("test_traces");
 }

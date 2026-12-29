@@ -873,7 +873,7 @@ inline Result check_compact(const Message& message, u64 type, std::string_view b
         return result;
     }
     const auto* p = reinterpret_cast<const unsigned char*>(bytes.data());
-    if (p[3] != 1 || !all_zero(p + 16, 4)) {
+    if ((p[3] & 1) == 0 || !all_zero(p + 16, 4)) {
         result.verdict = Verdict::not_compact;
         result.reason = "[C1] an image";
         return result;
@@ -883,8 +883,8 @@ inline Result check_compact(const Message& message, u64 type, std::string_view b
     result.spots = std::move(walk.spots);
     result.padding = std::move(walk.padding);
     if (form == Form::compact) {
-        if (!all_zero(p + 20, 12)) {
-            walk.faults.push_back("[C1] the reserved bytes of the header");
+        if (p[3] != 1 || !all_zero(p + 20, 12)) {
+            walk.faults.push_back("[C1] the flags or the reserved bytes of the header");
         }
         if (!walk.stopped() && walk.end() != bytes.size()) {
             walk.faults.push_back("[C4] bytes behind the last block");

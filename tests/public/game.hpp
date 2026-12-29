@@ -157,6 +157,15 @@ template <class T>
 inline constexpr bool IS_TEXT = std::is_same_v<T, std::string> || std::is_same_v<T, lib::XString>;
 
 // `in` is game::Direct, or what reads a message: an lib::XConstSpace.
+// As checker::parts(), which copies them all.
+template <class... Values>
+checker::Value whole_of(Values&&... parts) {
+    checker::Value result;
+    result.parts.reserve(sizeof...(parts));
+    (result.parts.push_back(std::move(parts)), ...);
+    return result;
+}
+
 template <class In, class T>
 checker::Value content_of(const In& in, const T& x) {
     if constexpr (std::is_arithmetic_v<T> || std::is_enum_v<T>) {
@@ -174,11 +183,11 @@ checker::Value content_of(const In& in, const T& x) {
     } else if constexpr (std::is_same_v<T, std::string_view>) {   // the key of a map
         return checker::text(x);
     } else if constexpr (requires { x.has_value(); }) {
-        return x.has_value() ? checker::parts({content_of(in, *x)}) : checker::parts({});
+        return x.has_value() ? whole_of(content_of(in, *x)) : checker::Value();
     } else if constexpr (requires { typename T::mapped_type; }) {
         checker::Value result;
         for (const auto& entry : in[x]) {
-            result.parts.push_back(checker::parts({content_of(in, entry.first), content_of(in, entry.second)}));
+            result.parts.push_back(whole_of(content_of(in, entry.first), content_of(in, entry.second)));
         }
         return result;
     } else if constexpr (requires { typename T::value_type; }) {
@@ -197,7 +206,7 @@ checker::Value content_of(const In& in, const T& x) {
     } else if constexpr (IS_SPARE<T>) {
         return checker::text({reinterpret_cast<const char*>(&x), sizeof(T)});
     } else {
-        return std::apply([&](const auto&... field) { return checker::parts({content_of(in, field)...}); }, fields(x));
+        return std::apply([&](const auto&... field) { return whole_of(content_of(in, field)...); }, fields(x));
     }
 }
 template <class T>

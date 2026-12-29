@@ -6,6 +6,8 @@
 // TEST_HEAP where it does.
 #pragma once
 
+#include <xbuffer/xbuffer.hpp>
+
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
@@ -35,7 +37,15 @@ inline void fail_at(long number) {
     gFailAt = number;
 }
 
-inline bool next_allocation_fails() { return gAllocations++ == gFailAt || gNoMemory; }
+inline bool next_allocation_fails() {
+    const bool fails = gAllocations++ == gFailAt || gNoMemory;
+#if XBUFFER_POISON   // until take_reserve() does this
+    if (fails && !xbuffer::image::last_reserve.taken.load()) {
+        __asan_unpoison_memory_region(xbuffer::image::last_reserve.memory, sizeof(xbuffer::image::last_reserve.memory));
+    }
+#endif
+    return fails;
+}
 
 inline void* fill(void* memory, std::size_t bytes) {
     return memory != nullptr && gFill >= 0 ? std::memset(memory, gFill, bytes) : memory;

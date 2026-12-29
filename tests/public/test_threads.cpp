@@ -19,15 +19,15 @@ using Marked = game::Unit<game::Marked>;
 using Model = game::Unit<game::Std>;
 constexpr int THREADS = 4;
 
-template <class U>
-void fill(U& u, std::uint32_t items) {
-    u.name = "a name that is longer than the record";
-    u.items.clear();
+template <class In, class U>
+void fill(In&& in, U& u, std::uint32_t items) {
+    in[u.name] = "a name that is longer than its handle";
+    in[u.items].clear();
     for (std::uint32_t i = 0; i != items; ++i) {
-        auto& item = u.items.emplace_back();
+        auto& item = in[u.items].emplace_back();
         item.id = i;
-        item.name = "item number " + std::to_string(i);
-        u.bag[i].name = "in the bag: " + std::to_string(i);
+        in[item.name] = "item number " + std::to_string(i);
+        in[in[u.bag][i].name] = "in the bag: " + std::to_string(i);
     }
 }
 
@@ -49,10 +49,10 @@ void check(bool ok) { gWrong += !ok; }
 template <class T>
 void read_together() {
     lib::XBuffer<T> filled(test::LARGE_LIMIT), empty(test::LARGE_LIMIT);
-    EXPECT(filled.edit([](T& unit) { fill(unit, 50); }));
+    fill(filled, *filled, 50);
     Model model{};
-    fill(model, 50);
-    const std::string image(test::text_of(filled.borrow()));
+    fill(game::Direct{}, model, 50);
+    const std::string image = test::borrowed(filled);
     const test::Aligned aligned(image);
     const lib::XReceiver<lib::XLink::trusted> receiver(test::LARGE_LIMIT);
     const lib::XBytes shared = aligned.bytes();
@@ -68,7 +68,7 @@ void read_together() {
             check(a.size_bytes() >= first.size() && b.pack_room() >= second.size());
             check(bool(receiver.load(own, shared)));
             const auto view = receiver.template view<T>(shared);
-            check(view && view->items.size() == 50);
+            check(view && view[view->items].size() == 50);
             check(bool(own.copy_from(a)));
             check(test::content_in(own) == content);
         }
@@ -87,10 +87,12 @@ void change_apart() {
         in_threads([&](int i) {
             lib::XBuffer<T> own = std::move(buffers[static_cast<std::size_t>((i + round) % THREADS)]);
             for (int step = 0; step != 30; ++step) {
-                check(bool(own.edit([&](T& unit) {
-                    unit.steps.push_back(static_cast<std::uint16_t>(unit.steps.size()));
-                    fill(unit, static_cast<std::uint32_t>(10 + step));
-                })));
+                auto&& steps = own[own->steps];
+                steps.push_back(static_cast<std::uint16_t>(steps.size()));
+                fill(own, *own, static_cast<std::uint32_t>(10 + step));
+                own[own->bag][3] = {};   // a dropped record, which all threads count together
+                fill(own, *own, static_cast<std::uint32_t>(10 + step));
+                check(step % 10 != 0 || own.borrow());
             }
             buffers[static_cast<std::size_t>((i + round) % THREADS)] = std::move(own);
         });
@@ -100,7 +102,7 @@ void change_apart() {
     for (std::uint32_t round = 0; round != 6; ++round) {
         for (std::uint32_t step = 0; step != 30; ++step) {
             model.steps.push_back(static_cast<std::uint16_t>(model.steps.size()));
-            fill(model, 10 + step);
+            fill(game::Direct{}, model, 10 + step);
         }
     }
     for (auto& buffer : buffers) {
@@ -116,41 +118,22 @@ public:
         if (!mStarted) {
             return;   // with MSVC every thread has all thread_local objects of the program, also those it does not use
         }
+        fill(mBuffer, *mBuffer, 300);
         std::string message;
-        lib::XStatus inside;
-        const lib::XStatus status = mBuffer.edit([&](T& unit) {
-            inside = edit_inside(5);
-            fill(unit, 300);
-        });
-        const bool ok = status && inside && mBuffer.pack(message) && mBuffer.borrow() && message.size() > 10000 &&
-                        mBuffer.read([](const T& unit) { return unit.items.size() == 300 && unit.level == 7; });
+        const bool ok = mBuffer.pack(message) && mBuffer.borrow() && message.size() > 10000 &&
+                        mBuffer[mBuffer->items].size() == 300 && mBuffer->level == 7;
         if (!ok) {
             std::fputs("test_threads: a buffer that is changed at the end is wrong\n", stderr);
             std::_Exit(1);
         }
     }
     void start() {
-        EXPECT(mBuffer.edit([](T& unit) {
-            fill(unit, 3);
-            unit.level = 7;
-        }));
+        fill(mBuffer, *mBuffer, 3);
+        mBuffer->level = 7;
         mStarted = true;
     }
 
 private:
-    // Buffers whose edit() is inside that of another one.
-    static lib::XStatus edit_inside(int count) {
-        lib::XBuffer<T> buffer;
-        lib::XStatus inside;
-        const lib::XStatus status = buffer.edit([&](T& unit) {
-            unit.level = 1;
-            if (count != 1) {
-                inside = edit_inside(count - 1);
-            }
-        });
-        return status ? inside : status;
-    }
-
     lib::XBuffer<T> mBuffer{test::LARGE_LIMIT};
     bool mStarted = false;
 };
@@ -181,7 +164,7 @@ int main() {
     in_threads([](int i) {
         if (i % 2 == 0) {
             lib::XBuffer<Message> before;  // the library's own objects of the thread come first, and end last
-            (void)before.edit([](Message& unit) { fill(unit, 100); });
+            fill(before, *before, 100);
         }
         if constexpr (THREADS_END_WELL) {
             thread_local Saver<Message> third;
