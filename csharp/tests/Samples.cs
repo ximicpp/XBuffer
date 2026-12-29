@@ -25,6 +25,8 @@ internal static class Samples {
             Image<Town>(image);
             Image<TownForPlayers>(image);
         }
+        Deltas<Town>();
+        Deltas<TownForPlayers>();
         foreach (string player in new[] { "player1.packed", "player2.packed", "player3.packed" }) {
             PassOn<Player1>(player);
             PassOn<Player2>(player);
@@ -107,6 +109,27 @@ internal static class Samples {
         parts.RemoveAt(step % 7);
         town.Field<XString>("name").Append(text);
         town.Field<XVector<uint>>("log").Insert(step % 11, (uint)step);
+    }
+
+    // The frames of one stream. A receiver that misses the first one has to wait for the eighth, which is whole again.
+    static void Deltas<S>() where S : struct, ISample {
+        const int LIMIT = 1 << 20, SECOND_START = 8;
+        using var buffer = new XBuffer<View<S>>();
+        using var late = new XBuffer<View<S>>();
+        var receiver = new XDeltaReceiver<View<S>>();
+        var lateReceiver = new XDeltaReceiver<View<S>>();
+        for (int i = 1; i <= 9; ++i) {
+            string name = "town" + i;
+            Test.Doing = name + ".delta as " + typeof(S).Name;
+            byte[] frame = Bytes(name + ".delta");
+            using var expected = Load<S>(XLink.Untrusted, Bytes(name + ".packed"));
+            Test.Require(receiver.Apply(buffer, frame, LIMIT) == XError.Ok, "Apply");
+            Test.Require(buffer.Root.ToString() == expected.Root.ToString(), "another content");
+            Same(buffer.Pack(), name + ".packed");
+            if (i == 1) continue;
+            Test.Require(lateReceiver.Apply(late, frame, LIMIT) == (i < SECOND_START ? XError.NeedWhole : XError.Ok), "a late receiver");
+            if (i >= SECOND_START) Same(late.Pack(), name + ".packed");
+        }
     }
 
     // A program with version S changes a message of another version and sends it on. The newest version finds what it would have
