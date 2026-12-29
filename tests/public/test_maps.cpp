@@ -59,7 +59,8 @@ template <class In>
 checker::Message describe(const Maps<In>*) {
     std::string text =
         "test.Maps {bytes <u8 OWNER>, shorts <i16 OWNER>, numbers <u32 OWNER>, large <i64 {id u32, numbers 8*u32}>, "
-        "ranks <enum_u16 OWNER>, cells <{x i32, y i16, rank enum_u16} OWNER>, texts <string OWNER>, nested <u32 <u16 string>>, last string}";
+        "ranks <enum_u16 OWNER>, cells <{x i32, y i16, rank enum_u16} OWNER>, texts <string OWNER>, "
+        "nested <u32 <u16 string>>, last string}";
     for (std::size_t at; (at = text.find("OWNER")) != std::string::npos;) {
         text.replace(at, 5, "{id u32, name string, marks [u16]}");
     }
@@ -396,6 +397,12 @@ void values_stay() {
 int main(int argc, char** argv) {
     const std::uint64_t seed = test::argument(argc, argv, 1, 1);
     const int rounds = static_cast<int>(test::argument(argc, argv, 2, 1000));
+    // A step can need more than the reserve of the library, above all in a debug build, which does not use dead blocks again.
+    lib::set_memory_handler([](std::size_t) {
+        test::gNoMemory = false;
+        test::gFailAt = -1;
+        return true;
+    });
     run<game::Maps<game::Lib>>(seed, rounds, "unmarked");
     run<game::Maps<game::Marked>>(seed, rounds, "marked");
     for (const bool memory : {true, false}) {

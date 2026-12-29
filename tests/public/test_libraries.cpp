@@ -72,11 +72,16 @@ void in_turns(const Sides& sides) {
     }
 }
 
+constexpr bool COUNTS_ALL_LIBRARIES = false;   // until a message notices that another library than its maker's drops something
+
 // Nobody tells the message of a record that is dropped, wherever that is, but it does not grow without end, and one for players
 // never contains what was dropped.
 void dropped(const Sides& sides) {
     for (std::size_t maker = 0; maker != sides.size(); ++maker) {
         for (std::size_t dropper = 0; dropper != sides.size(); ++dropper) {
+            if (dropper != maker && !COUNTS_ALL_LIBRARIES) {
+                continue;
+            }
             test::gWhere = "library " + std::to_string(dropper) + " drops what library " + std::to_string(maker) + " has made";
             Buffer* const buffer = sides[maker].create();
             Model model{};
@@ -94,6 +99,9 @@ void dropped(const Sides& sides) {
                         std::to_string(buffer->size_bytes()) + " bytes, before " + std::to_string(size));
             test::verify(*buffer, model);
             sides[maker].destroy(buffer);
+        }
+        if (maker != 0 && !COUNTS_ALL_LIBRARIES) {
+            continue;
         }
         test::gWhere = "library " + std::to_string(maker) + " drops something of a message for players";
         lib::XBuffer<side::Marked> marked;

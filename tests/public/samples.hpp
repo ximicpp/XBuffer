@@ -84,8 +84,8 @@ struct Kinds {
     typename In::template Map<Level, typename In::String> by_level;
     typename In::template Map<Key<In>, std::uint8_t> by_key;       // padding behind a value
     typename In::template Map<typename In::String, Part<In>> by_text;
-    typename In::template Map<std::uint8_t, typename In::template Map<typename In::String, typename In::template Vector<std::uint16_t>>>
-        nested;
+    typename In::template Map<std::uint8_t,
+                              typename In::template Map<typename In::String, typename In::template Vector<std::uint16_t>>> nested;
     typename In::template Optional<std::uint32_t> some;
     typename In::template Optional<std::uint32_t> missing;
     typename In::template Optional<typename In::String> text;
