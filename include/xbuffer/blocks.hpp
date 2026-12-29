@@ -227,11 +227,11 @@ XBUFFER_NOINLINE void enter_slowly(Space& space) {
     set_enter(space, FREE_TO_CHANGE);
 }
 
-// All pieces behind each other in one memory with this room, for which no handle changes. False: there is none. That of the last
-// piece will do if it is large enough: the heap takes back what is too much, which is faster than new memory.
-XBUFFER_NOINLINE bool join(Space& space, std::uint32_t room) noexcept {
+// All pieces behind each other in one memory with this room, or a little more if not `exact`. No handle changes. False: there is
+// none. That of the last piece will do, which is faster, but not the reserve: the heap takes back what is too much.
+XBUFFER_NOINLINE bool join(Space& space, std::uint32_t room, bool exact = false) noexcept {
     const std::uint32_t used = space.end;
-    const std::uint32_t has = space.pieces == nullptr ? 0 : space.room - space.pieces->from;
+    const std::uint32_t has = space.pieces == nullptr || space.pieces == space.memory->reserve ? 0 : space.room - space.pieces->from;
     void* const last = !XBUFFER_POISON && space.ledger == nullptr && has >= room + MESSAGE_EXTRA ? space.pieces : nullptr;
     void* owned = last != nullptr ? last : memory_for(space, room);
     if (owned == nullptr) {
@@ -252,7 +252,7 @@ XBUFFER_NOINLINE bool join(Space& space, std::uint32_t room) noexcept {
     give_back_pieces(space);
     give_back_memory(space);
     if (last != nullptr) {
-        if (void* const less = has / 3 * 2 > room ? space.memory->grow(owned, std::size_t{room} + MESSAGE_EXTRA) : nullptr) {
+        if (void* const less = exact || has / 3 * 2 > room ? space.memory->grow(owned, std::size_t{room} + MESSAGE_EXTRA) : nullptr) {
             std::memmove(message_in(less), bytes_at(less) + (to - bytes_at(owned)), less != owned ? used : 0);
             owned = less;
         } else {

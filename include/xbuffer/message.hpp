@@ -41,7 +41,7 @@ XErrc copy_message(Space& to, const Space& from) noexcept;     // the limit of `
 // Counts what is in use if a record was dropped, writes the content anew if too much of it is dead, and makes one piece of all.
 // over_limit: the content is larger than the limit without anything dead, and all is as it would be with a higher one.
 enum class For : std::uint8_t {
-    program,   // more than three quarters are dead
+    program,   // more than three quarters are dead, or as for `borrow` if the message is in pieces
     borrow,    // a quarter, or an eighth that is at least 1 KB; or anything, if the message is over its limit
     delta,     // three quarters, because a delta does not want bytes to move; or anything, over the limit
 };
@@ -247,7 +247,7 @@ XBUFFER_NOINLINE XErrc reserve(Space& space, std::size_t bytes) noexcept {
         move_memory(space);
         return XErrc::ok;
     }
-    return join(space, std::max<std::uint32_t>(room, space.end)) ? XErrc::ok : XErrc::no_memory;
+    return join(space, std::max<std::uint32_t>(room, space.end), true) ? XErrc::ok : XErrc::no_memory;
 }
 
 // The content anew, without dead blocks. In the growing form if that is not larger than `most`. False: there is no memory, and
@@ -351,7 +351,8 @@ XBUFFER_INLINE XErrc tidy_up(Space& space, For whom) noexcept {
         // mark.
         const bool follows = (space.careful & FOLLOWS) != 0;
         const bool has_old_content = ((!follows || is_clean(space)) && count_drops(space)) || from_unmarked;
-        const bool much = whom == For::borrow ? is_untidy(space.end, space.dead) : space.dead > space.end / 4 * 3;
+        const bool soon = whom == For::borrow || (whom == For::program && space.pieces != nullptr);   // to join them copies all anyway
+        const bool much = soon ? is_untidy(space.end, space.dead) : space.dead > space.end / 4 * 3;
         if (((much && !follows) || has_old_content) && !lay_out_anew(space) && has_old_content) {
             object_at<Header>(space.windows.first)->flags = 0;   // the next call comes here again, and sees that it is not CLEAN
             space.drops_seen -= 1;

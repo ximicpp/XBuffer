@@ -197,7 +197,7 @@ reference ends. A new piece is as large as twice the message so far, as four tim
 or as the block plus 1 KB, whichever is most. `borrow()` puts all pieces into one memory, for which no handle changes, and
 leaves an eighth of room, at least 256 bytes; the next round of the same message then stays in one piece. If the last piece is
 large enough for all, it becomes this memory, and the heap takes back what is too much of it: a new object then needs no third
-memory for its first message.
+memory for its first message. Not if it is the reserve of the program, which has to be free again.
 
 A list of 64 KB or more that lies alone in the last piece grows with `realloc()`, which moves pages and copies nothing; without
 it `small.grow_100k` takes 1.4 of 2.x, with it 0.1. A shorter one is copied, and its old piece stays until all references end.
@@ -233,7 +233,7 @@ their content at least, half of it at most, from 4 KB on all of it.
 | --- | --- |
 | `borrow()` | more than a quarter is dead, or an eighth that is at least 1 KB; or the message is over its limit and anything is dead |
 | `next()` | more than three quarters are dead, because deltas do not want the bytes to move; or it is over its limit. Before a whole frame, the first one for example, as `borrow()` |
-| `tidy()` | more than three quarters are dead. It also joins the pieces. If there is nothing to do it is two comparisons |
+| `tidy()` | more than three quarters are dead, or as `borrow()` if the message is in pieces, which it joins. If there is nothing to do it is two comparisons |
 | each of them, in the buffer of a receiver | never. Content that came from `apply()` stays as its sender has laid it out, dense or not, until another call brings new content. Tidying gives a new `base`, so a server that receives deltas and calls `borrow()` between them would need the whole message each time: `borrow()` tidies earlier than the `next()` of the sender |
 
 `pack()` changes nothing, so a program that only packs has to call `tidy()` at the end of each round. Without it 17 KB of
