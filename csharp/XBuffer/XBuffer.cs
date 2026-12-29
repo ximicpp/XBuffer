@@ -6,9 +6,9 @@ namespace XBufferNet {
     // One message of type R in native memory, which the program reads and changes through Root and sends without a serialization
     // step. It has the same memory as XBuffer<R> in C++, and both languages can work on one message: Address and Attach.
     //
-    // References, views and spans end when the buffer is sent or received into, and before and after a transaction (all calls below but
-    // Pack and the sizes), and those of an element when its list or map grows or changes in front of it. A view that has ended throws; a `ref` or a Span is not looked
-    // at again. docs/CSHARP.md
+    // References, views and spans end when the buffer is sent or received into, and when a transaction begins and ends (all calls
+    // below but Pack and the sizes). Those of an element also end when its list or map grows or changes in front of it. A view that
+    // has ended throws; a `ref` or a Span is not looked at again. docs/CSHARP.md
     //
     // One thread at a time may change a buffer; while nobody does, any number may read it. Dispose frees the memory; there is no
     // finalizer. Calls that are not expected to fail throw XBufferException, receiving (XReceiver) returns an XError, and wrong use
@@ -160,7 +160,7 @@ namespace XBufferNet {
         // with a state (a tuple, a span) makes no garbage. The views from before end, and so do those that `change` had.
         public bool Transact(Func<R, bool> change) => IsKept(TryTransact(change));
         public bool Transact<S>(S state, Func<R, S, bool> change) where S : allows ref struct => IsKept(TryTransact(state, change));
-        // Ok, Refused (by `change`), OverLimit, NoMemory; or Busy inside a transaction of this buffer, and then `change` is not called.
+        // Ok, Refused (by `change`), OverLimit or NoMemory; or Busy inside a transaction of this buffer: then `change` is not called.
         public XError TryTransact(Func<R, bool> change) => Transact(null, change);
         public XError TryTransact<S>(S state, Func<R, S, bool> change) where S : allows ref struct => Transact(null, state, change);
 

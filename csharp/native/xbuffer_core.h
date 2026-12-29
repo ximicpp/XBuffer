@@ -201,8 +201,8 @@ typedef struct XStream {
     uint64_t id, base, hash;
     uint32_t next, used;
 } XStream;
-// A call of rule 1. If the result is not ok, the message is as before. `checks`: 1 to end the program if the
-// message was written to since the last frame, which only programs in development should pay for.
+// A call of rule 1. If the result is not ok, the message is as before. `checks`: 1 to end the program if the message was written to
+// since the last frame, which only programs in development should pay for.
 XC_API uint32_t XC_CALL xc_apply(XCtl* c, XStream* stream, const void* frame, uint32_t bytes, uint32_t limit, uint32_t checks);
 
 // ---- content ---------------------------------------------------------------
