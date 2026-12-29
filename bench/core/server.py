@@ -6,7 +6,7 @@
                               more than 2.x in any
     server.py BASE memory     what the whole run takes as one process, with glibc and with jemalloc
 
-BASE is a checkout of 2.x as for compare.py. With --core TREE, a checkout of rewrite/core, that version takes part too and is
+BASE is a checkout of 2.x as for compare.py. With --core TREE, a checkout of v3/native, that version takes part too and is
 not judged. The rivals zpp_bits and cista are fetched into the directory of --deps, at the
 commits below. Protocol Buffers takes part in `memory` if protoc and its library are installed.
 """
@@ -46,7 +46,7 @@ NOT_JUDGED = {
 }
 # What is compared: the program and its format. 2.x is there twice, because the new library clears removed content in marked
 # messages, which players get, and in no others. A program with 2.x clears it in all messages or in none.
-NEW, CORE, BASE, CLEARING = "xbuffer", "rewrite/core", "2.x", "2.x clearing"
+NEW, CORE, BASE, CLEARING = "xbuffer", "v3/native", "2.x", "2.x clearing"
 CONTENDERS = {NEW: ("new", NEW), CORE: ("core", NEW), BASE: ("2x", "xbuffer_trusted"), CLEARING: ("2x-scrub", "xbuffer_trusted"),
               **{form: ("new", form) for form in (NEW + "_packed", *RIVALS, "protobuf")}}
 UNMARKED_CELLS = ("A", "B")  # battles and migrations, which stay between servers
@@ -64,7 +64,7 @@ def fetch(options):
 
 
 def build(options):
-    """slg_bench with XBuffer and its rivals, that of 2.x, without and with XBUFFER_SCRUB, and that of rewrite/core."""
+    """slg_bench with XBuffer and its rivals, that of 2.x, without and with XBUFFER_SCRUB, and that of v3/native."""
     commands = []
     trees = [("new", compare.ROOT), ("2x", options.base), ("2x-scrub", options.base)]
     for name, tree in trees + ([("core", options.core)] if options.core else []):
@@ -192,7 +192,7 @@ def main():
     parts = {"verify": verify, "score": score, "memory": memory}
     parser.add_argument("what", nargs="+", choices=parts)
     compare.add_options(parser)
-    parser.add_argument("--core", type=pathlib.Path, help="a checkout of rewrite/core")
+    parser.add_argument("--core", type=pathlib.Path, help="a checkout of v3/native")
     parser.add_argument("--deps", type=pathlib.Path, default=compare.ROOT / "build" / "bench-deps")
     parser.add_argument("--batches", type=int, default=9, help="processes per format")
     parser.add_argument("--cores", type=int, default=2, help="processes at the same time")

@@ -35,7 +35,7 @@
 extern "C" {
 #endif
 
-// Raised with every change of this file. The version on rewrite/core counts from 1.
+// Raised with every change of this file. The version on v3/native counts from 1.
 #define XC_INTERFACE 66u
 
 // XC_INTERFACE in the upper half, then the version of the library as 0xMMmmpp.

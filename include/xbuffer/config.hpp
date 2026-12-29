@@ -99,6 +99,6 @@ static_assert(offsetof(AlignmentProbe, second) == 8 && alignof(double) == 8,
               "XBuffer: 64-bit integers and double must be aligned to 8 bytes in a record. "
               "32-bit x86 on Linux needs -malign-double");
 static_assert(std::endian::native == std::endian::little,
-              "XBuffer: this version is only for hosts with the lowest byte first; the one on rewrite/core has the others");
+              "XBuffer: this version is only for hosts with the lowest byte first; the one on v3/native has the others");
 
 }  // namespace xbuffer::image

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""A server that passes whole messages on over TCP, bench/forward: this version against 2.x and rewrite/core.
+"""A server that passes whole messages on over TCP, bench/forward: this version against 2.x and v3/native.
 
     forward.py BASE CORE verify    every message that comes out of the server says what it has to say
     forward.py BASE CORE time      the processor time of the server per message, all of it with the sockets, and what the
                                    library has of it; the bytes on the wire
     forward.py BASE CORE memory    what the server takes per object that it holds
 
-BASE is a checkout of 2.x as for compare.py, CORE one of rewrite/core. Three processes on three cores, so nothing else may run.
+BASE is a checkout of 2.x as for compare.py, CORE one of v3/native. Three processes on three cores, so nothing else may run.
 Linux only.
 """
 import argparse

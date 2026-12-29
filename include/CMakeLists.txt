@@ -1,7 +1,7 @@
 # The targets of the headers in include/xbuffer/: XBuffer::core for a program that uses the core alone, and one target for
 # each extension in include/xbuffer/ext/, which brings the core along.
 #
-# On this branch most extensions are still those of rewrite/core: they have no target, and are not installed, until their part
+# On this branch most extensions are still those of v3/native: they have no target, and are not installed, until their part
 # of the plan in docs/DESIGN.md has replaced them.
 set(XBUFFER_TARGETS "")
 function(xbuffer_header_target name)

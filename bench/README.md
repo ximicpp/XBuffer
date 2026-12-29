@@ -4,7 +4,7 @@
 | --- | --- |
 | `cppcon2024/` | One character against six libraries: the numbers of the README and of [PERFORMANCE.md](../docs/PERFORMANCE.md#a-character) |
 | `slg/` | A strategy game server against five formats: [PERFORMANCE.md](../docs/PERFORMANCE.md#a-strategy-game-server) |
-| `forward/` | A server that passes whole messages on over TCP, against 2.x and `rewrite/core` |
+| `forward/` | A server that passes whole messages on over TCP, against 2.x and `v3/native` |
 | `core/` | The library against 2.x, operation by operation, with the limits for every change ([CONTRIBUTING.md](../CONTRIBUTING.md#speed)) |
 
 Compression is never inside a timed region.
@@ -53,14 +53,14 @@ source: `m[unit.name]` is the field itself with 2.x. A container has 12 bytes th
   whose messages stay between servers. One batch can be off by a half, so the medians of nine count; that takes three
   minutes. macOS cannot pin a process to a core: use `--cores 1 --cxx clang++` there. Players get marked messages as they lie in their buffer; the format `xbuffer_packed` packs them. `memory`
   runs the whole server as one process, which may take 1.10 of the most frugal library.
-  `--core TREE`, a checkout of `rewrite/core`, adds that version to all of it, without a limit.
+  `--core TREE`, a checkout of `v3/native`, adds that version to all of it, without a limit.
 - `forward.py` builds and runs `forward`: three processes on three cores, of which the middle one is measured. It gets units of
   300 bytes, players of 9 KB and regions of 86 KB over 8 connections, passes them on, reads the field that says where they go, or
   makes a few changes first. `cpu` is the processor time per message, the sockets included; the clock around the calls of the
   library splits the rest into `receive`, `change` and `image`, which is `borrow()`. "In place" reads each message into the
   memory of its object with `prepare()` and sends up to 32 of them from there at once; otherwise the server reads as much as
   there is, `load()` copies, and what goes out is copied together. A full server holds 100,000 units, 20,000 players or 1,000
-  regions, and each message is for another one. It needs Linux and a third checkout, that of `rewrite/core`.
+  regions, and each message is for another one. It needs Linux and a third checkout, that of `v3/native`.
 - `rich.hop` receives, changes and sends images of characters that have come through eight servers, `*.new_fill_send` starts
   with a buffer that does not know how large it gets.
 

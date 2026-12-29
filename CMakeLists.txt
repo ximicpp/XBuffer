@@ -38,7 +38,7 @@ if(MINGW AND XBUFFER_TOP_LEVEL)
 endif()
 if(XBUFFER_BUILD_TESTS)
     enable_testing()
-    # The other tests still use the library of rewrite/core. They come back into the build with their part of
+    # The other tests still use the library of v3/native. They come back into the build with their part of
     # the plan in docs/DESIGN.md.
     add_subdirectory(tests/api)
     add_subdirectory(tests/format)
