@@ -51,6 +51,19 @@ public:
     XBuffer(XBuffer&& other) noexcept = default;
     XBuffer& operator=(XBuffer&& other) noexcept = default;
 
+    // The message of another language in this process, such as XBuffer<World>.Address of C#, or one of an XShared. Null if it is
+    // not a T, or if that side has another version of XBuffer. It belongs to the side that made it, and one thread at a time
+    // changes it, whatever the language: xbuffer/ext/share.hpp.
+    static XBuffer* from(void* address) noexcept {
+        image::Space* const space = static_cast<image::Space*>(address);
+        if (space == nullptr || space->version != image::SHARED_VERSION || image::enter_of(*space) == image::GONE ||
+            space->table->fingerprint != fingerprint<T>()) {
+            return nullptr;
+        }
+        space->drops = &image::dropped;   // from now on records of this message can be dropped
+        return reinterpret_cast<XBuffer*>(space);
+    }
+
     // The root. An empty buffer that is not constant takes its memory now; what a constant one gave before is T{} and stays so.
     XBUFFER_INLINE T* operator->() { return &**this; }
     XBUFFER_INLINE T& operator*() {
