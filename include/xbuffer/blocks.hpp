@@ -36,9 +36,7 @@ inline constexpr std::uint32_t MESSAGE_ALIGN = 64;
 inline constexpr std::uint32_t MESSAGE_EXTRA = MESSAGE_ALIGN + sizeof(Room) + COPY_SLACK;
 XBUFFER_INLINE std::byte* message_in(void* memory) noexcept {
     std::byte* const place = bytes_at(memory) + sizeof(Room);
-    std::byte* const message = place + ((std::uintptr_t{0} - address_of(place)) & (MESSAGE_ALIGN - 1));
-    ::new (message - sizeof(Room)) Room{};
-    return message;
+    return place + ((std::uintptr_t{0} - address_of(place)) & (MESSAGE_ALIGN - 1));
 }
 
 // The first offset at which a block can lie.
@@ -65,6 +63,7 @@ XBUFFER_INLINE void give_back(Space& space, void* memory, std::size_t bytes) noe
 XBUFFER_INLINE void use_memory(Space& space, void* owned, std::uint32_t room, std::uint32_t end) noexcept {
     space.owned = owned;
     space.windows.first = message_in(owned);
+    ::new (space.windows.first - sizeof(Room)) Room{};
     space.windows.first_bytes = Offset{room};
     space.room = room;
     space.end = end;
@@ -115,8 +114,7 @@ XBUFFER_NOINLINE bool add_piece(Space& space, std::uint64_t bytes, Need need) {
     }
     constexpr std::size_t EXTRA = sizeof(Piece) + COPY_SLACK;
     // What lies between the first and the last piece takes longer to reach. So a small message gets one that is large for it.
-    const std::uint64_t all = from + bytes;
-    const std::uint64_t much = all < 16384 ? 4 * all : 2 * std::uint64_t{from};
+    const std::uint64_t much = from + bytes < 16384 ? 4 * std::uint64_t{from} + 2 * bytes : 2 * std::uint64_t{from};
     const std::uint64_t wish = std::min<std::uint64_t>(std::max<std::uint64_t>(much, bytes + 1024), MAX_USED - from);
     std::size_t taken = static_cast<std::size_t>(wish) + EXTRA;
     void* memory;
@@ -229,10 +227,13 @@ XBUFFER_NOINLINE void enter_slowly(Space& space) {
     set_enter(space, FREE_TO_CHANGE);
 }
 
-// All pieces behind each other in one memory with this room, for which no handle changes. False: there is none.
+// All pieces behind each other in one memory with this room, for which no handle changes. False: there is none. That of the last
+// piece will do if it is large enough: the heap takes back what is too much, which is faster than new memory.
 XBUFFER_NOINLINE bool join(Space& space, std::uint32_t room) noexcept {
     const std::uint32_t used = space.end;
-    void* const owned = memory_for(space, room);
+    const std::uint32_t has = space.pieces == nullptr ? 0 : space.room - space.pieces->from;
+    void* const last = !XBUFFER_POISON && space.ledger == nullptr && has >= room + MESSAGE_EXTRA ? space.pieces : nullptr;
+    void* owned = last != nullptr ? last : memory_for(space, room);
     if (owned == nullptr) {
         return false;
     }
@@ -240,13 +241,24 @@ XBUFFER_NOINLINE bool join(Space& space, std::uint32_t room) noexcept {
     std::uint32_t end = used;
     for (const Piece* piece = space.pieces; piece != nullptr; piece = piece->before) {
         open(piece->memory(), end - piece->from);
-        std::memcpy(to + piece->from, piece->memory(), end - piece->from);
+        std::memmove(to + piece->from, piece->memory(), end - piece->from);
         end = piece->from;
     }
     open(space.windows.first, end);
+    if (last != nullptr) {
+        space.pieces = static_cast<Piece*>(last)->before;   // it is overwritten now
+    }
     std::memcpy(to, space.windows.first, end);
     give_back_pieces(space);
     give_back_memory(space);
+    if (last != nullptr) {
+        if (void* const less = has / 3 * 2 > room ? space.memory->grow(owned, std::size_t{room} + MESSAGE_EXTRA) : nullptr) {
+            std::memmove(message_in(less), bytes_at(less) + (to - bytes_at(owned)), less != owned ? used : 0);
+            owned = less;
+        } else {
+            room = has - MESSAGE_EXTRA;
+        }
+    }
     use_memory(space, owned, room, used);
     return true;
 }

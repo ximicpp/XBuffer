@@ -239,9 +239,6 @@ XBUFFER_INLINE NewBlock take_quickly(Space& space, std::uint32_t bytes, Fill fil
             std::byte* const place = at<true>(space.windows, found);
             if (place != nullptr) [[likely]] {
                 take_from_chain(space, chain, bytes, load<Dead>(place).next);
-                if (zeros) {
-                    store(place, std::uint64_t{0});   // the rest is 0 already
-                }
             }
             return {found, place};
         }
