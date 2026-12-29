@@ -211,17 +211,17 @@ public:
 
 private:
     friend class XSpace;
-    XMapAccess(image::Space& space, image::Handle& handle) noexcept : mSpace(&space), mHandle(&handle) {}
+    XMapAccess(image::Space& space, image::Handle& handle) noexcept : mSpace(space), mHandle(&handle) {}
     static constexpr const image::Contents& contents() noexcept { return image::CONTENTS_OF<XMap<K, V>>; }
     XBUFFER_INLINE iterator at(std::uint32_t index) const noexcept {
-        return {mSpace->windows, image::parts_of(mSpace->windows, *mHandle, contents().map), index};
+        return {mSpace.windows, image::parts_of(mSpace.windows, *mHandle, contents().map), index};
     }
-    XBUFFER_INLINE std::byte* keys() const noexcept { return image::content_of(mSpace->windows, *mHandle); }
+    XBUFFER_INLINE std::byte* keys() const noexcept { return image::content_of(mSpace.windows, *mHandle); }
     XBUFFER_INLINE image::Found search(key_argument key) const noexcept {
-        return image::search<K>(mSpace->windows, keys(), mHandle->size, key);
+        return image::search<K>(mSpace.windows, keys(), mHandle->size, key);
     }
 
-    image::Space* mSpace;
+    image::Space& mSpace;   // as a reference it tells GCC that what comes from here outlives the access: -Wdangling-reference
     image::Handle* mHandle;
 };
 
@@ -298,7 +298,7 @@ inline V& XMapAccess<K, V>::operator[](key_argument key) const {
     if constexpr (!std::is_class_v<K>) {   // numbers that come in ascending order go to the end
         const K wanted = key;
         const std::uint32_t size = mHandle->size;
-        std::byte* const content = content_with_room(*mSpace, *mHandle);
+        std::byte* const content = content_with_room(mSpace, *mHandle);
         if (content != nullptr && (size == 0 || load<K>(content + (std::size_t{size} - 1) * sizeof(K)) < wanted) &&
             (!SHAPE.stays || room_at(content).free == 0)) {
             const std::size_t values = static_cast<std::size_t>(SHAPE.values(room_at(content).capacity, true));
@@ -309,15 +309,15 @@ inline V& XMapAccess<K, V>::operator[](key_argument key) const {
     }
     const Found place = search(key);
     if (place.found) [[likely]] {
-        return *object_at<V>(parts_of(mSpace->windows, *mHandle, SHAPE).value(place.index, SHAPE));
+        return *object_at<V>(parts_of(mSpace.windows, *mHandle, SHAPE).value(place.index, SHAPE));
     }
-    return *object_at<V>(insert_entry(*mSpace, *mHandle, contents(), place.index, new_key<K>(key)));
+    return *object_at<V>(insert_entry(mSpace, *mHandle, contents(), place.index, new_key<K>(key)));
 }
 template <class K, class V>
 inline bool XMapAccess<K, V>::erase(key_argument key) const noexcept {
     const image::Found place = search(key);
     if (place.found) {
-        image::erase_entry(*mSpace, *mHandle, contents(), place.index);
+        image::erase_entry(mSpace, *mHandle, contents(), place.index);
     }
     return place.found;
 }
@@ -325,16 +325,16 @@ template <class K, class V>
 inline auto XMapAccess<K, V>::erase(const_iterator at) const noexcept -> iterator {
     const std::size_t index = static_cast<std::size_t>(at.mKey - image::object_at<K>(keys()));
     image::expects(index < mHandle->size, "a position belongs to another map, or its map has changed since");
-    image::erase_entry(*mSpace, *mHandle, contents(), static_cast<std::uint32_t>(index));
+    image::erase_entry(mSpace, *mHandle, contents(), static_cast<std::uint32_t>(index));
     return this->at(static_cast<std::uint32_t>(index));
 }
 template <class K, class V>
 inline void XMapAccess<K, V>::reserve(std::size_t count) const {
-    image::reserve(*mSpace, *mHandle, contents(), count);
+    image::reserve(mSpace, *mHandle, contents(), count);
 }
 template <class K, class V>
 inline void XMapAccess<K, V>::clear() const noexcept {
-    image::clear(*mSpace, *mHandle, contents());
+    image::clear(mSpace, *mHandle, contents());
 }
 
 }  // namespace xbuffer

@@ -202,7 +202,7 @@ template <class T>
 struct EmptyMessage {
     alignas(BLOCK_ALIGN) Room none{};
     Header header;
-    alignas(BLOCK_ALIGN) T root{};
+    alignas(BLOCK_ALIGN) Constant<T> root{};
     alignas(BLOCK_ALIGN) std::byte behind[COPY_SLACK]{};   // for copies that read a little more
 };
 

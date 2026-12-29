@@ -103,8 +103,8 @@ public:
         requires image::Takes<T, A>
     const XOptionalAccess& operator=(A&& value) const {
         if constexpr (std::is_same_v<T, XString>) {   // an XOptional without a text has an empty one
-            image::set_text(*mSpace, *image::object_at<image::Handle>(bytes()), std::string_view(std::forward<A>(value)));
-            image::will_write(*mSpace, bytes() + sizeof(T), 1);
+            image::set_text(mSpace, *image::object_at<image::Handle>(bytes()), std::string_view(std::forward<A>(value)));
+            image::will_write(mSpace, bytes() + sizeof(T), 1);
             image::store(bytes() + sizeof(T), std::uint8_t{1});
         } else {
             const T made = image::made_from<T>(std::forward<A>(value));
@@ -113,9 +113,9 @@ public:
         return *this;
     }
     T& emplace() const {   // T{}, in place of what was there
-        return *image::object_at<T>(image::emplace(*mSpace, bytes(), image::TABLE_OF<T>));
+        return *image::object_at<T>(image::emplace(mSpace, bytes(), image::TABLE_OF<T>));
     }
-    void reset() const noexcept { image::reset(*mSpace, bytes(), image::TABLE_OF<T>); }
+    void reset() const noexcept { image::reset(mSpace, bytes(), image::TABLE_OF<T>); }
 
     bool has_value() const noexcept { return mOptional->has_value(); }
     explicit operator bool() const noexcept { return has_value(); }
@@ -124,10 +124,10 @@ public:
 
 private:
     friend class XSpace;
-    XOptionalAccess(image::Space& space, XOptional<T>& optional) noexcept : mSpace(&space), mOptional(&optional) {}
+    XOptionalAccess(image::Space& space, XOptional<T>& optional) noexcept : mSpace(space), mOptional(&optional) {}
     std::byte* bytes() const noexcept { return image::bytes_at(mOptional); }   // the value, and then the byte that says that there is one
 
-    image::Space* mSpace;
+    image::Space& mSpace;   // as a reference it tells GCC that what comes from here outlives the access: -Wdangling-reference
     XOptional<T>* mOptional;
 };
 

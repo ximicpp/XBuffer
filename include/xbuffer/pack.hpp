@@ -225,7 +225,8 @@ constexpr std::uint32_t MIN_BYTES_TO_SAY = 16384;
 XBUFFER_COLD void say_untidy() noexcept {
     static std::atomic<bool> said{false};
     if (!said.exchange(true, std::memory_order_relaxed)) {
-        std::fputs("XBuffer: pack() writes less than a quarter of a message, the rest is not in use: call tidy() after each round of changes\n",
+        std::fputs("XBuffer: pack() writes less than a quarter of a message, because the rest is not in use. "
+                   "tidy() after each round of changes gives it back (said once)\n",
                    stderr);
     }
 }
