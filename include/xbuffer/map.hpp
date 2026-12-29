@@ -140,8 +140,12 @@ private:
         : mWindows(windows), mParts(parts), mIndex(index) {}
     XBUFFER_INLINE static XMapIterator find(const image::Windows& windows, const image::Handle& map, image::KeyArgument<K> key) noexcept {
         std::byte* const content = image::content_of(windows, map);
+        const image::Parts parts = image::parts_of(content, map, SHAPE);
         const image::Found place = image::search<K>(windows, content, map.size, key);
-        return {&windows, image::parts_of(content, map, SHAPE), place.found ? place.index : std::uint32_t{map.size}};
+        if (!place.found) [[unlikely]] {   // a branch, so that the way to the value does not wait for the last comparison
+            return {&windows, parts, map.size};
+        }
+        return {&windows, parts, place.index};
     }
 
     // Only the index changes in a loop. So a compiler can make two loops of one, with and without places.
