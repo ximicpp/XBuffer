@@ -158,7 +158,7 @@ public:
     template <class T>
     XStatus load(XBuffer<T>& target, XBytes message) const noexcept {
         image::start_checks(image::space_of(target));
-        return image::load(image::space_of(target), message, mLimit, &image::inspect<L, T>);
+        return image::load(image::space_of(target), message, image::inspect<L, T>(message, mLimit));
     }
     template <class T>
     XView<T> view(XBytes message) const noexcept;

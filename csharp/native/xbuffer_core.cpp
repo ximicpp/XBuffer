@@ -459,7 +459,7 @@ uint32_t XC_CALL xc_load(XCtl* c, const void* message, uint32_t bytes, uint32_t 
     if (const XErrc error = inspect(space, all, untrusted, limit); error != XErrc::ok) {
         return code_of(error);
     }
-    return code_of(load(space, all, limit, &take_as_it_is));
+    return code_of(load(space, all, XErrc::ok));
 }
 uint32_t XC_CALL xc_prepare(XCtl* incoming, XCtl* reuse, uint32_t bytes, uint32_t limit, void** memory) {
     if (bytes > limit) {

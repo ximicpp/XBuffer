@@ -65,8 +65,8 @@ XErrc inspect_content(XBytes message, const Table& table) noexcept;
 XErrc inspect_reach(XBytes message, const Table& table) noexcept;
 
 using Inspect = XErrc (*)(XBytes message, std::size_t limit) noexcept;
-// The buffer gets a copy of a message, whose bytes can start anywhere, after `inspect` has accepted it.
-XErrc load(Space& space, XBytes message, std::size_t limit, Inspect inspect) noexcept;
+// The buffer gets a copy of a message, whose bytes can start anywhere, if `inspected`, what an Inspect says of it, is ok.
+XErrc load(Space& space, XBytes message, XErrc inspected) noexcept;
 
 // `memory` takes that of `reuse`, or new memory with room for changes, and has `bytes` that can be written from byte 0 on.
 XErrc prepare(Space& memory, Space& reuse, std::size_t bytes) noexcept;
@@ -499,9 +499,9 @@ XBUFFER_NOINLINE XErrc load_slowly(Space& space, XBytes message) noexcept {
     tear_down(aside);
     return result;
 }
-XBUFFER_NOINLINE XErrc load(Space& space, XBytes message, std::size_t limit, Inspect inspect) noexcept {
-    if (const XErrc error = inspect(message, limit); error != XErrc::ok) [[unlikely]] {
-        return error;
+XBUFFER_NOINLINE XErrc load(Space& space, XBytes message, XErrc inspected) noexcept {
+    if (inspected != XErrc::ok) [[unlikely]] {
+        return inspected;
     }
     const std::uint32_t used = static_cast<std::uint32_t>(message.size());
     if (XBUFFER_DEBUG != 0 || !is_usual(space) || space.pieces != nullptr || used > space.room ||
@@ -509,8 +509,8 @@ XBUFFER_NOINLINE XErrc load(Space& space, XBytes message, std::size_t limit, Ins
         return load_slowly(space, message);
     }
     end_references_unwatched(space);
-    std::memcpy(space.windows.first, message.data(), used);
-    begin_with(space, used, object_at<Header>(space.windows.first)->dead);
+    begin_with(space, used, load<std::uint32_t>(message.data() + offsetof(Header, dead)));
+    std::memcpy(space.windows.first, message.data(), used);   // at the end: then this function keeps no register
     return XErrc::ok;
 }
 
