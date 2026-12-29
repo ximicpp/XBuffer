@@ -30,7 +30,18 @@ base = "afee66e2"
 "records.walk_1000" = 1.50
 "records.walk_10000" = 1.55
 "map.walk_records" = 1.50
-"crowd.walk_items" = 1.10
+# Small operations that stayed above their limit after all that was found to make them faster. On 2026-12-29 the owner has
+# decided that such a cell may take up to 1.25, and `buffer.copy` 1.40; whole messages and the server keep their limits. Each
+# has the least that it needs. What it costs and why: section 11 of docs/DESIGN.md.
+"buffer.copy" = 1.40
+"map.walk_texts" = 1.23
+"map.change_record" = 1.18
+"crowd.walk_items" = 1.18
+"string.compare" = 1.15
+"records.walk_ordered_20" = 1.15
+"records.walk_ordered_100" = 1.10
+"records.walk_ordered_1000" = 1.08
+"vector.erase_number" = 1.12
 "map.walk*" = 1.05
 # Several changes as one, and deltas: the change, comparing and sending together, and what a receiver does.
 "transact.*" = 1.05
