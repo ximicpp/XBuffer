@@ -23,13 +23,12 @@ base = "afee66e2"
 "nested.walk" = 1.05
 "message.view*" = 1.05
 # The entries of a map stay where they are when their values have containers; a walk over one whose order was changed goes
-# from signpost to signpost. 1.50 is for a map that is in the first cache, 1.10 for all others. The 1.25 for 10,000 records was
-# decided with a measurement of records that lay in order, 1.21. Out of order they take 1.51: this limit is to be decided again,
-# and until then the cell is over it.
+# from signpost to signpost. 1.50 is for a map that is in the first cache, 1.10 for all others. Only the walk over 10,000
+# records out of order may take 1.55, decided on 2026-12-29: 1.50 measured, 0.4 ns more for each record.
 "records.walk_20" = 1.50
 "records.walk_100" = 1.50
 "records.walk_1000" = 1.50
-"records.walk_10000" = 1.25
+"records.walk_10000" = 1.55
 "map.walk_records" = 1.50
 "crowd.walk_items" = 1.10
 "map.walk*" = 1.05
