@@ -266,9 +266,12 @@ inline constexpr std::uint32_t MIN_ROOM_TO_REDUCE = 16384;
 XBUFFER_NOINLINE bool lay_out_anew(Space& space, std::uint32_t most = MAX_USED) noexcept {
     const Table& table = *space.table;
     const std::byte* const root = space.windows.first + sizeof(Header);
-    const std::uint64_t growing = root_end(table) + measure<Form::growing>(space.windows, root, 1, table);
-    const bool grows = growing <= most;
-    const std::uint64_t bytes = grows ? growing : root_end(table) + measure<Form::compact>(space.windows, root, 1, table);
+    // No block gets larger than it is, so what is in use is enough.
+    std::uint64_t bytes = space.end - space.dead;
+    const bool grows = bytes <= most || root_end(table) + measure<Form::growing>(space.windows, root, 1, table) <= most;
+    if (!grows) {
+        bytes = root_end(table) + measure<Form::compact>(space.windows, root, 1, table);
+    }
     std::uint32_t room = with_room(bytes);
     if (space.pieces == nullptr && space.room > room && (space.room < MIN_ROOM_TO_REDUCE || room > space.room / 4)) {
         room = space.room;   // else it is a much larger one than needed
@@ -280,8 +283,8 @@ XBUFFER_NOINLINE bool lay_out_anew(Space& space, std::uint32_t most = MAX_USED) 
     std::byte* const to = message_in(owned);
     const std::uint32_t used = grows ? lay_out_message<Form::growing>(space.windows, to, bytes + COPY_SLACK, table, is_clean(space))
                                      : lay_out_message<Form::compact>(space.windows, to, bytes + COPY_SLACK, table, is_clean(space));
-    if (used != bytes) {
-        fail("internal error: a message has another size than was measured");
+    if (used > bytes) {
+        fail("internal error: a message is larger than what was in use");
     }
     const Enter reason = enter_of(space);
     give_back_all(space);

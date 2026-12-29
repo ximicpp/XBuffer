@@ -196,20 +196,28 @@ struct NewBlock {
 };
 // The same, or null if take_slowly() has to do it.
 XBUFFER_INLINE NewBlock take_quickly(Space& space, std::uint32_t bytes, Fill fill = Fill::some) noexcept {
-    if (!XBUFFER_POISON && (space.careful & ~static_cast<std::uint32_t>(fill)) == 0 && bytes <= MAX_SMALL_BLOCK) [[likely]] {
+    if (!XBUFFER_POISON && (space.careful & ~IS_CLEAN) == 0 && bytes <= MAX_SMALL_BLOCK) [[likely]] {
+        const bool zeros = (space.careful & ~static_cast<std::uint32_t>(fill)) != 0;
         const std::uint32_t chain = bytes / BLOCK_ALIGN - 1;
         if ((static_cast<std::uint64_t>(space.chains) >> chain & 1) != 0) {
             const std::uint32_t found = space.heads[chain];
             std::byte* const place = at<true>(space.windows, found);
             if (place != nullptr) [[likely]] {
                 take_from_chain(space, chain, bytes, load<Dead>(place).next);
+                if (zeros) {
+                    store(place, std::uint64_t{0});   // the rest is 0 already
+                }
             }
             return {found, place};
         }
         const std::uint32_t end = space.end;
         if (bytes <= space.room - end) [[likely]] {
             space.end = end + bytes;
-            return {end, at<true>(space.windows, end)};
+            std::byte* const place = at<true>(space.windows, end);
+            if (zeros) [[unlikely]] {
+                std::memset(place, 0, bytes);
+            }
+            return {end, place};
         }
     }
     return {0, nullptr};

@@ -91,7 +91,7 @@ constexpr std::uint32_t kept_capacity(const Contents& contents, std::uint32_t si
         return 0;
     }
     const std::uint64_t most = std::uint64_t{size} + (bytes >= MIN_BYTES_FOR_DOUBLE ? size : size / 2);
-    return static_cast<std::uint32_t>(std::max<std::uint64_t>(std::min<std::uint64_t>(capacity, most), size + size / 8));
+    return static_cast<std::uint32_t>(std::min<std::uint64_t>(capacity, most));
 }
 template <Form FORM>
 XBUFFER_INLINE std::uint32_t new_capacity(const Handle& handle, const Contents& contents, const std::byte* content) noexcept {

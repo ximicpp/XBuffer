@@ -310,8 +310,12 @@ XBUFFER_NOINLINE std::byte* grow_last_map(Space& space, Handle& map, const Conte
     }
     content = content_of(space.windows, map);
     room_at(content).capacity = wanted;
-    std::memmove(content + contents.map.values(wanted, true), content + contents.map.values(capacity, true),
-                 std::size_t{map.size} * contents.map.value);
+    std::byte* const values = content + contents.map.values(capacity, true);
+    std::byte* const moved = content + contents.map.values(wanted, true);
+    std::memmove(moved, values, std::size_t{map.size} * contents.map.value);
+    if (space.careful != 0) {   // a message for players: no old bytes where the values were
+        std::memset(values, 0, static_cast<std::size_t>(moved - values));
+    }
     return content;
 }
 // A map gets a block with more room, and its entries are in the order of their keys then. `from` as above.
@@ -319,7 +323,7 @@ XBUFFER_NOINLINE std::byte* grow_map(Space& space, Handle& map, const Contents& 
                                      const void* from, Outgrown& old) {
     const MapShape& shape = contents.map;
     const std::uint32_t bytes = block_for(contents, needed, wanted);
-    if (map.has_room() && space.careful == 0) {
+    if (map.has_room() && (space.careful & ~IS_CLEAN) == 0) {
         std::byte* const content = grow_last_map(space, map, contents, static_cast<std::uint32_t>(wanted), from);
         if (content != nullptr) {
             return content;
