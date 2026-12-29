@@ -11,6 +11,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <iterator>
 #include <memory>
 #include <new>
@@ -89,26 +90,28 @@ public:
     XVectorAccess(const XVectorAccess&) noexcept = default;
     XVectorAccess& operator=(const XVectorAccess&) = delete;   // XSpace::copy() copies the elements
 
-    T* data() const noexcept;
-    T* begin() const noexcept;
-    T* end() const noexcept;
-    T& operator[](std::size_t index) const noexcept;
-    T& front() const noexcept;
-    T& back() const noexcept;
-    std::uint32_t size() const noexcept;
-    bool empty() const noexcept;
-    std::uint32_t capacity() const noexcept;
+    XBUFFER_INLINE T* data() const noexcept { return image::object_at<T>(image::content_of(mSpace.windows, *mHandle)); }
+    XBUFFER_INLINE T* begin() const noexcept { return data(); }
+    XBUFFER_INLINE T* end() const noexcept { return data() + mHandle->size; }
+    XBUFFER_INLINE T& operator[](std::size_t index) const noexcept {
+        image::expects(index < mHandle->size, "an index is not below the size of its list");
+        return data()[index];
+    }
+    XBUFFER_INLINE T& front() const noexcept { return (*this)[0]; }
+    XBUFFER_INLINE T& back() const noexcept { return (*this)[std::size_t{mHandle->size} - 1]; }
+    XBUFFER_INLINE std::uint32_t size() const noexcept { return mHandle->size; }
+    XBUFFER_INLINE bool empty() const noexcept { return mHandle->size == 0; }
+    std::uint32_t capacity() const noexcept { return image::capacity_of(mSpace, *mHandle); }
 
     // Every argument may be an element, or a part, of this very list.
     T& emplace_back() const;   // T{}: fill it in place
     template <class A>
         requires image::Takes<T, A>
     T& emplace_back(A&& value) const;
-    void push_back(const T& value) const
-        requires std::is_trivially_copyable_v<T>;
-    void push_back(XTaken<T>&& record) const;
+    XBUFFER_INLINE void push_back(const T& value) const requires std::is_trivially_copyable_v<T> { static_cast<void>(push(value)); }
+    void push_back(XTaken<T>&& record) const { static_cast<void>(insert(end(), std::move(record))); }
     void pop_back() const noexcept;
-    T* emplace(const T* at) const;   // T{}
+    T* emplace(const T* at) const { return ::new (open_gap(index_of(at))) T{}; }   // T{}
     template <class A>
         requires image::Takes<T, A>
     T* insert(const T* at, A&& value) const;
@@ -116,8 +119,14 @@ public:
     template <std::input_iterator I, std::sentinel_for<I> S>
         requires image::Takes<T, std::iter_reference_t<I>>
     T* insert(const T* at, I first, S last) const;
-    T* erase(const T* at) const noexcept;
-    T* erase(const T* first, const T* last) const noexcept;
+    T* erase(const T* at) const noexcept { return erase(at, at + 1); }
+    // `inline` tells Clang something also inside of a class: it asks for less before it makes such a function part of its caller.
+    inline T* erase(const T* first, const T* last) const noexcept {
+        const std::uint32_t index = index_of(first);
+        image::expects(first <= last, "erase() gets the end in front of the beginning");
+        image::erase(mSpace, *mHandle, contents(), index, index_of(last) - index);
+        return data() + index;
+    }
     // Takes an element out and returns it: a T without containers, otherwise an XTaken<T>.
     using taken_type = std::conditional_t<std::is_trivially_copyable_v<T>, T, XTaken<T>>;
     [[nodiscard]] taken_type extract(const T* at) const noexcept;
@@ -135,19 +144,34 @@ public:
     T* erase(int at) const = delete;
     taken_type extract(int at) const = delete;
 
-    void resize(std::size_t count) const;   // new elements are T{}
+    // New elements are T{}.
+    void resize(std::size_t count) const { image::resize(mSpace, *mHandle, contents(), count); }
     void reserve(std::size_t count) const;
-    void clear() const noexcept;
+    void clear() const noexcept { image::clear(mSpace, *mHandle, contents()); }
     // For a count that came from outside. False, and nothing done, if it cannot fit under the limit of the buffer or there is no
     // memory.
-    [[nodiscard]] bool try_resize(std::size_t count) const;
+    [[nodiscard]] inline bool try_resize(std::size_t count) const {
+        if (count > mHandle->size && (count > mSpace.limit / sizeof(T) || !image::try_reserve(mSpace, *mHandle, contents(), count))) {
+            return false;
+        }
+        resize(count);
+        return true;
+    }
 
 private:
     friend class XSpace;
     XVectorAccess(image::Space& space, image::Handle& handle) noexcept : mSpace(space), mHandle(&handle) {}
 
     static constexpr const image::Contents& contents() noexcept { return image::CONTENTS_OF<XVector<T>>; }
-    std::uint32_t index_of(const T* at) const noexcept;
+    XBUFFER_INLINE std::uint32_t index_of(const T* at) const noexcept {
+        const std::size_t index = static_cast<std::size_t>(at - data());
+        image::expects(index <= mHandle->size, "a position belongs to another list, or its list has changed since");
+        return static_cast<std::uint32_t>(index);
+    }
+    T& push(const T& value) const;
+    XBUFFER_INLINE void* open_gap(std::uint32_t index) const {
+        return image::open_gap(mSpace, *mHandle, contents(), index) - sizeof(T);
+    }
     template <class I, class S>
     void append_each(I first, S last) const;
 
@@ -169,61 +193,38 @@ XBUFFER_INLINE const std::span<const T> XConstSpace::operator[](const XVector<T>
     return {image::object_at<T>(static_cast<const std::byte*>(image::content_of(*mWindows, handle))), handle.size};
 }
 
-template <class T>
-XBUFFER_INLINE T* XVectorAccess<T>::data() const noexcept {
-    return image::object_at<T>(image::content_of(mSpace.windows, *mHandle));
-}
-template <class T>
-XBUFFER_INLINE T* XVectorAccess<T>::begin() const noexcept {
-    return data();
-}
-template <class T>
-XBUFFER_INLINE T* XVectorAccess<T>::end() const noexcept {
-    return data() + mHandle->size;
-}
-template <class T>
-XBUFFER_INLINE T& XVectorAccess<T>::operator[](std::size_t index) const noexcept {
-    image::expects(index < mHandle->size, "an index is not below the size of its list");
-    return data()[index];
-}
-template <class T>
-XBUFFER_INLINE T& XVectorAccess<T>::front() const noexcept {
-    return (*this)[0];
-}
-template <class T>
-XBUFFER_INLINE T& XVectorAccess<T>::back() const noexcept {
-    return (*this)[std::size_t{mHandle->size} - 1];
-}
-template <class T>
-XBUFFER_INLINE std::uint32_t XVectorAccess<T>::size() const noexcept {
-    return mHandle->size;
-}
-template <class T>
-XBUFFER_INLINE bool XVectorAccess<T>::empty() const noexcept {
-    return mHandle->size == 0;
-}
-template <class T>
-inline std::uint32_t XVectorAccess<T>::capacity() const noexcept {
-    return image::capacity_of(mSpace, *mHandle);
-}
-template <class T>
-XBUFFER_INLINE std::uint32_t XVectorAccess<T>::index_of(const T* at) const noexcept {
-    const std::size_t index = static_cast<std::size_t>(at - data());
-    image::expects(index <= mHandle->size, "a position belongs to another list, or its list has changed since");
-    return static_cast<std::uint32_t>(index);
-}
-
 // ---------------------------------------------------------------- one element
 
+// These and pop_back() write the size on both ways: only then does a loop keep it in a register.
 template <class T>
 XBUFFER_INLINE T& XVectorAccess<T>::emplace_back() const {
-    std::byte* const content = image::content_with_room(mSpace, *mHandle);
-    if (content == nullptr) [[unlikely]] {
-        return *::new (static_cast<void*>(image::push_slowly(mSpace, *mHandle, contents()))) T{};
+    std::byte* place = image::content_with_room(mSpace, *mHandle);
+    std::uint32_t size = mHandle->size;
+    if (place != nullptr) [[likely]] {
+        place += std::size_t{size} * sizeof(T);
+        ++size;
+    } else {
+        place = image::push_slowly(mSpace, *mHandle, contents());
+        size = mHandle->size;
     }
-    const std::uint32_t size = mHandle->size;
-    mHandle->size = size + 1;
-    return *::new (static_cast<void*>(content + std::size_t{size} * sizeof(T))) T{};
+    mHandle->size = size;
+    return *::new (static_cast<void*>(place)) T{};
+}
+template <class T>
+XBUFFER_INLINE T& XVectorAccess<T>::push(const T& value) const {
+    std::byte* const content = image::content_with_room(mSpace, *mHandle);
+    std::uint32_t size = mHandle->size;
+    T* element;
+    if (content != nullptr) [[likely]] {
+        element = ::new (static_cast<void*>(content + std::size_t{size} * sizeof(T))) T(value);
+        ++size;
+    } else {
+        const T made = value;   // it can be an element of this list, which moves
+        element = ::new (static_cast<void*>(image::push_slowly(mSpace, *mHandle, contents()))) T(made);
+        size = mHandle->size;
+    }
+    mHandle->size = size;
+    return *element;
 }
 template <class T>
 template <class A>
@@ -233,42 +234,24 @@ XBUFFER_INLINE T& XVectorAccess<T>::emplace_back(A&& value) const {
         image::insert_text(mSpace, *mHandle, mHandle->size, std::string_view(std::forward<A>(value)));
         return back();
     } else {
-        const T made = image::made_from<T>(std::forward<A>(value));
-        std::byte* const content = image::content_with_room(mSpace, *mHandle);
-        if (content == nullptr) [[unlikely]] {
-            return *::new (static_cast<void*>(image::push_slowly(mSpace, *mHandle, contents()))) T(made);
-        }
-        const std::uint32_t size = mHandle->size;
-        mHandle->size = size + 1;
-        return *::new (static_cast<void*>(content + std::size_t{size} * sizeof(T))) T(made);
+        return push(image::made_from<T>(std::forward<A>(value)));
     }
-}
-template <class T>
-XBUFFER_INLINE void XVectorAccess<T>::push_back(const T& value) const
-    requires std::is_trivially_copyable_v<T>
-{
-    static_cast<void>(emplace_back(value));
-}
-template <class T>
-inline void XVectorAccess<T>::push_back(XTaken<T>&& record) const {
-    static_cast<void>(insert(end(), std::move(record)));
 }
 template <class T>
 XBUFFER_INLINE void XVectorAccess<T>::pop_back() const noexcept {
     image::expects(!empty(), "pop_back() of an empty list");
-    const std::uint32_t size = mHandle->size - 1;
-    if (mSpace.careful == 0 && mHandle->has_room()) [[likely]] {
-        if constexpr (!image::IS_PLAIN<T>) {
-            image::release_below(mSpace, image::bytes_at(data() + size), 1, image::TABLE_OF<T>);
+    std::uint32_t size = mHandle->size - 1;
+    if (image::is_usual(mSpace) && (mHandle->at & 3) == 0) [[likely]] {   // it has room: as it is not empty, `at` is not 0
+        std::byte* const element = image::bytes_at(data() + size);
+        image::release_known<image::TABLE_OF<T>>(mSpace, element);
+        if (image::is_clean(mSpace)) {
+            std::memset(element, 0, sizeof(T));
         }
-        mHandle->size = size;
     } else {
         image::erase(mSpace, *mHandle, contents(), size, 1);
+        size = mHandle->size;
     }
-}
-template <class T>
-inline T* XVectorAccess<T>::emplace(const T* at) const {
-    return image::object_at<T>(image::insert(mSpace, *mHandle, contents(), index_of(at), 1, nullptr));
+    mHandle->size = size;
 }
 template <class T>
 template <class A>
@@ -280,7 +263,7 @@ inline T* XVectorAccess<T>::insert(const T* at, A&& value) const {
         return data() + index;
     } else {
         const T made = image::made_from<T>(std::forward<A>(value));
-        return image::object_at<T>(image::insert(mSpace, *mHandle, contents(), index, 1, &made));
+        return ::new (open_gap(index)) T(made);
     }
 }
 template <class T>
@@ -293,10 +276,6 @@ inline T* XVectorAccess<T>::insert(const T* at, XTaken<T>&& record) const {
         image::insert_taken(mSpace, *mHandle, contents(), index_of(at), *from, record.mStamp, record.bytes());
     record.mSpace = nullptr;
     return image::object_at<T>(place);
-}
-template <class T>
-inline T* XVectorAccess<T>::erase(const T* at) const noexcept {
-    return erase(at, at + 1);
 }
 template <class T>
 inline auto XVectorAccess<T>::extract(const T* at) const noexcept -> taken_type {
@@ -322,13 +301,6 @@ XTaken<T>::~XTaken() {
 
 // ---------------------------------------------------------------- several elements
 
-template <class T>
-inline T* XVectorAccess<T>::erase(const T* first, const T* last) const noexcept {
-    const std::uint32_t index = index_of(first);
-    image::expects(first <= last, "erase() gets the end in front of the beginning");
-    image::erase(mSpace, *mHandle, contents(), index, index_of(last) - index);
-    return data() + index;
-}
 // A walk that can be repeated is made twice: so the list grows once, and what it leaves behind stays until the end, because the
 // elements can come from there.
 template <class T>
@@ -387,29 +359,12 @@ void XVectorAccess<T>::append(R&& elements) const {
 }
 
 template <class T>
-inline void XVectorAccess<T>::resize(std::size_t count) const {
-    image::resize(mSpace, *mHandle, contents(), count);
-}
-template <class T>
-inline bool XVectorAccess<T>::try_resize(std::size_t count) const {
-    if (count > mHandle->size &&
-        (count > mSpace.limit / sizeof(T) || !image::try_reserve(mSpace, *mHandle, contents(), count))) {
-        return false;
-    }
-    resize(count);
-    return true;
-}
-template <class T>
 inline void XVectorAccess<T>::reserve(std::size_t count) const {
     if (mHandle->at == 0 && count != 0) {
         static_cast<void>(image::first_block(mSpace, *mHandle, sizeof(T), count, 0));
     } else {
         image::reserve(mSpace, *mHandle, contents(), count);
     }
-}
-template <class T>
-inline void XVectorAccess<T>::clear() const noexcept {
-    image::clear(mSpace, *mHandle, contents());
 }
 
 // Removes the elements for which the predicate is true and keeps the order of the others. Returns how many were removed.

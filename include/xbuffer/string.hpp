@@ -1,9 +1,9 @@
 // XString: a text of a record, and XStringAccess, which changes it: message[hero.name] = "Ada".
 #pragma once
 
-#include <xbuffer/content.hpp>
 #include <xbuffer/format.hpp>
 #include <xbuffer/space.hpp>
+#include <xbuffer/values.hpp>
 #include <xbuffer/walk.hpp>
 
 #include <compare>
@@ -74,16 +74,28 @@ public:
     XStringAccess(const XStringAccess&) noexcept = default;
 
     // The text can be a part of this very string.
-    const XStringAccess& operator=(std::string_view text) const;
-    const XStringAccess& operator=(const XStringAccess& other) const;   // the text of the other one
-    void assign(std::string_view text) const;
-    void append(std::string_view text) const;
-    void clear() const noexcept;
+    XBUFFER_INLINE const XStringAccess& operator=(std::string_view text) const {
+        assign(text);
+        return *this;
+    }
+    XBUFFER_INLINE const XStringAccess& operator=(const XStringAccess& other) const { return *this = other.view(); }   // its text
+    XBUFFER_INLINE void assign(std::string_view text) const {
+        if (text.size() <= image::LENGTH_IN_PLACE && !mHandle->in_block() && mSpace->watchers == nullptr) {
+            *mHandle = image::text_in_place(text.data(), static_cast<std::uint32_t>(text.size()));
+            return;
+        }
+        image::set_text(*mSpace, *mHandle, text);
+    }
+    void append(std::string_view text) const { image::append_text(*mSpace, *mHandle, text); }
+    void clear() const noexcept { image::clear(*mSpace, *mHandle, image::TEXT); }
 
-    std::string_view view() const noexcept;   // until the text changes, or references end
-    operator std::string_view() const noexcept;
-    std::uint32_t size() const noexcept;
-    bool empty() const noexcept;
+    // Until the text changes, or references end.
+    XBUFFER_INLINE std::string_view view() const noexcept { return image::text_of(mSpace->windows, *mHandle); }
+    XBUFFER_INLINE operator std::string_view() const noexcept { return view(); }
+    XBUFFER_INLINE std::uint32_t size() const noexcept {
+        return mHandle->in_place() ? mHandle->length_in_place() : std::uint32_t{mHandle->size};
+    }
+    XBUFFER_INLINE bool empty() const noexcept { return size() == 0; }
 
     // Bytes compared as unsigned numbers, then the lengths: the order of a map's keys.
     friend bool operator==(const XStringAccess& a, const XStringAccess& b) noexcept { return a.view() == b.view(); }
@@ -98,31 +110,6 @@ private:
     image::Space* mSpace;
     image::Handle* mHandle;
 };
-
-XBUFFER_INLINE std::string_view XStringAccess::view() const noexcept { return image::text_of(mSpace->windows, *mHandle); }
-XBUFFER_INLINE XStringAccess::operator std::string_view() const noexcept { return view(); }
-XBUFFER_INLINE std::uint32_t XStringAccess::size() const noexcept {
-    return mHandle->in_place() ? mHandle->length_in_place() : std::uint32_t{mHandle->size};
-}
-XBUFFER_INLINE bool XStringAccess::empty() const noexcept { return size() == 0; }
-
-XBUFFER_INLINE void XStringAccess::assign(std::string_view text) const {
-    if (text.size() <= image::LENGTH_IN_PLACE && !mHandle->in_block() && mSpace->watchers == nullptr) {
-        *mHandle = image::text_in_place(text.data(), static_cast<std::uint32_t>(text.size()));
-        return;
-    }
-    image::set_text(*mSpace, *mHandle, text);
-}
-XBUFFER_INLINE const XStringAccess& XStringAccess::operator=(std::string_view text) const {
-    assign(text);
-    return *this;
-}
-XBUFFER_INLINE const XStringAccess& XStringAccess::operator=(const XStringAccess& other) const {
-    assign(other.view());
-    return *this;
-}
-inline void XStringAccess::append(std::string_view text) const { image::append_text(*mSpace, *mHandle, text); }
-inline void XStringAccess::clear() const noexcept { image::clear(*mSpace, *mHandle, image::TEXT); }
 
 XBUFFER_INLINE XStringAccess XSpace::operator[](XString& text) noexcept {
     image::look_at(&mSpace, &text, &image::TEXT);

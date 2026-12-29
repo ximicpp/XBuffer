@@ -62,13 +62,9 @@ public:
     operator XConstSpace() const noexcept { return XConstSpace(mWindows); }
     const std::string_view operator[](const XString& text) const noexcept { return XConstSpace(*this)[text]; }
     template <class E>
-    const std::span<const E> operator[](const XVector<E>& list) const noexcept {
-        return XConstSpace(*this)[list];
-    }
+    const std::span<const E> operator[](const XVector<E>& list) const noexcept { return XConstSpace(*this)[list]; }
     template <class K, class V>
-    XMapView<K, V> operator[](const XMap<K, V>& map) const noexcept {
-        return XConstSpace(*this)[map];
-    }
+    XMapView<K, V> operator[](const XMap<K, V>& map) const noexcept { return XConstSpace(*this)[map]; }
 
 private:
     template <XLink L>
@@ -160,7 +156,10 @@ public:
 
     // The buffer gets a copy of the message, whose bytes can start anywhere but not in the buffer itself.
     template <class T>
-    XStatus load(XBuffer<T>& target, XBytes message) const noexcept;
+    XStatus load(XBuffer<T>& target, XBytes message) const noexcept {
+        image::start_checks(image::space_of(target));
+        return image::load(image::space_of(target), message, image::inspect<L, T>(message, mLimit));
+    }
     template <class T>
     XView<T> view(XBytes message) const noexcept;
     // The bytes would be gone when the view is used.
@@ -177,12 +176,6 @@ private:
 
 template <XLink L>
 template <class T>
-XStatus XReceiver<L>::load(XBuffer<T>& target, XBytes message) const noexcept {
-    image::start_checks(image::space_of(target));
-    return image::load(image::space_of(target), message, mLimit, &image::inspect<L, T>);
-}
-template <XLink L>
-template <class T>
 XView<T> XReceiver<L>::view(XBytes message) const noexcept {
     image::start_to_load(message);
     XView<T> result;
@@ -190,7 +183,7 @@ XView<T> XReceiver<L>::view(XBytes message) const noexcept {
                                                                                  : image::inspect<L, T, true>(message, mLimit);
     if (result) {
         result.mWindows.first = const_cast<std::byte*>(message.data());
-        result.mWindows.first_units = static_cast<image::Units>(message.size() / image::BLOCK_ALIGN);
+        result.mWindows.first_bytes = static_cast<image::Offset>(message.size());
     }
     return result;
 }

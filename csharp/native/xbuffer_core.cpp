@@ -5,6 +5,7 @@
 #include <xbuffer/content.hpp>
 #include <xbuffer/debug.hpp>
 #include <xbuffer/entries.hpp>
+#include <xbuffer/ext/changes.hpp>
 #include <xbuffer/ext/delta.hpp>
 #include <xbuffer/ext/handshake.hpp>
 #include <xbuffer/ext/share.hpp>
@@ -97,9 +98,9 @@ const Handle& container_at(const void* handle) noexcept { return *static_cast<co
 
 static_assert(offsetof(XCtl, first) == offsetof(Space, windows) + offsetof(Windows, first));
 static_assert(offsetof(XCtl, last) == offsetof(Space, windows) + offsetof(Windows, last));
-static_assert(offsetof(XCtl, first_units) == offsetof(Space, windows) + offsetof(Windows, first_units));
+static_assert(offsetof(XCtl, first_bytes) == offsetof(Space, windows) + offsetof(Windows, first_bytes));
 static_assert(offsetof(XCtl, last_from) == offsetof(Space, windows) + offsetof(Windows, last_from));
-static_assert(offsetof(XCtl, last_units) == offsetof(Space, windows) + offsetof(Windows, last_units));
+static_assert(offsetof(XCtl, last_bytes) == offsetof(Space, windows) + offsetof(Windows, last_bytes));
 static_assert(offsetof(XCtl, room_first) == offsetof(Space, windows) + offsetof(Windows, room_first));
 static_assert(offsetof(XCtl, room_last) == offsetof(Space, room_last) && offsetof(XCtl, stamp) == offsetof(Space, stamp));
 static_assert(offsetof(XCtl, current) == offsetof(Space, current) && offsetof(XCtl, enter) == offsetof(Space, enter));
@@ -458,7 +459,7 @@ uint32_t XC_CALL xc_load(XCtl* c, const void* message, uint32_t bytes, uint32_t 
     if (const XErrc error = inspect(space, all, untrusted, limit); error != XErrc::ok) {
         return code_of(error);
     }
-    return code_of(load(space, all, limit, &take_as_it_is));
+    return code_of(load(space, all, XErrc::ok));
 }
 uint32_t XC_CALL xc_prepare(XCtl* incoming, XCtl* reuse, uint32_t bytes, uint32_t limit, void** memory) {
     if (bytes > limit) {

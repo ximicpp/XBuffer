@@ -14,6 +14,8 @@ namespace {
 struct Wide {
     std::array<lib::XString, 300> names;
     std::array<lib::XOptional<std::int32_t>, 300> values;
+    std::array<lib::XVector<std::uint16_t>, 20> numbers;
+    std::array<lib::XVector<lib::XString>, 20> texts;
 };
 
 struct Message {
@@ -23,7 +25,7 @@ struct Message {
 
 }  // namespace
 
-XBUFFER_RECORD(Wide, names, values)
+XBUFFER_RECORD(Wide, names, values, numbers, texts)
 XBUFFER_RECORD(Message, wides, by_number)
 XBUFFER_MESSAGE(Message, "test.Wide")
 
@@ -38,11 +40,22 @@ void fill(lib::XSpace& in, Wide& wide) {
             wide.values[i] = static_cast<std::int32_t>(i);
         }
     }
+    for (std::size_t i = 0; i != 20; ++i) {
+        in[wide.numbers[i]].push_back(static_cast<std::uint16_t>(i));
+        in[in[wide.texts[i]].emplace_back()] = name_of(20 + i);
+    }
 }
 bool is_filled(lib::XConstSpace in, const Wide& wide) {
     for (std::size_t i = 0; i != 300; ++i) {
         if (in[wide.names[i]] != name_of(i) || wide.values[i].has_value() != (i % 3 == 0) ||
             (i % 3 == 0 && *wide.values[i] != static_cast<std::int32_t>(i))) {
+            return false;
+        }
+    }
+    for (std::size_t i = 0; i != 20; ++i) {
+        const auto numbers = in[wide.numbers[i]];
+        const auto texts = in[wide.texts[i]];
+        if (numbers.size() != 1 || numbers[0] != i || texts.size() != 1 || in[texts[0]] != name_of(20 + i)) {
             return false;
         }
     }

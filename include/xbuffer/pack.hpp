@@ -95,12 +95,13 @@ XBUFFER_NOINLINE std::byte* pack_map(const Handle& source, std::byte* to, std::b
     return out + bytes;
 }
 
+constexpr bool is_same(const Table* a, const Table* b) { return XBUFFER_IS_CONSTANT(a == b) && a == b; }
 // The first container that differs from this one only in its place.
 constexpr std::size_t first_like(const Table& table, std::size_t slot) {
     const Contents& same = table.slots[slot].contents;
     std::size_t i = 0;
-    while (table.slots[i].contents.kind != same.kind || table.slots[i].contents.element != same.element ||
-           table.slots[i].contents.value != same.value) {
+    while (table.slots[i].contents.kind != same.kind || !is_same(table.slots[i].contents.element, same.element) ||
+           !is_same(table.slots[i].contents.value, same.value)) {
         ++i;
     }
     return i;
@@ -203,7 +204,7 @@ XBUFFER_INLINE std::uint32_t pack_message(Target& target) noexcept {
     std::memcpy(to, root, TABLE.size);
     const std::byte* const end = pack_slots<TABLE>(root, to, to + BYTES, target);
     const std::uint32_t used = static_cast<std::uint32_t>(end - target.start);
-    store(target.start, make_header(TABLE.fingerprint, used, true));
+    write_header(target.start, TABLE.fingerprint, used, true);
     return used;
 }
 
@@ -230,9 +231,7 @@ XBUFFER_INLINE void look_at_pack([[maybe_unused]] const Space& space, [[maybe_un
 
 // Into a string or a vector of the program, which can throw when it takes memory.
 template <class Bytes>
-XBUFFER_NOINLINE void make_size(Bytes& out, std::size_t bytes) {
-    out.resize(bytes);
-}
+XBUFFER_NOINLINE void make_size(Bytes& out, std::size_t bytes) { out.resize(bytes); }
 template <const Table& TABLE, class Bytes>
 XErrc pack_to(const Space& space, Bytes& out) {
     if (is_held(space)) [[unlikely]] {

@@ -33,6 +33,8 @@ namespace xbuffer::image {
 std::byte* push_slowly(Space& space, Handle& list, const Contents& contents, const void* from);
 // `count` new elements in front of this index, with the bytes at `from`, or T{} for null. Returns the first one.
 std::byte* insert(Space& space, Handle& list, const Contents& contents, std::uint32_t index, std::uint32_t count, const void* from);
+// The same for one element, which has any bytes: the caller writes it. Returns its end, as memmove() does.
+std::byte* open_gap(Space& space, Handle& list, const Contents& contents, std::uint32_t index);
 void insert_text(Space& space, Handle& list, std::uint32_t index, std::string_view text);   // into a list of texts
 // A record that was taken out of the message `from`, which had this stamp then. It has no blocks afterwards.
 std::byte* insert_taken(Space& space, Handle& list, const Contents& contents, std::uint32_t index, Space& from, Stamp stamp,
@@ -69,8 +71,6 @@ struct NewKey {
 // A new entry; `index` is the place of its key among the others. Returns the place of its value, which the caller writes.
 std::byte* insert_entry(Space& space, Handle& map, const Contents& contents, std::uint32_t index, NewKey key);
 void erase_entry(Space& space, Handle& map, const Contents& contents, std::uint32_t index) noexcept;
-// The value of the key at this index.
-std::byte* value_at(const Windows& windows, const Handle& map, const Contents& contents, std::uint32_t index) noexcept;
 
 // ---------------------------------------------------------------- values
 
@@ -119,10 +119,6 @@ XBUFFER_INLINE void write_new(std::byte* to, std::uint64_t count, const Table& t
     }
 }
 
-XBUFFER_INLINE std::byte* value_at(const Windows& windows, const Handle& map, const Contents& contents, std::uint32_t index) noexcept {
-    return parts_of(windows, map, contents.map).value(index, contents.map);
-}
-
 XBUFFER_NOINLINE std::uint32_t capacity_of(const Space& space, const Handle& container) noexcept {
     if (container.has_room()) {
         return room_at(content_of(space.windows, container)).capacity;
@@ -145,6 +141,21 @@ XBUFFER_NOINLINE void release_below(Space& space, const std::byte* values, std::
                 release_block(space, container, slot.contents);
             }
         }
+    }
+}
+// The same for one value of a type that the compiler knows. Often there is nothing below it.
+template <const Table& TABLE>
+XBUFFER_INLINE void release_known(Space& space, const std::byte* value) noexcept {
+    constexpr std::uint32_t FEW = 4;
+    if constexpr (TABLE.slot_count == 1) {
+        const Handle& only = *object_at<Handle>(value + TABLE.slots[0].offset);
+        return only.in_block() ? release_block(space, only, TABLE.slots[0].contents) : void();
+    }
+    const bool any = []<std::size_t... I>(const std::byte* at, std::index_sequence<I...>) XBUFFER_INLINE_LAMBDA {
+        return TABLE.slot_count > FEW || (object_at<Handle>(at + TABLE.slots[I].offset)->in_block() || ...);
+    }(value, std::make_index_sequence<TABLE.slot_count <= FEW ? TABLE.slot_count : 0>{});
+    if (any) {
+        release_below(space, value, 1, TABLE);
     }
 }
 // The blocks belong to somebody else now.
@@ -176,8 +187,8 @@ XBUFFER_NOINLINE void release_slowly(Space& space, const Handle& container, cons
     give(space, block.offset, block.bytes);
 }
 XBUFFER_NOINLINE void release_block(Space& space, const Handle& container, const Contents& contents) noexcept {
-    const std::byte* const content = place_of<true>(space.windows, container.at / BLOCK_ALIGN);
-    if (!contents.plain || !container.has_room() || content == nullptr) {
+    const std::byte* const content = at<true>(space.windows, container.at);
+    if (!contents.plain || (container.at & EXACT) != 0 || content == nullptr) {
         return release_slowly(space, container, contents);
     }
     const Extent block = extent_with_room(container, contents, content);
@@ -203,7 +214,7 @@ XBUFFER_NOINLINE void clear(Space& space, Handle& container, const Contents& con
         will_write(space, &room, sizeof(Room));
         will_end(space, content, bytes);
         release_elements(space, container, contents);
-        if ((space.careful & IS_CLEAN) != 0) {
+        if (is_clean(space)) {
             will_write(space, content, bytes);
             std::memset(content, 0, bytes);
         }
@@ -239,10 +250,6 @@ XBUFFER_INLINE std::uint32_t block_for(const Contents& contents, std::uint64_t n
     return static_cast<std::uint32_t>(bytes);
 }
 
-// How many elements there is room for in a block for this many: a text finds more at its end.
-XBUFFER_INLINE std::uint32_t capacity_in(std::uint32_t bytes, std::uint32_t stride, std::uint64_t count) noexcept {
-    return stride == 1 ? bytes - std::uint32_t{sizeof(Room)} : static_cast<std::uint32_t>(count);
-}
 XBUFFER_INLINE std::byte* begin_list(Handle& list, NewBlock block, std::uint32_t capacity, std::uint32_t size) noexcept {
     ::new (block.place) Room{capacity, 0};
     list = Handle{block.offset + std::uint32_t{sizeof(Room)}, size};
@@ -256,15 +263,15 @@ XBUFFER_NOINLINE std::byte* first_block_slowly(Space& space, Handle& list, std::
     }
     const NewBlock block = take(space, static_cast<std::uint32_t>(bytes));
     will_write(space, &list, sizeof(Handle));
-    return begin_list(list, block, capacity_in(static_cast<std::uint32_t>(bytes), stride, count), size);
+    return begin_list(list, block, static_cast<std::uint32_t>(count), size);
 }
 // The first block of a list or a text, with room for `count` elements, of which the caller writes the first `size` ones. Returns
 // its content.
 XBUFFER_NOINLINE std::byte* first_block(Space& space, Handle& list, std::uint32_t stride, std::uint64_t count, std::uint32_t size) {
-    const std::uint64_t bytes = round_up(count * stride) + sizeof(Room);
-    if (count <= MAX_SMALL_BLOCK && bytes <= MAX_SMALL_BLOCK) [[likely]] {
-        if (const NewBlock block = take_quickly(space, static_cast<std::uint32_t>(bytes)); block.place != nullptr) [[likely]] {
-            return begin_list(list, block, capacity_in(static_cast<std::uint32_t>(bytes), stride, count), size);
+    if (count <= MAX_SMALL_BLOCK) [[likely]] {   // so the product cannot be too large
+        const NewBlock block = take_quickly(space, round_up(count * stride) + sizeof(Room));
+        if (block.place != nullptr) [[likely]] {
+            return begin_list(list, block, static_cast<std::uint32_t>(count), size);
         }
     }
     return first_block_slowly(space, list, stride, count, size);
@@ -275,7 +282,7 @@ XBUFFER_NOINLINE std::byte* grow(Space& space, Handle& list, const Contents& con
                                  const void* from, Outgrown& old) {
     const std::uint32_t stride = contents.stride;
     const std::uint32_t bytes = block_for(contents, needed, wanted);
-    const std::uint32_t capacity = capacity_in(bytes, stride, wanted);
+    const std::uint32_t capacity = contents.kind == Kind::string ? bytes - std::uint32_t{sizeof(Room)} : static_cast<std::uint32_t>(wanted);
     const bool had = list.in_block();
     if (list.has_room()) {
         const Extent before = extent_of(space.windows, list, contents);
@@ -318,8 +325,12 @@ XBUFFER_NOINLINE std::byte* grow_last_map(Space& space, Handle& map, const Conte
     }
     content = content_of(space.windows, map);
     room_at(content).capacity = wanted;
-    std::memmove(content + contents.map.values(wanted, true), content + contents.map.values(capacity, true),
-                 std::size_t{map.size} * contents.map.value);
+    std::byte* const values = content + contents.map.values(capacity, true);
+    std::byte* const moved = content + contents.map.values(wanted, true);
+    std::memmove(moved, values, std::size_t{map.size} * contents.map.value);
+    if (space.careful != 0) {   // a message for players: no old bytes where the values were
+        std::memset(values, 0, static_cast<std::size_t>(moved - values));
+    }
     return content;
 }
 // A map gets a block with more room, and its entries are in the order of their keys then. `from` as above.
@@ -327,7 +338,7 @@ XBUFFER_NOINLINE std::byte* grow_map(Space& space, Handle& map, const Contents& 
                                      const void* from, Outgrown& old) {
     const MapShape& shape = contents.map;
     const std::uint32_t bytes = block_for(contents, needed, wanted);
-    if (map.has_room() && space.careful == 0) {
+    if (map.has_room() && is_usual(space)) {
         std::byte* const content = grow_last_map(space, map, contents, static_cast<std::uint32_t>(wanted), from);
         if (content != nullptr) {
             return content;
@@ -471,29 +482,25 @@ XBUFFER_NOINLINE std::byte* insert_anyhow(Space& space, Handle& list, const Cont
     }
     return place;
 }
-XBUFFER_NOINLINE std::byte* insert_between(std::byte* place, std::size_t behind, const void* from, std::size_t bytes) noexcept {
-    std::memmove(place + bytes, place, behind);
-    if (bytes == 4) {
-        std::memcpy(place, from, 4);
-        return place;
+// The usual cases, without a stack frame: the list has room, and nobody watches.
+XBUFFER_NOINLINE std::byte* open_gap(Space& space, Handle& list, const Contents& contents, std::uint32_t index) {
+    const std::uint32_t size = list.size;
+    const std::size_t stride = contents.stride;
+    std::byte* const content = content_with_room(space, list);   // null also if somebody watches
+    if (content == nullptr) [[unlikely]] {
+        return insert_anyhow(space, list, contents, index, 1, nullptr) + stride;
     }
-    return static_cast<std::byte*>(std::memcpy(place, from, bytes));
+    std::byte* const place = content + index * stride;
+    list.size = size + 1;
+    return static_cast<std::byte*>(std::memmove(place + stride, place, (size - index) * stride));
 }
-// The usual case, without a stack frame: the list has room, the elements come from elsewhere, and nobody watches.
 XBUFFER_NOINLINE std::byte* insert(Space& space, Handle& list, const Contents& contents, std::uint32_t index, std::uint32_t count,
                                    const void* from) {
     const std::uint32_t size = list.size;
-    std::byte* const content = content_with_room(space, list);   // null also if somebody watches
-    if (content != nullptr && from != nullptr) [[likely]] {
-        const std::size_t stride = contents.stride;
-        if (count <= room_at(content).capacity - size && address_of(from) - address_of(content) >= size * stride) [[likely]] {
-            std::byte* const place = content + index * stride;
-            list.size = size + count;
-            if (index != size) {
-                return insert_between(place, (size - index) * stride, from, count * stride);
-            }
-            return static_cast<std::byte*>(std::memcpy(place, from, count * stride));
-        }
+    std::byte* const content = content_with_room(space, list);
+    if (content != nullptr && from != nullptr && index == size && count <= room_at(content).capacity - size) [[likely]] {
+        list.size = size + count;
+        return static_cast<std::byte*>(std::memcpy(content + std::size_t{size} * contents.stride, from, std::size_t{count} * contents.stride));
     }
     return insert_anyhow(space, list, contents, index, count, from);
 }
@@ -532,7 +539,7 @@ XBUFFER_NOINLINE std::byte* push_anyhow(Space& space, Handle& list, const Conten
 }
 XBUFFER_NOINLINE std::byte* push_with_room(Space& space, Handle& list, const Contents& contents) {
     const std::uint32_t size = list.size;
-    if (list.has_room() && space.careful == 0 && !XBUFFER_POISON) [[likely]] {
+    if (list.has_room() && is_usual(space) && !XBUFFER_POISON) [[likely]] {
         std::byte* const content = content_of(space.windows, list);
         const std::size_t used = std::size_t{size} * contents.stride;
         if (size < room_at(content).capacity) {   // it lies between the first and the last piece
@@ -543,7 +550,7 @@ XBUFFER_NOINLINE std::byte* push_with_room(Space& space, Handle& list, const Con
             const std::uint32_t bytes = static_cast<std::uint32_t>(round_up(2 * used)) + std::uint32_t{sizeof(Room)};
             if (const NewBlock block = take_quickly(space, bytes); block.place != nullptr) {
                 const Handle before = list;
-                std::byte* const now = begin_list(list, block, capacity_in(bytes, contents.stride, 2 * std::uint64_t{size}), size + 1);
+                std::byte* const now = begin_list(list, block, 2 * size, size + 1);
                 std::memcpy(now, content, used);
                 give(space, before.content() - std::uint32_t{sizeof(Room)}, static_cast<std::uint32_t>(round_up(used)) + sizeof(Room));
                 return now + used;
@@ -551,6 +558,10 @@ XBUFFER_NOINLINE std::byte* push_with_room(Space& space, Handle& list, const Con
         }
     }
     return push_anyhow(space, list, contents);
+}
+XBUFFER_NOINLINE std::byte* clear_room(std::byte* element, std::byte* from, std::uint64_t bytes) noexcept {
+    clear_new(from, static_cast<std::size_t>(bytes));
+    return element;
 }
 // A place for one more element at the end, which counts from now on. The caller writes it. What a short list needs most often
 // is here, without a stack frame: its first block, and more room in the last block of the message.
@@ -561,16 +572,15 @@ XBUFFER_NOINLINE std::byte* push_slowly(Space& space, Handle& list, const Conten
     }
     const std::uint32_t begin = list.content();
     const std::uint32_t size = list.size;
-    const std::size_t used = std::size_t{size} * stride;
-    if (list.has_room() && size >= FIRST_ELEMENTS && used <= MAX_SMALL_BLOCK && begin + round_up(used) == space.end &&
-        begin > space.lowest && space.careful == 0 && !XBUFFER_POISON) {
-        const std::uint32_t bytes = static_cast<std::uint32_t>(round_up(2 * used));
-        std::byte* const content = place_of<true>(space.windows, begin / BLOCK_ALIGN);
-        if (content != nullptr && size == room_at(content).capacity && bytes <= space.room - begin) {
-            space.end = begin + bytes;
-            room_at(content).capacity = capacity_in(bytes + sizeof(Room), stride, 2 * std::uint64_t{size});
+    const std::uint64_t used = std::uint64_t{size} * stride;
+    if (list.has_room() && size >= FIRST_ELEMENTS && begin + round_up(used) == space.end && begin > space.lowest && is_usual(space)) {
+        std::byte* const content = at<true>(space.windows, begin);
+        const std::uint64_t end = begin + round_up(2 * used);
+        if (!XBUFFER_POISON && content != nullptr && size == room_at(content).capacity && end <= space.room) {
+            const std::uint32_t before = std::exchange(space.end, static_cast<std::uint32_t>(end));
+            room_at(content).capacity = 2 * size;
             list.size = size + 1;
-            return content + used;
+            return is_clean(space) ? clear_room(content + used, content + (before - begin), end - before) : content + used;
         }
     }
     return push_with_room(space, list, contents);
@@ -580,7 +590,7 @@ XBUFFER_NOINLINE std::byte* push_slowly(Space& space, Handle& list, const Conten
 XBUFFER_INLINE void set_smaller_size(Space& space, Handle& list, const Contents& contents, std::byte* content, std::uint32_t size) noexcept {
     const std::uint32_t before = list.size;
     if (list.has_room()) {
-        if ((space.careful & IS_CLEAN) != 0) {
+        if (is_clean(space)) {
             const std::size_t stride = contents.stride;
             std::memset(content + size * stride, 0, (before - size) * stride);
         }
@@ -653,179 +663,6 @@ XBUFFER_NOINLINE void assign(Space& space, Handle& list, const Contents& content
         set_smaller_size(space, list, contents, content, static_cast<std::uint32_t>(count));
     } else {
         list.size = static_cast<std::uint32_t>(count);
-    }
-}
-
-// ---------------------------------------------------------------- texts
-
-XBUFFER_NOINLINE void change_text(Space& space, Handle& handle, std::string_view text) {
-    if (handle.in_block()) {
-        std::byte* const content = content_of(space.windows, handle);
-        const std::uint32_t before = handle.size;
-        const std::uint32_t capacity =
-            handle.has_room() ? std::uint32_t{room_at(content).capacity} : static_cast<std::uint32_t>(round_up(before));
-        if (text.size() <= capacity && (text.size() > LENGTH_IN_PLACE || handle.has_room())) {
-            const std::uint32_t size = static_cast<std::uint32_t>(text.size());
-            will_write(space, &handle, sizeof(Handle));
-            will_write(space, content, capacity);
-            if (size != 0) {   // else its address can be null
-                std::memmove(content, text.data(), size);   // it can be a part of this text
-            }
-            if (size < before) {
-                set_smaller_size(space, handle, TEXT, content, size);
-            } else {
-                handle.size = size;
-            }
-            return;
-        }
-    }
-    const Handle made = make_text(space, text);   // before the old block goes, in which the text can lie
-    will_write(space, &handle, sizeof(Handle));
-    const Handle old = std::exchange(handle, made);
-    if (old.in_block()) {
-        const Extent block = extent_of(space.windows, old, TEXT);
-        give(space, block.offset, block.bytes);
-    }
-}
-// A handle without a block, as in a new record, and a short text need little.
-XBUFFER_NOINLINE void set_text(Space& space, Handle& handle, std::string_view text) {
-    if (!handle.in_block() && (space.careful & ~IS_CLEAN) == 0 && text.size() <= MAX_SMALL_BLOCK) [[likely]] {
-        const std::uint32_t size = static_cast<std::uint32_t>(text.size());
-        if (size <= LENGTH_IN_PLACE) {
-            handle = text_in_place(text.data(), size);
-            return;
-        }
-        const std::uint32_t bytes = static_cast<std::uint32_t>(round_up(size));
-        if (const auto [offset, block] = take_quickly(space, bytes, Fill::all); block != nullptr) [[likely]] {
-            handle = {offset + EXACT, size};
-            store(block + bytes - 8, std::uint64_t{0});
-            return copy_text(block, text.data(), size);
-        }
-    }
-    change_text(space, handle, text);
-}
-XBUFFER_NOINLINE void append_text(Space& space, Handle& handle, std::string_view text) {
-    if (text.empty()) {
-        return;
-    }
-    const std::string_view before = text_of(space.windows, handle);
-    const std::uint64_t size = std::uint64_t{before.size()} + text.size();
-    if (before.empty() && !handle.in_block()) {
-        return set_text(space, handle, text);
-    }
-    Outgrown old(space);
-    if (!handle.in_block()) {
-        will_write(space, &handle, sizeof(Handle));
-        if (size <= LENGTH_IN_PLACE) {
-            char both[LENGTH_IN_PLACE + 1];
-            std::memcpy(both, before.data(), before.size());
-            std::memcpy(both + before.size(), text.data(), text.size());
-            handle = text_in_place(both, static_cast<std::uint32_t>(size));
-            return;
-        }
-        Handle made;   // the text can lie in the old handle
-        std::byte* const content = grow(space, made, TEXT, size, size + size / 2, text.data(), old);
-        std::memcpy(content, before.data(), before.size());
-        std::memcpy(content + before.size(), text.data(), text.size());
-        made.size = static_cast<std::uint32_t>(size);
-        handle = made;
-        return;
-    }
-    std::byte* content = content_of(space.windows, handle);
-    if (size > (handle.has_room() ? std::uint64_t{room_at(content).capacity} : round_up(before.size()))) {
-        content = grow(space, handle, TEXT, size, size + size / 2, text.data(), old);
-    }
-    will_write(space, &handle, sizeof(Handle));
-    will_write(space, content + before.size(), text.size());
-    std::memcpy(content + before.size(), text.data(), text.size());
-    handle.size = static_cast<std::uint32_t>(size);
-}
-
-// ---------------------------------------------------------------- values
-
-XBUFFER_NOINLINE std::byte* emplace(Space& space, std::byte* optional, const Table& value) noexcept {
-    reset(space, optional, value);
-    if (value.start != nullptr) {
-        std::memcpy(optional, value.start, value.size);
-    }
-    store(optional + value.size, std::uint8_t{1});
-    return optional;
-}
-XBUFFER_NOINLINE void reset(Space& space, std::byte* optional, const Table& value) noexcept {
-    will_write(space, optional, std::size_t{value.size} + 1);
-    will_end(space, optional, value.size);
-    if (load<std::uint8_t>(optional + value.size) != 0) {
-        release_below(space, optional, 1, value);
-    }
-    std::memset(optional, 0, std::size_t{value.size} + 1);
-}
-
-// The records at `to` have the bytes of those at `from`. Now each container gets a block of its own, without room. There is
-// memory for all of them.
-XBUFFER_NOINLINE void copy_below(Space& space, const Windows& source, const std::byte* from, std::byte* to, std::size_t count,
-                                 const Table& table) noexcept {
-    for (; count != 0; --count, from += table.size, to += table.size) {
-        for (const Slot *slot = table.slots, *const end = slot + table.slot_count; slot != end; ++slot) {
-            const Handle& theirs = *object_at<Handle>(from + slot->offset);
-            if (!theirs.in_block()) {
-                continue;
-            }
-            const Contents& contents = slot->contents;
-            const std::uint32_t size = theirs.size;
-            const std::byte* const content = content_of(source, theirs);
-            std::byte* const mine = to + slot->offset;
-            if (fits_in_place(theirs, contents)) {
-                store(mine, text_in_place(reinterpret_cast<const char*>(content), size));
-                continue;
-            }
-            const std::uint32_t bytes = static_cast<std::uint32_t>(bytes_for(contents, size, false));
-            const auto [offset, block] = take(space, bytes);
-            store(mine, Handle{offset + EXACT, size});
-            if (contents.kind != Kind::map) {
-                store(block + bytes - 8, std::uint64_t{0});
-                std::memcpy(block, content, std::size_t{size} * contents.stride);
-                if (!contents.plain) {
-                    copy_below(space, source, content, block, size, *contents.element);
-                }
-                continue;
-            }
-            const Parts parts = parts_of(source, theirs, contents.map);
-            copy_entries(block, parts, size, 0, contents.map);
-            if (contents.element->slot_count != 0) {
-                copy_below(space, source, parts.keys, block, size, *contents.element);
-            }
-            if (contents.value->slot_count != 0) {
-                std::byte* value = block + contents.map.places(size);
-                for (std::uint32_t i = 0; i != size; ++i, value += contents.map.value) {
-                    copy_below(space, source, parts.value(i, contents.map), value, 1, *contents.value);
-                }
-            }
-        }
-    }
-}
-XBUFFER_INLINE bool has_blocks(const std::byte* record, const Table& table) noexcept {
-    bool result = false;
-    for (std::uint32_t i = 0; i != table.slot_count; ++i) {
-        result = result || object_at<Handle>(record + table.slots[i].offset)->in_block();
-    }
-    return result;
-}
-XBUFFER_NOINLINE void copy(Space& space, std::byte* to, const Windows& source, const std::byte* from, const Table& table) {
-    if (to == from) {
-        return;
-    }
-    // What `to` has now goes last, because `from` can be a part of it. Till then the copy lies in a block of its own.
-    const bool aside = has_blocks(to, table);
-    const std::uint32_t bytes = static_cast<std::uint32_t>(round_up(table.size));
-    make_room(space, measure<Form::compact>(source, from, 1, table) + (aside ? bytes : 0), Need::must);
-    const auto [offset, made] = aside ? take(space, bytes) : NewBlock{0, to};
-    will_write(space, to, table.size);
-    std::memcpy(made, from, table.size);
-    copy_below(space, source, from, made, 1, table);
-    if (aside) {
-        release_below(space, to, 1, table);
-        std::memcpy(to, made, table.size);
-        give(space, offset, bytes);
     }
 }
 

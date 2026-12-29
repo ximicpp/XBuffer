@@ -3,6 +3,7 @@
 // docs/API.md, "Transactions".
 #pragma once
 
+#include <xbuffer/ext/changes.hpp>
 #include <xbuffer/xbuffer.hpp>
 
 #include <algorithm>
@@ -158,7 +159,7 @@ private:
 
 // One transaction. What it saved belongs to it, so transactions on different buffers can nest.
 //
-// It watches the message: see hold() in message.hpp and Watches in space.hpp. So it hears of all that the containers do, whoever
+// It watches the message: see hold() in changes.hpp and Watches in space.hpp. So it hears of all that the containers do, whoever
 // calls them, and only what C++ writes into numbers has to be named. A program that takes the root in another way than from the
 // function's argument can write everywhere: then the whole message is saved, once.
 class Transaction : private Watcher {
@@ -760,7 +761,7 @@ inline V& XMapWriter<K, V>::operator[](key_argument key) const {
     constexpr const Contents& CONTENTS = CONTENTS_OF<XMap<K, V>>;
     const Found place = search<K>(mSpace->windows, content_of(mSpace->windows, *mHandle), mHandle->size, key);
     if (place.found) {
-        return XWriter::write(*mTransaction, *object_at<V>(value_at(mSpace->windows, *mHandle, CONTENTS, place.index)));
+        return XWriter::write(*mTransaction, *object_at<V>(parts_of(mSpace->windows, *mHandle, CONTENTS.map).value(place.index, CONTENTS.map)));
     }
     std::byte* const value = mTransaction->move_entries(*mHandle, CONTENTS, place.index, mHandle->size + 1, [&] {
         return insert_entry(*mSpace, *mHandle, CONTENTS, place.index, new_key<K>(key));

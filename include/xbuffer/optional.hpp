@@ -1,10 +1,10 @@
 // XOptional: a value that may be missing, stored in place. A missing value is all zeros.
 #pragma once
 
-#include <xbuffer/content.hpp>
 #include <xbuffer/format.hpp>
 #include <xbuffer/space.hpp>
 #include <xbuffer/string.hpp>
+#include <xbuffer/values.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -22,17 +22,10 @@ template <class T>
 class XOptional {
 public:
     constexpr XOptional() noexcept = default;
-    XOptional(const XOptional&) noexcept
-        requires std::is_trivially_copyable_v<T>
-    = default;
-    XOptional& operator=(const XOptional&) noexcept
-        requires std::is_trivially_copyable_v<T>
-    = default;
-    XOptional(XOptional&& other) noexcept   // `other` has no value then
-        requires(!std::is_trivially_copyable_v<T>)
-    {
-        *this = std::move(other);
-    }
+    XOptional(const XOptional&) noexcept requires std::is_trivially_copyable_v<T> = default;
+    XOptional& operator=(const XOptional&) noexcept requires std::is_trivially_copyable_v<T> = default;
+    // `other` has no value then.
+    XOptional(XOptional&& other) noexcept requires(!std::is_trivially_copyable_v<T>) { *this = std::move(other); }
     XOptional& operator=(XOptional&& other) noexcept   // the two change places
         requires(!std::is_trivially_copyable_v<T>)
     {
@@ -41,9 +34,7 @@ public:
         return *this;
     }
 
-    ~XOptional()
-        requires std::is_trivially_copyable_v<T>
-    = default;
+    ~XOptional() requires std::is_trivially_copyable_v<T> = default;
     constexpr ~XOptional()   // see ~XString()
         requires(!std::is_trivially_copyable_v<T>)
     {

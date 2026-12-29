@@ -23,71 +23,53 @@ using KeyArgument = std::conditional_t<std::is_same_v<K, XString>, std::string_v
 
 // Where a key is among the others, or where it belongs.
 struct Found {
+    bool found;   // comes first: with the index in front of it MSVC 19.5x took both together for a 64-bit index
     std::uint32_t index;
-    bool found;
 };
+// What the comparison with the last place of a search says: below 0, 0 or above 0.
+XBUFFER_INLINE Found found_at(const std::byte* place, const std::byte* keys, std::size_t stride, int order) noexcept {
+    return {order == 0, static_cast<std::uint32_t>(static_cast<std::size_t>(place - keys) / stride) + (order < 0)};
+}
+// Of at least one key. The first 8 characters decide most comparisons. The text of a key is in its handle or in an exact block,
+// which has at least 8 bytes. Behind the last handle there are more bytes of the map.
+XBUFFER_NOINLINE Found search_texts(const Windows& windows, std::byte* keys, std::uint32_t size, std::string_view key) noexcept {
+    const std::uint64_t start = start_of(key);
+    const auto order = [&](const std::byte* place) XBUFFER_INLINE_LAMBDA {
+        const Handle& stored = *object_at<Handle>(place);
+        const bool in_block = (stored.at & EXACT) != 0;
+        const std::byte* const text = in_block ? content_of(windows, stored) : place + 1;
+        const std::uint64_t first = first_highest(load<std::uint64_t>(text) & (in_block ? ~std::uint64_t{0} : ~std::uint64_t{0} >> 8));
+        if (first != start) {
+            return (first > start) - (first < start);
+        }
+        const std::uint32_t length = in_block ? std::uint32_t{stored.size} : stored.length_in_place();
+        return compare_texts({reinterpret_cast<const char*>(text), length}, key, sizeof(start));
+    };
+    const std::byte* const place =
+        last_not_above(keys, size, sizeof(Handle), [&](const std::byte* stored) XBUFFER_INLINE_LAMBDA { return order(stored) <= 0; });
+    return found_at(place, keys, sizeof(Handle), order(place));
+}
 template <class K>
 XBUFFER_INLINE Found search(const Windows& windows, std::byte* keys, std::uint32_t size, KeyArgument<K> key) noexcept {
     if (size == 0) {
-        return {0, false};
+        return {false, 0};
     }
-    constexpr std::ptrdiff_t STRIDE = sizeof(K);
-    // `order` says for a stored key: below 0, 0 or above 0. The last comparison also tells whether it is the key.
-    const auto result = [&](const std::byte* place, int order) XBUFFER_INLINE_LAMBDA -> Found {
-        return {static_cast<std::uint32_t>((place - keys) / STRIDE) + (order < 0), order == 0};
-    };
     if constexpr (std::is_same_v<K, XString>) {
-        // The first 8 characters decide most comparisons. The text of a key is in its handle or in an exact block, which has at
-        // least 8 bytes. Behind the last handle there are more bytes of the map.
-        const std::uint64_t start = start_of(key);
-        const auto order = [&](const std::byte* place) XBUFFER_INLINE_LAMBDA {
-            const Handle& stored = *object_at<Handle>(place);
-            const bool in_block = (stored.at & EXACT) != 0;
-            const std::byte* const text = in_block ? content_of(windows, stored) : place + 1;
-            const std::uint64_t first = first_highest(load<std::uint64_t>(text) & (in_block ? ~std::uint64_t{0} : ~std::uint64_t{0} >> 8));
-            if (first != start) {
-                return (first > start) - (first < start);
-            }
-            const std::uint32_t length = in_block ? std::uint32_t{stored.size} : stored.length_in_place();
-            return compare_texts({reinterpret_cast<const char*>(text), length}, key, sizeof(start));
-        };
-        const std::byte* const place =
-            last_not_above(keys, size, STRIDE, [&](const std::byte* stored) XBUFFER_INLINE_LAMBDA { return order(stored) <= 0; });
-        return result(place, order(place));
+        return search_texts(windows, keys, size, key);
     } else if constexpr (std::is_class_v<K>) {
         const auto order = [&](const std::byte* stored) XBUFFER_INLINE_LAMBDA {
             return compare_keys<Described<K>::type>(stored, bytes_at(&key));
         };
         const std::byte* const place =
-            last_not_above(keys, size, STRIDE, [&](const std::byte* stored) XBUFFER_INLINE_LAMBDA { return order(stored) <= 0; });
-        return result(place, order(place));
+            last_not_above(keys, size, sizeof(K), [&](const std::byte* stored) XBUFFER_INLINE_LAMBDA { return order(stored) <= 0; });
+        return found_at(place, keys, sizeof(K), order(place));
     } else {
         const K wanted = key;
-        const std::byte* const place =
-            last_not_above(keys, size, STRIDE, [&](const std::byte* stored) XBUFFER_INLINE_LAMBDA { return load<K>(stored) <= wanted; });
+        const std::byte* const place =   // in this order it is one flag that says which place to take
+            last_not_above(keys, size, sizeof(K), [&](const std::byte* stored) XBUFFER_INLINE_LAMBDA { return wanted >= load<K>(stored); });
         const K last = load<K>(place);
-        return result(place, (last > wanted) - (last < wanted));
+        return found_at(place, keys, sizeof(K), (last > wanted) - (last < wanted));
     }
-}
-// The same for a map whose type only its table knows.
-XBUFFER_NOINLINE Found find_key(const Windows& windows, const Handle& map, const Contents& contents, NewKey key) noexcept {
-    std::byte* const keys = content_of(windows, map);
-    const std::uint32_t size = map.size;
-    const Type& type = *contents.key;
-    if (type.kind == Kind::string) {
-        return search<XString>(windows, keys, size, {reinterpret_cast<const char*>(key.bytes), key.size});
-    }
-    if (type.kind != Kind::record) {
-        return with_integer(type, [&]<class I>() { return search<I>(windows, keys, size, load<I>(key.bytes)); });
-    }
-    if (size == 0) {
-        return {0, false};
-    }
-    const std::byte* const place = last_not_above(keys, size, type.size, [&](const std::byte* stored) {
-        return compare_any_keys(type, stored, key.bytes) <= 0;
-    });
-    const int order = compare_any_keys(type, place, key.bytes);
-    return {static_cast<std::uint32_t>((place - keys) / static_cast<std::ptrdiff_t>(type.size)) + (order < 0), order == 0};
 }
 
 }  // namespace xbuffer::image

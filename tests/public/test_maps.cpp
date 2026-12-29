@@ -50,6 +50,11 @@ struct Maps {
     typename In::String last;
 };
 
+// Values that move with their keys, and could be keys.
+struct Steps {
+    lib::XMap<Cell<Lib>, Cell<Lib>> next;
+};
+
 GAME_FIELDS(Cell, a, b, c)
 GAME_FIELDS(Owner, a, b, c)
 GAME_FIELDS(Large, a, b)
@@ -73,6 +78,8 @@ GAME_RECORD(game::Cell, x, y, rank)
 GAME_RECORD(game::Owner, id, name, marks)
 GAME_RECORD(game::Large, id, numbers)
 GAME_RECORD(game::Maps, bytes, shorts, numbers, large, ranks, cells, texts, nested, last)
+XBUFFER_RECORD(game::Steps, next)
+XBUFFER_MESSAGE(game::Steps, "test.Steps")
 XBUFFER_MESSAGE(game::Maps<game::Lib>, "test.Maps")
 XBUFFER_CLIENT_MESSAGE(game::Maps<game::Marked>, "test.Maps")
 
@@ -392,6 +399,26 @@ void values_stay() {
     EXPECT(first->id == 1 && middle->id == 50);
 }
 
+// A new key can be a value of the same map, which moves to make place for it. With and without room for one more.
+void a_key_among_the_values() {
+    using Cell = game::Cell<game::Lib>;
+    for (std::int32_t count = 1; count != 40; ++count) {
+        for (std::int32_t from = 0; from != count; ++from) {
+            for (const std::int32_t to : {-1, 2 * from + 1, 1000}) {
+                lib::XBuffer<game::Steps> buffer;
+                const auto next = buffer[buffer->next];
+                for (std::int32_t i = 0; i != count; ++i) {
+                    next[Cell{2 * i, 0, {}}] = i == from ? Cell{to, 7, {}} : Cell{5000 + i, 1, {}};
+                }
+                next[next.find(Cell{2 * from, 0, {}})->second] = Cell{1, 2, {}};
+                const auto found = next.find(Cell{to, 7, {}});
+                EXPECT(found != next.end() && found->second == (Cell{1, 2, {}}));
+                EXPECT(next.size() == static_cast<std::uint32_t>(count) + 1 && next.find(Cell{2 * from, 0, {}})->second == (Cell{to, 7, {}}));
+            }
+        }
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -410,6 +437,7 @@ int main(int argc, char** argv) {
         a_large_map_shrinks<game::Maps<game::Marked>>(memory);
     }
     values_stay();
+    a_key_among_the_values();
     for (std::size_t i = 0; i != MAPS; ++i) {
         EXPECT_THAT(gInOrder[i] > 30 && gInNoOrder[i] > 30, "map " + std::to_string(i) + ": " + std::to_string(gInOrder[i]) +
                                                                   " in order, " + std::to_string(gInNoOrder[i]) + " not");

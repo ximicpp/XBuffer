@@ -317,7 +317,7 @@ struct BookCalls {
         Book& book = of(self);
         const std::uintptr_t place = address_of(field);
         const bool is_empty = !has_memory(space);
-        if (!(is_empty ? place - address_of(space.windows.first) < space.end : is_within(space, place))) {
+        if (!(is_empty ? place - address_of(space.windows.first) < space.end : is_inside(space, static_cast<const std::byte*>(field), 1))) {
             Everywhere& all = everywhere();
             const std::lock_guard lock(all.mutex);
             for (std::size_t i = 0; i != all.ranges.size(); ++i) {
@@ -359,7 +359,7 @@ struct BookCalls {
         const std::lock_guard lock(all.mutex);
         forget_ranges(all, self);
         if (has_memory(space)) {
-            const std::size_t first = std::size_t{static_cast<std::uint32_t>(space.windows.first_units)} * BLOCK_ALIGN;
+            const std::size_t first = static_cast<std::uint32_t>(space.windows.first_bytes);
             static_cast<void>(all.ranges.add({address_of(space.windows.first), first, &self}));
             std::uint32_t end = space.room;
             for (const Piece* piece = space.pieces; piece != nullptr; piece = piece->before) {
@@ -388,17 +388,6 @@ struct BookCalls {
         book.~Book();
         std::free(&book);
     }
-
-    static bool is_within(const Space& space, std::uintptr_t place) noexcept {
-        std::uint32_t end = space.end;
-        for (const Piece* piece = space.pieces; piece != nullptr; piece = piece->before) {
-            if (place - address_of(piece->memory()) < end - piece->from) {
-                return true;
-            }
-            end = piece->from;
-        }
-        return place - address_of(space.windows.first) < end;
-    }
 };
 inline constexpr LedgerCalls BOOK_CALLS{&BookCalls::takes, &BookCalls::gives, &BookCalls::looks, &BookCalls::settles,
                                         &BookCalls::forgets, &BookCalls::moves, &BookCalls::keeps, &BookCalls::ends};
@@ -411,90 +400,12 @@ XBUFFER_COLD void start_ledger(Space& space) noexcept {
     }
     Book* const book = ::new (memory) Book;
     book->calls = &BOOK_CALLS;
-    if ((space.careful & IS_CLEAN) != 0) {   // what is dead in a message for players is 0
+    if (is_clean(space)) {   // what is dead in a message for players is 0
         book->pattern = std::byte{0};
     }
     space.ledger = book;
     space.careful |= IS_TOLD;
     BookCalls::moves(*book, space);
-}
-
-// ---------------------------------------------------------------- a message from our own servers
-
-// A trusted link carries images, which have blocks with room in any order. In a debug build a receiver goes through them all the
-// same: are the blocks inside the message, the flags 0 or 1 and the keys in their order?
-struct Sound {
-    const std::byte* message;
-    std::uint64_t blocks;
-    std::uint64_t end;
-    std::uint64_t sum = 0;   // as in Reach, so that this ends
-};
-inline bool are_sound(Sound& sound, const std::byte* values, std::uint32_t count, const Table& table) noexcept;
-inline bool is_sound_map(Sound& sound, const std::byte* content, const Contents& contents, std::uint32_t size, const Room* room) noexcept {
-    const MapShape& shape = contents.map;
-    const std::uint32_t capacity = room != nullptr ? std::uint32_t{room->capacity} : size;
-    const std::byte* const places = room != nullptr && room->free != 0 ? content + shape.places(capacity) : nullptr;
-    const std::byte* const from = content + shape.values(capacity, room != nullptr);
-    if ((places != nullptr && !shape.stays) || (contents.element->slot_count != 0 && !are_sound(sound, content, size, *contents.element))) {
-        return false;
-    }
-    const bool ascend = size == 0 || (contents.key->kind == Kind::string ? texts_ascend(sound.message, content, size)
-                                                                         : keys_ascend(*contents.key, content, size));
-    for (std::uint32_t i = 0; i != size; ++i) {
-        const std::uint32_t place = places != nullptr ? load<std::uint32_t>(places + std::size_t{i} * 4) : i * shape.value;
-        if (place % shape.value != 0 || place / shape.value >= capacity || !are_sound(sound, from + place, 1, *contents.value)) {
-            return false;
-        }
-    }
-    return ascend;
-}
-inline bool are_sound(Sound& sound, const std::byte* values, std::uint32_t count, const Table& table) noexcept {
-    for (; count != 0; --count, values += table.size) {
-        for (std::uint32_t i = 0; i != table.flag_count; ++i) {
-            for (std::uint32_t k = 0; k != table.flags[i].count; ++k) {
-                if (load<std::uint8_t>(values + table.flags[i].offset + k) > 1) {
-                    return false;
-                }
-            }
-        }
-        for (std::uint32_t i = 0; i != table.slot_count; ++i) {
-            const Contents& contents = table.slots[i].contents;
-            const Handle handle = load<Handle>(values + table.slots[i].offset);
-            if (contents.kind == Kind::string && handle.in_place()) {
-                if (check_text_in_place(load<std::uint64_t>(values + table.slots[i].offset)) != 0) {
-                    return false;
-                }
-                continue;
-            }
-            if (!handle.in_block()) {
-                if (handle.at != 0 || handle.size != 0) {
-                    return false;
-                }
-                continue;
-            }
-            const std::uint64_t at = handle.content();
-            const std::uint64_t front = handle.has_room() ? sizeof(Room) : 0;
-            if ((handle.at & 7 & ~EXACT) != 0 || at < sound.blocks + front || at >= sound.end) {
-                return false;
-            }
-            const std::byte* const content = sound.message + at;
-            const Room room = front != 0 ? load<Room>(content - sizeof(Room)) : Room{handle.size, 0};
-            const std::uint64_t bytes = bytes_for(contents, room.capacity, front != 0);
-            sound.sum += front + bytes;
-            if (handle.size > room.capacity || bytes > sound.end - at || sound.sum > sound.end) {
-                return false;
-            }
-            if (contents.kind == Kind::map ? !is_sound_map(sound, content, contents, handle.size, front != 0 ? &room : nullptr)
-                                           : !are_sound(sound, content, handle.size, *contents.element)) {
-                return false;
-            }
-        }
-    }
-    return true;
-}
-XBUFFER_COLD bool is_sound(XBytes message, const Table& table) noexcept {
-    Sound sound{message.data(), root_end(table), message.size()};
-    return are_sound(sound, message.data() + sizeof(Header), 1, table);
 }
 
 }  // namespace xbuffer::image

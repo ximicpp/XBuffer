@@ -27,19 +27,13 @@ XBUFFER_INLINE T load(const std::byte* from) noexcept {
     return value;
 }
 template <class T>
-XBUFFER_INLINE void store(std::byte* to, T value) noexcept {
-    std::memcpy(to, &value, sizeof(T));
-}
+XBUFFER_INLINE void store(std::byte* to, T value) noexcept { std::memcpy(to, &value, sizeof(T)); }
 
 // The only place where bytes of a message become objects. All of them are implicit-lifetime types.
 template <class T>
-XBUFFER_INLINE T* object_at(std::byte* at) noexcept {
-    return reinterpret_cast<T*>(at);
-}
+XBUFFER_INLINE T* object_at(std::byte* at) noexcept { return reinterpret_cast<T*>(at); }
 template <class T>
-XBUFFER_INLINE const T* object_at(const std::byte* at) noexcept {
-    return reinterpret_cast<const T*>(at);
-}
+XBUFFER_INLINE const T* object_at(const std::byte* at) noexcept { return reinterpret_cast<const T*>(at); }
 XBUFFER_INLINE std::uintptr_t address_of(const void* place) noexcept { return reinterpret_cast<std::uintptr_t>(place); }
 XBUFFER_INLINE std::byte* bytes_at(void* object) noexcept { return static_cast<std::byte*>(object); }
 XBUFFER_INLINE const std::byte* bytes_at(const void* object) noexcept { return static_cast<const std::byte*>(object); }
@@ -70,12 +64,33 @@ inline constexpr std::uint8_t CLEAN = 1;
 constexpr Header make_header(std::uint64_t type, std::uint32_t used, bool clean) noexcept {
     return {{'X', 'O'}, FORMAT_VERSION, clean ? CLEAN : std::uint8_t{0}, used, type, 0, 0, 0};
 }
+// The same to a place in memory, word by word: GCC puts a Header together on the stack and waits for it.
+XBUFFER_INLINE void write_header(std::byte* to, std::uint64_t type, std::uint32_t used, bool clean) noexcept {
+    constexpr std::uint32_t MARK = 'X' | 'O' << 8 | FORMAT_VERSION << 16;
+    store(to, std::uint64_t{used} << 32 | (clean ? CLEAN << 24 | MARK : MARK));
+    store(to + 8, type);
+    store(to + 16, std::uint64_t{0});
+    store(to + 24, std::uint64_t{0});
+}
 
 // ---------------------------------------------------------------- the handle of a container
 
 // The numbers that describe a block have a type that no field of a record has. So a compiler knows that a loop which writes
 // into a list does not change the list's size, capacity or place, and keeps them in registers. The buffer has more such types.
-using Own = char32_t;
+class Own {
+public:
+    Own() = default;
+    XBUFFER_INLINE constexpr Own(std::uint32_t value) noexcept : mValue(static_cast<Value>(value)) {}
+    XBUFFER_INLINE constexpr operator std::uint32_t() const noexcept { return static_cast<std::uint32_t>(mValue); }
+    XBUFFER_INLINE constexpr void operator+=(std::uint32_t value) noexcept { *this = *this + value; }
+    XBUFFER_INLINE constexpr void operator-=(std::uint32_t value) noexcept { *this = *this - value; }
+    XBUFFER_INLINE constexpr void operator|=(std::uint32_t value) noexcept { *this = *this | value; }
+    XBUFFER_INLINE constexpr void operator&=(std::uint32_t value) noexcept { *this = *this & value; }
+
+private:
+    enum class Value : std::uint32_t {};   // not char32_t: for GCC that is the same as an int
+    Value mValue;
+};
 
 // What a container is in its record: 8 bytes, aligned to 4. Blocks start at multiples of 8, so the three low bits of `at` say
 // what else there is to know:

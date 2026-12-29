@@ -179,9 +179,9 @@ read, so its first fields are fixed, in this order (offsets for 64-bit hosts):
 | --- | --- | --- |
 | 0 | `first` | address of the first piece of memory, that is, of byte 0 of the message |
 | 8 | `last` | address of the last piece, or null while there is only one |
-| 16 | `first_units` | bytes of the first piece / 8 |
-| 20 | `last_from`, `last_units` | the offset at which the last piece begins, and its bytes, both / 8 |
-| 28 | `room_first`, `room_last` | `first_units` and `last_units`, or 0 while somebody [watches](#watching) |
+| 16 | `first_bytes` | bytes of the first piece |
+| 20 | `last_from`, `last_bytes` | the offset at which the last piece begins, and its bytes |
+| 28 | `room_first`, `room_last` | `first_bytes / 8` and `last_bytes / 8`, or 0 while somebody [watches](#watching) |
 | 36 | `stamp` | what a view compares, see [section 6](#6-c-sharp), or 0 while somebody watches |
 | 40 | `current` | the number of the views that are valid. It counts on when the object is used for another message, and is never 0 |
 | 44 | `enter` | 0, or the reason why the next one who wants to change something has to [come in](#coming-in) first |
@@ -193,9 +193,11 @@ A 32-bit host has the same fields, with 4 bytes for each address.
 of a build: `version` stands for all of it, for both sides change the ends, chains and limits behind the fields above as well.
 
 **Pieces.** The first piece holds the message. When it is full, a new piece continues the offsets; no block is moved and no
-reference ends. A new piece is as large as twice the message so far, or as the block that needs it plus 1 KB. `borrow()` puts
-all pieces into one memory, for which no handle changes, and leaves an eighth of room, at least 256 bytes; the next round of the
-same message then stays in one piece.
+reference ends. A new piece is as large as twice the message so far, as four times a message below 16 KB plus twice the block,
+or as the block plus 1 KB, whichever is most. `borrow()` puts all pieces into one memory, for which no handle changes, and
+leaves an eighth of room, at least 256 bytes; the next round of the same message then stays in one piece. If the last piece is
+large enough for all, it becomes this memory, and the heap takes back what is too much of it: a new object then needs no third
+memory for its first message. Not if it is the reserve of the program, which has to be free again.
 
 A list of 64 KB or more that lies alone in the last piece grows with `realloc()`, which moves pages and copies nothing; without
 it `small.grow_100k` takes 1.4 of 2.x, with it 0.1. A shorter one is copied, and its old piece stays until all references end.
@@ -204,12 +206,14 @@ Debug builds and `XChecks` copy always.
 **From an offset to an address** in two steps before the list of the pieces between is asked:
 
 ```cpp
-const u32 n = at >> 3;
-if (n < first_units) return first + n * 8;                      // free of cost: measured 565 against 564 ns per 1,000
-const u32 there = n - last_from;
-if (there < last_units) return last + there * 8;                // a fifth more than the first window
+if (at < first_bytes) return first + (at & ~7);                 // the lowest three bits do not disturb the comparison
+const u32 there = at - last_from;
+if (there < last_bytes) return last + (there & ~7);             // a fifth more than the first window
 return far(at);
 ```
+
+A push turns `at` to the right by three bits and compares with `room_first`: one comparison says that the block has room, whose
+bits are 0 then, and that it lies in the first piece.
 
 The second window is there because a new message is filled exactly in its last piece. Without it a new small character took 1.37
 of 2.x to fill and send, with it 0.97.
@@ -217,8 +221,10 @@ of 2.x to fill and send, with it 0.97.
 **Blocks.** A block comes from the chain of dead blocks of its size, or from the end. Chains: one for each size up to 256 bytes,
 then one for each factor of 4, of which the first 8 blocks are looked at. Their heads live in the buffer object and the links in the dead blocks, neither is in
 the format; a message that arrives has no chains, and its dead bytes come back with the next tidying. The last block goes back
-to the end. A list or a map that is the last block grows where it is. In messages for players a block with room is filled with
-zeros when it is taken, and a dead one as soon as it is dead, so that no form contains old content.
+to the end. A list or a map that is the last block grows where it is. In messages for players a dead block is filled with zeros,
+so that no form contains old content. What lies behind the end can hold anything in every message: whoever takes it clears it,
+and a block at the end that is given back is not cleared, only the end moves. What is below a record or a list is given back from
+the last block to the first, so a program that fills it again gets the same block for the same field, and a delta has less to say.
 
 **Tidying** lays the content out again without dead blocks. Blocks of 64 bytes or more that had room keep some: an eighth of
 their content at least, half of it at most, from 4 KB on all of it.
@@ -227,7 +233,7 @@ their content at least, half of it at most, from 4 KB on all of it.
 | --- | --- |
 | `borrow()` | more than a quarter is dead, or an eighth that is at least 1 KB; or the message is over its limit and anything is dead |
 | `next()` | more than three quarters are dead, because deltas do not want the bytes to move; or it is over its limit. Before a whole frame, the first one for example, as `borrow()` |
-| `tidy()` | more than three quarters are dead. It also joins the pieces. If there is nothing to do it is two comparisons |
+| `tidy()` | more than three quarters are dead, or as `borrow()` if the message is in pieces, which it joins. If there is nothing to do it is two comparisons |
 | each of them, in the buffer of a receiver | never. Content that came from `apply()` stays as its sender has laid it out, dense or not, until another call brings new content. Tidying gives a new `base`, so a server that receives deltas and calls `borrow()` between them would need the whole message each time: `borrow()` tidies earlier than the `next()` of the sender |
 
 `pack()` changes nothing, so a program that only packs has to call `tidy()` at the end of each round. Without it 17 KB of
@@ -251,8 +257,8 @@ changes stay in the first piece. Without it renaming a tenth of 1,000 units cost
 time, and the memory of a received object is 0.90 of 2.x, of a small one 0.71, of a small character that has grown 1.03.
 
 **Zeros.** In messages for players everything that is no longer content is zeroed at once, as
-[API.md](API.md#messages-exchanged-with-players) says: dead blocks, removed elements, the tail of a shortened text, the value
-that a map has given up, and room when it is taken. A message with dropped records is tidied before its bytes go anywhere; if
+[API.md](API.md#messages-exchanged-with-players) says: dead blocks, removed elements, the tail of a shortened text and the value
+that a map has given up. Room is zeroed when it is taken, up to 128 bytes with a few stores. A message with dropped records is tidied before its bytes go anywhere; if
 there is no memory for that, it is not given out, also not by the next call.
 
 In all other messages nobody clears new room, unlike on `rewrite/core`: it would cost 4 to 7% where messages are filled
@@ -275,10 +281,13 @@ All of them were measured, and none is obvious from the source:
   times as slow. The same for a `Room`.
 - The slow way of a push must be a call that finishes the push. If it comes back into the fast way, the compiler keeps `size`
   and the address in memory instead of registers.
-- Fields of the buffer have types that no field of a program has (`char32_t` and enums), or every write
+- Fields of the buffer have types that no field of a program has (the class `Own` and enums), or every write
   into the message makes the compiler read them again.
 - What is rare goes into one function that is not inlined, and the usual way ends with a jump into it, so that it saves no
-  registers.
+  registers. That function too ends with its `memset`: one that comes back costs six registers.
+- What is not usual is one number in the buffer, `careful`: a transaction is open, somebody is told of blocks, the message is for
+  players. The usual way asks once. Messages for players take it too and only clear what they give back.
+- GCC makes `rep stos`, 10 ns, of a short `memset` in a branch that it takes for rare. Two overlapping stores of 16 bytes are 0.2.
 - Two fields of 8 bytes that are read together must not stand side by side if one was written a moment before: GCC reads both
   with one load of 16.
 - What lies between the first and the last piece takes 4 times as long to change, so a small message gets a second piece that is
@@ -353,7 +362,9 @@ Constant access does not look and stays free for any number of threads.
 
 `enter` is read and written as a relaxed atomic.
 
-**Two change numbers.** A buffer has two, both unique in the process, for two questions:
+**Two change numbers.** A buffer has two, both unique in the process, for two questions. They are given in
+[ext/changes.hpp](../include/xbuffer/ext/changes.hpp), when a sender or a receiver of deltas asks for them; until then a buffer
+has 0, and a program without deltas pays nothing:
 
 | | Whose question | A new one comes from |
 | --- | --- | --- |
@@ -374,7 +385,7 @@ Constant access does not look and stays free for any number of threads.
 
 ### States
 
-`busy` changes nothing.
+`busy` changes nothing. `load()` inspects the message first, so it reports a damaged one also in a buffer that is busy.
 
 | State | Root to change, `buffer[...]` | Constant root, `view` | `borrow`, `next`, `tidy` | `pack` | `transact` | `load` `commit` `prepare` `apply` `copy_from` `clear` `reserve` | Moved, swapped | Destroyed |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -558,23 +569,27 @@ What a server does with a message that it receives, changes a little and sends o
 ## 11. Speed
 
 `python3 bench/core/compare.py` compares each cell of `bench/core` with 2.x. This version is ahead with whole messages (0.65
-to 0.95), with single changes (`small.edit*`, `one.*`: 0.2 to 0.8, because no scope opens), with finding a key and with
-everything that moves records (0.05 to 0.8). These cells are above their limits, x86-64 in the cloud, medians of 5 pairs of runs:
+to 1.0), with single changes (`small.edit*`, `one.*`: 0.2 to 0.85, because no scope opens), with finding a key and with
+everything that moves records (0.05 to 0.8). All of about 300 times, for messages between servers and for those of players, are
+within the limits but these. On 2026-12-29 the owner has decided that a small operation that stays above its limit after all
+that was tried may take up to 1.25 of 2.x, and `buffer.copy` up to 1.40; whole messages keep their limits. Each cell gets the
+lowest limit that it needs. `flat.rw` changes a whole message, if a small one, so it is not covered: it keeps 1.05 until the
+owner has decided about it. x86-64 in the cloud, medians of 9 and of 25 pairs of runs, the higher one:
 
-| | Limit | GCC / Clang | Why |
-| --- | --- | --- | --- |
-| `buffer.copy` | 1.10 | 1.37 / 1.41 | copies all that is in use, and this object, filled without `reserve()`, has 12 KB of dead blocks next to 27 KB of content; 0.92 after a `borrow()` |
-| `flat.rw` | 1.05 | 1.14 / 1.10 | 32 numbers appended one by one to lists of 8, each of which looks at the two bounds of a handle |
-| `flat.fill_grow` | 1.10 | 1.27 / 1.02 | a map that grows moves its values, which stand behind its keys |
-| `keys.find_text_16`, `keys.find_16` and `_64` | 1.05 | 1.09, 0.5 / 1.09, 1.16 | |
-| `records.walk_ordered_20` to `_1000` | 1.05 | 1.22 to 1.14 / 1.0 | keys and values are apart: one more instruction for each record |
-| `map.walk_texts`, `read.texts_16` | 1.05 | 1.05, 0.85 / 1.43, 1.15 | |
-| `map.change_record`, `numbers.pack` | 1.05 | 1.28, 1.15 / 0.84, 0.61 | |
-| `string.compare`, `vector.refill` | 1.10 | 1.11, 1.15 / 1.12, 1.07 | |
-| `crowd.walk_items`, `one.keys_1k` | 1.10 | 1.06, 0.88 / 1.16, 1.17 | |
+| | GCC / Clang | the same for players | Limit before | Limit | Why |
+| --- | --- | --- | --- | --- | --- |
+| `buffer.copy` | 1.36 / 1.36 | 1.33 / 1.34 | 1.10 | 1.40 | copies all that is in use, and this object, filled without `reserve()`, has 12 KB of dead blocks next to 27 KB of content; 0.92 after a `borrow()` |
+| `map.walk_texts` | 0.95 / 1.21 | 0.95 / 1.21 | 1.05 | 1.23 | short texts, each of which can lie in its handle or elsewhere |
+| `map.change_record` | 1.14 / 0.67 | 1.17 / 0.68 | 1.05 | 1.18 | 1 ns: when the key is found, its place says where the value is, and only then can the value be read |
+| `crowd.walk_items` | 1.04 / 1.17 | 1.05 / 1.15 | 1.10 | 1.18 | keys and values are apart, in cold memory |
+| `string.compare` | 1.14 / 1.07 | 1.12 / 1.06 | 1.10 | 1.15 | 0.3 ns: a text can lie in its handle |
+| `records.walk_ordered_20` | 1.13 / 1.07 | 1.13 / 1.07 | 1.05 | 1.15 | keys and values are apart: one more instruction for each record |
+| `records.walk_ordered_100`, `_1000` | 1.09, 1.07 / 1.03, 1.00 | 1.08, 1.04 / 1.03, 1.01 | 1.05 | 1.10, 1.08 | the same |
+| `flat.rw` | 1.08 / 1.06 | 1.12 / 1.02 | 1.05 | open | 32 numbers appended one by one to lists of 8, each of which looks at the two bounds of a handle |
+| `vector.erase_number` | 1.00 / 1.01 | 1.08 / 1.12 | 1.10 | 1.12 | for players the number that is no longer there is zeroed |
 
-A cell where a loop does nothing but follow handles stays above its limit, because each one costs a comparison and an addition
-that a distance does not need, some tenths of a nanosecond. It is for the owner to decide, with the number.
+A cell where a loop does nothing but follow handles stays above 2.x, because each one costs a comparison and an addition
+that a distance does not need, some tenths of a nanosecond.
 
 C# has to be at least as fast as C# on `rewrite/core` in every cell of [Bench.cs](../csharp/tests/bench/Bench.cs). So far, with
 20 / 1,000 units, the best of ten runs on the cloud machine:
@@ -640,11 +655,14 @@ containers on this branch (`type`, `config`, `status`, `memory`, `layout`, `keys
   of section 11. It moves the tests that it needs itself.
 - Done: `tests/public` for buffers, containers, maps, receiving and damaged messages passes; every cell within its limit or
   decided; at most 7,000 lines, 800 in a file. The prototype is removed.
-- Built so far: everything but the last cells of section 11, and about 200 lines are too many. `space.hpp` has the control block, `blocks.hpp` the pieces and the
-  chains. `content.hpp`, `entries.hpp` and `message.hpp` are what C# and Python call too, with `walk.hpp` for the walks along the
-  tables, `search.hpp` for keys and `check.hpp` for messages that are not trusted. `pack.hpp` is the same walk made for each type.
-  `debug.hpp` is the ledger: only debug builds of the C++ interface start one, and every build works with it. `string`, `vector`,
-  `map`, `optional`, `buffer` and `receiver.hpp` are the interface; [calls.cpp](../tests/api/calls.cpp) uses all of it.
+- Built: all of it, in 7,000 lines. The cells above their limits are decided, see section 11. `space.hpp` has the control
+  block, `blocks.hpp` the pieces and the chains. `content.hpp`, `entries.hpp`, `values.hpp` and `message.hpp` are what C# and
+  Python call too, with `walk.hpp` for the walks along the tables, `search.hpp` for keys and `check.hpp` for messages that are
+  not trusted. `pack.hpp` is the same walk made for each type. `debug.hpp` is the ledger: only debug builds of the C++
+  interface start one, and every build works with it. [ext/changes.hpp](../include/xbuffer/ext/changes.hpp) is what only
+  transactions and deltas need of a message: the change numbers, a state to go back to, and the image to write. `string`,
+  `vector`, `map`, `optional`, `buffer` and `receiver.hpp` are the interface; [calls.cpp](../tests/api/calls.cpp) uses all of
+  it.
 
 **Part 2, tests and benchmarks.** Section 12 without C#, Python and platforms; `bench/core` and its limits; the reader of the
 format and its samples. Starts after the declarations and writes against them; what cannot run yet waits for part 1.

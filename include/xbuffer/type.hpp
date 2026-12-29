@@ -5,6 +5,7 @@
 
 #include <xbuffer/config.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -75,12 +76,7 @@ using VersionBefore = typename decltype(EVOLVES_FROM<T>)::type;
 
 // A name is 1 to 255 printable ASCII characters, without spaces.
 constexpr bool is_name(std::string_view name) {
-    for (const char c : name) {
-        if (c <= ' ' || c > '~') {
-            return false;
-        }
-    }
-    return !name.empty() && name.size() <= 255;
+    return !name.empty() && name.size() <= 255 && std::ranges::all_of(name, [](char c) { return c > ' ' && c <= '~'; });
 }
 
 // The integers of a record, 1 to 8 bytes: not bool, char and the character types, and not the wider ones some compilers have.
@@ -151,40 +147,28 @@ struct Message {
     bool to_players;
 };
 
-template <class T>
-struct Container {
-    static constexpr Kind kind = Kind::record;  // not one
-};
-template <>
-struct Container<XString> {
-    static constexpr Kind kind = Kind::string;
-};
-template <class T>
-struct Container<XVector<T>> {
-    static constexpr Kind kind = Kind::vector;
-    using element = T;
-};
-template <class K, class V>
-struct Container<XMap<K, V>> {
-    static constexpr Kind kind = Kind::map;
-    using element = K;
+template <Kind KIND, class E = void, class V = void>
+struct ContainerOf {
+    static constexpr Kind kind = KIND;
+    using element = E;
     using value = V;
 };
 template <class T>
-struct Container<XOptional<T>> {
-    static constexpr Kind kind = Kind::optional;
-    using element = T;
-};
+struct Container : ContainerOf<Kind::record> {};   // not one
+template <>
+struct Container<XString> : ContainerOf<Kind::string> {};
+template <class T>
+struct Container<XVector<T>> : ContainerOf<Kind::vector, T> {};
+template <class K, class V>
+struct Container<XMap<K, V>> : ContainerOf<Kind::map, K, V> {};
+template <class T>
+struct Container<XOptional<T>> : ContainerOf<Kind::optional, T> {};
 template <class T, std::size_t N>
-struct Container<std::array<T, N>> {
-    static constexpr Kind kind = Kind::array;
+struct Container<std::array<T, N>> : ContainerOf<Kind::array, T> {
     static constexpr std::uint32_t count = N;
-    using element = T;
 };
 template <std::uint32_t N>
-struct Container<XSpare<N>> {
-    static constexpr Kind kind = Kind::spare;
-};
+struct Container<XSpare<N>> : ContainerOf<Kind::spare> {};
 
 template <class T>
 consteval Kind kind_of() {
@@ -215,9 +199,7 @@ struct AnyValue {
     operator V() const noexcept;
 };
 template <class T, std::size_t... I>
-consteval bool takes_values(std::index_sequence<I...>) {
-    return requires { T{(static_cast<void>(I), AnyValue{})...}; };
-}
+consteval bool takes_values(std::index_sequence<I...>) { return requires { T{(static_cast<void>(I), AnyValue{})...}; }; }
 // A record without a base class and with this number of fields.
 template <class T, std::size_t COUNT>
 inline constexpr bool HAS_FIELDS = std::is_aggregate_v<T> && takes_values<T>(std::make_index_sequence<COUNT>{}) &&
@@ -245,15 +227,7 @@ struct FieldsOf {
         return result;
     }
     static constexpr auto value = list();
-
-    static constexpr bool names_are_valid() {
-        for (const Field& field : value) {
-            if (!is_name(field.name)) {
-                return false;
-            }
-        }
-        return true;
-    }
+    static constexpr bool names_are_valid = std::ranges::all_of(value, is_name, &Field::name);
     // Every field stands where the one before it ends, rounded up to its own alignment, and so does the end of the record.
     static constexpr bool layout_is_natural() {
         bool natural = true;
@@ -287,7 +261,7 @@ struct Described {
         Type result{kind, sizeof(T), alignof(T)};
         if constexpr (kind == Kind::record) {
             using Fields = FieldsOf<T>;
-            static_assert(Fields::names_are_valid(), "XBUFFER_RECORD: the name of a field is 1 to 255 ASCII characters");
+            static_assert(Fields::names_are_valid, "XBUFFER_RECORD: the name of a field is 1 to 255 ASCII characters");
             static_assert(Fields::layout_is_natural(),
                           "XBUFFER_RECORD: it lists every field once, in the order of the record, and the record has no "
                           "bit-fields, no packing and no alignas");
@@ -360,12 +334,8 @@ constexpr bool is_key(const Type& type, bool in_record = false) {
     case Kind::string:
         return !in_record;
     case Kind::record:
-        for (std::uint32_t i = 0; i != type.count; ++i) {
-            if (!is_key(*type.fields[i].type, true)) {
-                return false;
-            }
-        }
-        return padded_field(type) == type.count;
+        return padded_field(type) == type.count &&
+               std::all_of(type.fields, type.fields + type.count, [](const Field& field) { return is_key(*field.type, true); });
     default:
         return false;
     }
@@ -375,17 +345,10 @@ constexpr bool is_key(const Type& type, bool in_record = false) {
 // is directly around it.
 template <class Test>
 constexpr bool all_of(const Type& type, Kind around, Test test) {
-    if (!test(type, around)) {
-        return false;
-    }
-    if (type.kind == Kind::record) {
-        for (std::uint32_t i = 0; i != type.count; ++i) {
-            if (!all_of(*type.fields[i].type, type.kind, test)) {
-                return false;
-            }
-        }
-    }
-    return (!type.has_element() || all_of(*type.element, type.kind, test)) &&
+    const auto test_field = [&](const Field& field) { return all_of(*field.type, type.kind, test); };
+    return test(type, around) &&
+           (type.kind != Kind::record || std::all_of(type.fields, type.fields + type.count, test_field)) &&
+           (!type.has_element() || all_of(*type.element, type.kind, test)) &&
            (!type.has_value() || all_of(*type.value, type.kind, test));
 }
 
@@ -449,9 +412,7 @@ struct DescribedMessage {
 };
 
 template <class T>
-constexpr const Type& type_of() {
-    return Described<T>::type;
-}
+constexpr const Type& type_of() { return Described<T>::type; }
 template <class T>
 constexpr const Message& message_of() {
     static_assert(DescribedMessage<T>::valid);
@@ -477,24 +438,17 @@ struct Fingerprint {
     }
     // What stands behind the kind and the size of a field or an element.
     constexpr void detail(const Type& type) {
-        switch (type.kind) {
-        case Kind::vector:
-        case Kind::optional:
-            element(*type.element);
-            break;
-        case Kind::map:
-            element(*type.element);
-            element(*type.value);
-            break;
-        case Kind::array:
+        if (type.kind == Kind::record) {
+            return record(type);
+        }
+        if (type.kind == Kind::array) {
             number(type.count, 4);
+        }
+        if (type.has_element()) {
             element(*type.element);
-            break;
-        case Kind::record:
-            record(type);
-            break;
-        default:
-            break;
+        }
+        if (type.has_value()) {
+            element(*type.value);
         }
     }
     constexpr void element(const Type& type) {

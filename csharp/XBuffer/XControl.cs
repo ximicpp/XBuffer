@@ -22,7 +22,7 @@ namespace XBufferNet {
     [StructLayout(LayoutKind.Sequential)]
     public unsafe struct XCtl {
         internal byte* first, last;
-        internal uint firstUnits, lastFrom, lastUnits, roomFirst, roomLast;     // bytes / 8
+        internal uint firstBytes, lastFrom, lastBytes, roomFirst, roomLast;     // the last two are bytes / 8
         internal uint stamp, current;
         internal uint enter;
         internal ulong version;
@@ -68,10 +68,9 @@ namespace XBufferNet {
         // Where a handle leads to. The message is in one piece, or in several while it grows.
         [MethodImpl(XT.Inline)]
         internal static byte* Content(XCtl* c, uint at) {
-            uint unit = at >> 3;
-            if (unit < c->firstUnits) return c->first + (nuint)unit * 8;
-            uint there = unit - c->lastFrom;
-            return there < c->lastUnits ? c->last + (nuint)there * 8 : Far(c, at);
+            if (at < c->firstBytes) return c->first + (at & ~7u);   // the comparison is right with the lowest bits, too
+            uint there = at - c->lastFrom;
+            return there < c->lastBytes ? c->last + (there & ~7u) : Far(c, at);
         }
         // On its own: a method with a native call in it is slower everywhere.
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -80,10 +79,9 @@ namespace XBufferNet {
         // that `size < Capacity(content)` is the only question. An exact block becomes a very large number here.
         [MethodImpl(XT.Inline)]
         internal static byte* ContentWithRoom(XCtl* c, uint at) {
-            uint unit = BitOperations.RotateRight(at, 3);
-            if (unit < c->roomFirst) return c->first + (nuint)unit * 8;
-            uint there = unit - c->lastFrom;
-            return there < c->roomLast ? c->last + (nuint)there * 8 : NoRoom;
+            if (BitOperations.RotateRight(at, 3) < c->roomFirst) return c->first + at;
+            uint there = at - c->lastFrom;
+            return BitOperations.RotateRight(there, 3) < c->roomLast ? c->last + there : NoRoom;
         }
         [MethodImpl(XT.Inline)]
         internal static uint Capacity(byte* content) => *(uint*)(content - 8);

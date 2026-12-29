@@ -15,7 +15,7 @@ endfunction()
 
 set(alone "")
 file(GLOB headers RELATIVE ${PROJECT_SOURCE_DIR}/include CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/include/xbuffer/*.hpp)
-list(APPEND headers xbuffer/ext/csharp.hpp xbuffer/ext/delta.hpp xbuffer/ext/delta_blocks.hpp xbuffer/ext/evolution.hpp
+list(APPEND headers xbuffer/ext/changes.hpp xbuffer/ext/csharp.hpp xbuffer/ext/delta.hpp xbuffer/ext/delta_blocks.hpp xbuffer/ext/evolution.hpp
     xbuffer/ext/fixed.hpp xbuffer/ext/handshake.hpp xbuffer/ext/python.hpp xbuffer/ext/share.hpp xbuffer/ext/transact.hpp
     xbuffer/ext/untyped.hpp)
 foreach(header IN LISTS headers)
@@ -104,11 +104,11 @@ set(refused
     "const_list|has no member named|no member named|is not a member of"
     "const_element|read-only|a const value|const object|that is const"
     "const_map|no match for|does not provide a subscript operator|does not define this operator"
-    "const_value|read-only|with const-qualified type|const-qualified data member|const object"
+    "const_value|read-only|with const-qualified type|const-qualified data member|const object|variable that is const"
     "const_borrow|deleted"
     "temporary_view|deleted"
     "erase_index|deleted"
-    "const_key|read-only|with const-qualified type|const-qualified data member|const object|returns a const value"
+    "const_key|read-only|with const-qualified type|const-qualified data member|const object|variable that is const|returns a const value"
     "transact_unnamed|read-only|with const-qualified type|const object|that is const"
     "transact_walk|read-only|with const-qualified type|const object|that is const"
     "transact_result|the function returns bool"
@@ -145,7 +145,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_6
    AND NOT CMAKE_CXX_FLAGS MATCHES "fsanitize|coverage")
     set(extension_headers ${headers})
     list(FILTER extension_headers INCLUDE REGEX "/ext/")
-    list(REMOVE_ITEM extension_headers xbuffer/ext/csharp.hpp)   # in no program but the one that writes C# code
+    # These two are only in the programs that write C# and Python code.
+    list(REMOVE_ITEM extension_headers xbuffer/ext/csharp.hpp xbuffer/ext/python.hpp)
     set(programs calls.cpp ../../bench/core/operations.cpp ../../bench/core/characters.cpp ../../bench/core/small.cpp)
     foreach(name IN ITEMS api_core_alone api_core_extended)
         add_library(${name} OBJECT ${programs})

@@ -12,6 +12,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <span>
 #include <string_view>
 #include <type_traits>
@@ -36,6 +37,7 @@ namespace image {
 // ---------------------------------------------------------------- the control block
 
 // Types that no field of a record has, see Own.
+enum class Offset : std::uint32_t {};   // in the message, or a number of bytes
 enum class Units : std::uint32_t {};    // bytes / 8
 enum class Stamp : std::uint32_t {};
 enum class Chains : std::uint64_t {};
@@ -50,10 +52,10 @@ enum class Enter : std::uint32_t {};    // a reason to come in first, see enter(
 struct Windows {
     std::byte* first;      // the first piece: byte 0 of the message
     std::byte* last;       // the last piece, or null while there is only one
-    Units first_units;     // bytes of the first piece / 8
-    Units last_from;       // the offset at which the last piece begins / 8, and its bytes / 8. Both 0 while there is only one
-    Units last_units;
-    Units room_first;      // first_units, or 0 while somebody watches: a push compares with this one
+    Offset first_bytes;    // of the first piece
+    Offset last_from;      // the offset at which the last piece begins, and its bytes. Both 0 while there is only one
+    Offset last_bytes;
+    Units room_first;      // first_bytes / 8, or 0 while somebody watches: a push compares with this one
 };
 
 struct Watcher;
@@ -65,7 +67,7 @@ struct Piece;
 // compiler and every setting of a build, and `version` stands for the whole.
 struct Space {
     Windows windows;
-    Units room_last;               // last_units, or 0 while somebody watches
+    Units room_last;               // last_bytes / 8, or 0 while somebody watches
     Stamp stamp;                   // what a view of C# compares with its own at each access: `current`, or 0 while somebody
                                    // watches. No view has the stamp 0, so each access then goes its slow way
     Stamp current;                 // the stamp of the views that are valid. Another one whenever all references end
@@ -82,63 +84,66 @@ struct Space {
     Own drops_seen;                // `*drops` when what is in use was counted the last time
     Own counted;                   // how much that was. Or how much arrived, or was there after tidying
     Chains chains;                 // which chains of dead blocks are not empty
-    Change change;                 // for who sends deltas, see change_of() in message.hpp
-    Change base;                   // for who receives them, see base_of() there
-    const Table* table;            // of the root
-    const MemoryFunctions* memory;
-    Watcher* watchers;             // the one that came last
-    Ledger* ledger;                // of a debug build, or null
-    Piece* pieces;                 // all but the first one, the last one first
-    void* owned;                   // the memory of the first piece, as it was taken
+    // First what the first change after borrow() and the next borrow() need: with many messages, all of this is out of the cache.
     const std::atomic<std::uint32_t>* drops;   // `dropped` of the C++ side, or null
+    Watcher* watchers;             // the one that came last
+    Piece* pieces;                 // all but the first one, the last one first
+    Change change;                 // for who sends deltas, see change_of() in ext/changes.hpp
+    const Table* table;            // of the root
+    Change base;                   // for who receives deltas, see base_of() there. Both are 0 when the content is new
+    const MemoryFunctions* memory;
+    Ledger* ledger;                // of a debug build, or null
+    void* owned;                   // the memory of the first piece, as it was taken
     static constexpr std::uint32_t CHAIN_COUNT = 40;
     Own heads[CHAIN_COUNT];        // the first block of each chain
 };
 static_assert(std::is_standard_layout_v<Space> && std::is_trivially_copyable_v<Space>);
 static_assert(offsetof(Windows, first) == 0 && offsetof(Windows, last) == sizeof(void*));
-static_assert(offsetof(Windows, first_units) == 2 * sizeof(void*) && offsetof(Windows, last_from) == 2 * sizeof(void*) + 4);
-static_assert(offsetof(Windows, last_units) == 2 * sizeof(void*) + 8 && offsetof(Windows, room_first) == 2 * sizeof(void*) + 12);
+static_assert(offsetof(Windows, first_bytes) == 2 * sizeof(void*) && offsetof(Windows, last_from) == 2 * sizeof(void*) + 4);
+static_assert(offsetof(Windows, last_bytes) == 2 * sizeof(void*) + 8 && offsetof(Windows, room_first) == 2 * sizeof(void*) + 12);
 static_assert(offsetof(Space, windows) == 0 && offsetof(Space, room_last) == 2 * sizeof(void*) + 16);
 static_assert(offsetof(Space, stamp) == 2 * sizeof(void*) + 20 && offsetof(Space, current) == 2 * sizeof(void*) + 24);
 static_assert(offsetof(Space, enter) == 2 * sizeof(void*) + 28 && offsetof(Space, version) == 2 * sizeof(void*) + 32);
 
 // Space::careful
-inline constexpr std::uint32_t IS_HELD = 1;    // inside a transaction, see hold() in message.hpp
+inline constexpr std::uint32_t IS_HELD = 1;    // inside a transaction, see hold() in ext/changes.hpp
 inline constexpr std::uint32_t IS_TOLD = 2;    // there is a watcher or a ledger, which hears of every block
 inline constexpr std::uint32_t IS_CLEAN = 4;   // a message for players: blocks that are not in use are 0
 inline constexpr std::uint32_t FOLLOWS = 8;    // the content came with apply() of a delta. Then nothing lays it out anew, for the
                                                // next frame changes the bytes where the sender has them
 inline constexpr std::uint32_t IS_SHARED = 16; // C++ of several libraries changes it, see expect_drops()
+// Nobody has to hear of a block, and the chains can be used.
+XBUFFER_INLINE bool is_usual(const Space& space) noexcept { return (space.careful & (IS_HELD | IS_TOLD)) == 0; }
+XBUFFER_INLINE bool is_clean(const Space& space) noexcept { return (space.careful & IS_CLEAN) != 0; }
 
 // Two libraries can change one message only if they have this number in common. The lowest byte is raised with every change of
 // Space, of SharedSpace in ext/share.hpp, of a class that they point to, or of the bytes of a message. With AddressSanitizer the
 // number is another one: code without it does not know that dead blocks are poisoned.
-inline constexpr std::uint64_t SHARED_VERSION = 2 | std::uint64_t{sizeof(Space)} << 8 | std::uint64_t{XBUFFER_POISON} << 32;
+inline constexpr std::uint64_t SHARED_VERSION = 4 | std::uint64_t{sizeof(Space)} << 8 | std::uint64_t{XBUFFER_POISON} << 32;
 
 // ---------------------------------------------------------------- where things are
 
 // All of these end the program if the place lies outside of the message: the handle belongs to another one.
 //
 // In a piece between the first and the last one. Pure: whoever asks for the size of a text only does not look for its place.
-XBUFFER_PURE std::byte* place_between(const Windows& windows, std::uint32_t unit) noexcept;
-// By the offset / 8, so the lowest bits of a handle need not be taken away. With IN_WINDOWS a place in between is null: a function
-// that leaves this case to another one, which it calls at its end, needs no stack frame.
-template <bool IN_WINDOWS = false>
-XBUFFER_INLINE std::byte* place_of(const Windows& windows, std::uint32_t unit) noexcept {
-    if (unit < static_cast<std::uint32_t>(windows.first_units)) [[likely]] {
-        return windows.first + std::size_t{unit} * BLOCK_ALIGN;
+XBUFFER_PURE std::byte* place_between(const Windows& windows, std::uint32_t offset) noexcept;
+// The lowest three bits of the offset do not count: in a handle they say something else. With IN_WINDOWS a place in between is
+// null: a function that leaves this case to another one, which it calls at its end, needs no stack frame. IS_EXACT: they say
+// that the block is exact, which saves an instruction.
+template <bool IN_WINDOWS = false, bool IS_EXACT = false>
+XBUFFER_INLINE std::byte* at(const Windows& windows, std::uint32_t offset) noexcept {
+    constexpr auto WITHOUT_BITS = [](std::uint32_t place) { return IS_EXACT ? place - EXACT : place & ~(BLOCK_ALIGN - 1); };
+    if (offset < static_cast<std::uint32_t>(windows.first_bytes)) [[likely]] {
+        return windows.first + WITHOUT_BITS(offset);
     }
-    const std::uint32_t there = unit - static_cast<std::uint32_t>(windows.last_from);
-    if (there < static_cast<std::uint32_t>(windows.last_units)) [[likely]] {
-        return windows.last + std::size_t{there} * BLOCK_ALIGN;
+    const std::uint32_t there = offset - static_cast<std::uint32_t>(windows.last_from);
+    if (there < static_cast<std::uint32_t>(windows.last_bytes)) [[likely]] {
+        return windows.last + WITHOUT_BITS(there);
     }
-    return IN_WINDOWS ? nullptr : place_between(windows, unit);
+    return IN_WINDOWS ? nullptr : place_between(windows, offset);
 }
-XBUFFER_INLINE std::byte* at(const Windows& windows, std::uint32_t offset) noexcept { return place_of(windows, offset / BLOCK_ALIGN); }
 // What a handle leads to if it is not a text in the handle itself. Of an empty container any place, without a content.
-XBUFFER_INLINE std::byte* content_of(const Windows& windows, const Handle& handle) noexcept {
-    return place_of(windows, handle.at / BLOCK_ALIGN);
-}
+XBUFFER_INLINE std::byte* content_of(const Windows& windows, const Handle& handle) noexcept { return at(windows, handle.at); }
 XBUFFER_INLINE std::string_view text_of(const Windows& windows, const Handle& text) noexcept {
     if (text.in_place()) {
 #if defined(__GNUC__) && !defined(__clang__)
@@ -148,24 +153,31 @@ XBUFFER_INLINE std::string_view text_of(const Windows& windows, const Handle& te
     }
     return {reinterpret_cast<const char*>(content_of(windows, text)), text.size};
 }
+// The text of a key. It is in the handle or in an exact block, for nobody changes it.
+XBUFFER_INLINE std::string_view text_of_key(const Windows& windows, const Handle& key) noexcept {
+    if ((key.at & EXACT) == 0) [[unlikely]] {
+        return {reinterpret_cast<const char*>(&key) + 1, key.length_in_place()};
+    }
+    return {reinterpret_cast<const char*>(at<false, true>(windows, key.at)), key.size};
+}
 XBUFFER_INLINE Room& room_at(std::byte* content) noexcept { return object_at<Room>(content)[-1]; }
 XBUFFER_INLINE const Room& room_at(const std::byte* content) noexcept { return object_at<Room>(content)[-1]; }
 
 // The content of a list or a map that has room for one more, else null. One comparison finds out that the block has room and
 // lies in the first piece: see Handle. An empty list says 0, and the Room in front of the message has a capacity of 0.
 XBUFFER_INLINE std::byte* content_with_room(const Space& space, const Handle& handle) noexcept {
-    const std::uint32_t unit = std::rotr(std::uint32_t{handle.at}, 3);
+    const std::uint32_t size = handle.size;   // before all else: then a loop can keep it in a register
     std::byte* content;
-    if (unit < static_cast<std::uint32_t>(space.windows.room_first)) [[likely]] {
+    if (std::rotr(std::uint32_t{handle.at}, 3) < static_cast<std::uint32_t>(space.windows.room_first)) [[likely]] {
         content = space.windows.first + handle.at;
     } else {
-        const std::uint32_t there = unit - static_cast<std::uint32_t>(space.windows.last_from);
-        if (there >= static_cast<std::uint32_t>(space.room_last)) [[unlikely]] {
+        const std::uint32_t there = handle.at - static_cast<std::uint32_t>(space.windows.last_from);
+        if (std::rotr(there, 3) >= static_cast<std::uint32_t>(space.room_last)) [[unlikely]] {
             return nullptr;
         }
-        content = space.windows.last + std::size_t{there} * BLOCK_ALIGN;
+        content = space.windows.last + there;
     }
-    return handle.size < room_at(content).capacity ? content : nullptr;
+    return size < room_at(content).capacity ? content : nullptr;
 }
 
 // ---------------------------------------------------------------- blocks
@@ -187,19 +199,44 @@ XBUFFER_INLINE void take_from_chain(Space& space, std::uint32_t chain, std::uint
     space.dead -= bytes;
 }
 // A block of this many bytes, a multiple of 8: its offset. From the chain of its size, or from the end; adds a piece if need be.
-// In a message for players it is all zeros, unless the caller says that it is going to write all of it.
-enum class Fill : std::uint32_t { some = 0, all = IS_CLEAN };
+// In a message for players it is all zeros, unless the caller says that it is going to write all of it. Every caller writes the
+// first 8 bytes: they have been a Dead, or become a Room.
+enum class Fill : bool { some, all };
+// Zeros for a new block at the end, and up to 24 bytes behind it, where there is nothing yet.
+XBUFFER_INLINE void clear_new(std::byte* place, std::size_t bytes) noexcept {
+    static_assert(COPY_SLACK >= 32);
+    if (bytes > 128) [[unlikely]] {
+        std::memset(place, 0, bytes);
+        return;
+    }
+    struct Zeros {
+        std::uint64_t a = 0, b = 0;
+    };
+    const auto clear_32 = [](std::byte* at) {   // not memset: GCC can make a `rep stos` of it, which takes 10 ns
+        store(at, Zeros{});
+        store(at + 16, Zeros{});
+    };
+    clear_32(place);
+    if (bytes > 32) {
+        clear_32(place + bytes - 32);
+        if (bytes > 64) {
+            clear_32(place + 32);
+            clear_32(place + bytes - 64);
+        }
+    }
+}
 struct NewBlock {
     std::uint32_t offset;
     std::byte* place;
 };
 // The same, or null if take_slowly() has to do it.
-XBUFFER_INLINE NewBlock take_quickly(Space& space, std::uint32_t bytes, Fill fill = Fill::some) noexcept {
-    if (!XBUFFER_POISON && (space.careful & ~static_cast<std::uint32_t>(fill)) == 0 && bytes <= MAX_SMALL_BLOCK) [[likely]] {
+XBUFFER_INLINE NewBlock take_quickly(Space& space, std::uint64_t size, Fill fill = Fill::some) noexcept {
+    if (!XBUFFER_POISON && is_usual(space) && size <= MAX_SMALL_BLOCK) [[likely]] {
+        const std::uint32_t bytes = static_cast<std::uint32_t>(size);
         const std::uint32_t chain = bytes / BLOCK_ALIGN - 1;
         if ((static_cast<std::uint64_t>(space.chains) >> chain & 1) != 0) {
             const std::uint32_t found = space.heads[chain];
-            std::byte* const place = place_of<true>(space.windows, found / BLOCK_ALIGN);
+            std::byte* const place = at<true>(space.windows, found);
             if (place != nullptr) [[likely]] {
                 take_from_chain(space, chain, bytes, load<Dead>(place).next);
             }
@@ -208,7 +245,11 @@ XBUFFER_INLINE NewBlock take_quickly(Space& space, std::uint32_t bytes, Fill fil
         const std::uint32_t end = space.end;
         if (bytes <= space.room - end) [[likely]] {
             space.end = end + bytes;
-            return {end, place_of<true>(space.windows, end / BLOCK_ALIGN)};
+            std::byte* const place = at<true>(space.windows, end);
+            if (fill == Fill::some && is_clean(space)) {
+                clear_new(place, bytes);
+            }
+            return {end, place};
         }
     }
     return {0, nullptr};
@@ -223,15 +264,15 @@ XBUFFER_INLINE NewBlock take(Space& space, std::uint32_t bytes, Fill fill = Fill
 }
 // A block that nobody uses any more, or the end of one.
 XBUFFER_INLINE void give(Space& space, std::uint32_t offset, std::uint32_t bytes) noexcept {
-    if (XBUFFER_POISON || space.careful != 0 || bytes > MAX_SMALL_BLOCK) [[unlikely]] {
+    if (XBUFFER_POISON || !is_usual(space) || bytes > MAX_SMALL_BLOCK) [[unlikely]] {
         return give_slowly(space, offset, bytes);
     }
     if (offset + bytes == space.end && offset >= space.lowest) {
-        space.end = offset;
+        space.end = offset;   // what lies behind the end can be anything: whoever takes it clears it
         return;
     }
-    std::byte* const block = place_of<true>(space.windows, offset / BLOCK_ALIGN);
-    if (block == nullptr) [[unlikely]] {
+    std::byte* const block = at<true>(space.windows, offset);
+    if (block == nullptr || is_clean(space)) [[unlikely]] {
         return give_slowly(space, offset, bytes);
     }
     space.dead += bytes;
@@ -452,13 +493,9 @@ public:
 
     const std::string_view operator[](const XString& text) const noexcept { return XConstSpace(*this)[text]; }
     template <class T>
-    const std::span<const T> operator[](const XVector<T>& list) const noexcept {
-        return XConstSpace(*this)[list];
-    }
+    const std::span<const T> operator[](const XVector<T>& list) const noexcept { return XConstSpace(*this)[list]; }
     template <class K, class V>
-    XMapView<K, V> operator[](const XMap<K, V>& map) const noexcept {
-        return XConstSpace(*this)[map];
-    }
+    XMapView<K, V> operator[](const XMap<K, V>& map) const noexcept { return XConstSpace(*this)[map]; }
 
     // Gives `to` the content of `from`: a record, or a field of any type. `from` belongs to `source`, which can be this message,
     // another buffer or a view, and can be a part of what `to` has now.

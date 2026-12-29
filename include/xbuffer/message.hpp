@@ -13,7 +13,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -32,18 +31,6 @@ void take_over(Space& to, Space& from) noexcept;
 XBUFFER_INLINE bool has_memory(const Space& space) noexcept { return space.room != 0; }
 // Do these bytes lie in the message, in any of its pieces?
 bool is_inside(const Space& space, const std::byte* place, std::size_t bytes) noexcept;
-// The first memory of an empty buffer. False: there is none. enter_slowly() asks the program's handler then, as a list that
-// grows does.
-bool take_first_memory(Space& space) noexcept;
-
-// Two images with the same number, unique in the process, have the same bytes; 0 is that of a buffer that nobody has changed. The
-// number stands for the content only as long as `enter` is UNTOUCHED. So this gives a new one if somebody has come in, and ends
-// all references: only next() can call it. copy_message() copies both.
-std::uint64_t change_of(Space& space) noexcept;
-// The same for who receives deltas: a new number whenever a call writes the content or lays it out anew. Not when somebody comes
-// in: a program may read through a buffer that is not constant between two frames. If it writes there, that is a mistake, which
-// debug builds find. And not when pieces are joined, for that changes no byte of the message.
-XBUFFER_INLINE std::uint64_t base_of(const Space& space) noexcept { return static_cast<std::uint64_t>(space.base); }
 
 XErrc clear(Space& space) noexcept;                            // the content is T{}; the memory stays
 XErrc reserve(Space& space, std::size_t bytes) noexcept;       // for a message of this size
@@ -54,7 +41,7 @@ XErrc copy_message(Space& to, const Space& from) noexcept;     // the limit of `
 // Counts what is in use if a record was dropped, writes the content anew if too much of it is dead, and makes one piece of all.
 // over_limit: the content is larger than the limit without anything dead, and all is as it would be with a higher one.
 enum class For : std::uint8_t {
-    program,   // more than three quarters are dead
+    program,   // more than three quarters are dead, or as for `borrow` if the message is in pieces
     borrow,    // a quarter, or an eighth that is at least 1 KB; or anything, if the message is over its limit
     delta,     // three quarters, because a delta does not want bytes to move; or anything, over the limit
 };
@@ -78,88 +65,21 @@ XErrc inspect_content(XBytes message, const Table& table) noexcept;
 XErrc inspect_reach(XBytes message, const Table& table) noexcept;
 
 using Inspect = XErrc (*)(XBytes message, std::size_t limit) noexcept;
-// The buffer gets a copy of a message, whose bytes can start anywhere, after `inspect` has accepted it.
-XErrc load(Space& space, XBytes message, std::size_t limit, Inspect inspect) noexcept;
+// The buffer gets a copy of a message, whose bytes can start anywhere, if `inspected`, what an Inspect says of it, is ok.
+XErrc load(Space& space, XBytes message, XErrc inspected) noexcept;
 
 // `memory` takes that of `reuse`, or new memory with room for changes, and has `bytes` that can be written from byte 0 on.
 XErrc prepare(Space& memory, Space& reuse, std::size_t bytes) noexcept;
 // After `inspect` has accepted the bytes in `memory`, they are the message of `target`, and `memory` has nothing.
 XErrc commit(Space& memory, Space& target, std::size_t bytes, std::size_t limit, Inspect inspect) noexcept;
 
-// apply() of a delta changes the image itself. This is the image, in one piece and with room for `used` bytes; what is there
-// stays, and new bytes behind its end are 0. busy, or no_memory, and then nothing has changed.
-XErrc open_image(Space& space, std::uint32_t used, std::byte*& image) noexcept;
-// The image and its header have been written. The buffer has the content of its sender from now on, see FOLLOWS.
-void image_written(Space& space) noexcept;
-
-// ---------------------------------------------------------------- a state to go back to, for transactions
-
-// While a space is held, no byte that it had before changes but in ways that a watcher is told of: dead blocks are not used
-// again, nothing in front of the old end grows where it is, and the end does not come back in front of it. So the watcher only
-// has to keep the bytes that were there, and the blocks that die.
-struct Held {
-    Own end;
-    Own dead;
-    Own lowest;
-    Chains chains;
-    Change change;
-    Change base;
-    Enter enter;
-};
-// Then `enter` is HELD, and every call of rule 1 in buffer.hpp returns busy.
-XErrc hold(Space& space, Held& held) noexcept;   // busy, or no_memory if the message is in pieces and cannot be joined
-// What has changed stays, with new numbers. The watcher gives back the blocks after this. `enter` is UNTOUCHED again only if it
-// was so before and nobody has come in.
-void keep(Space& space, const Held& held) noexcept;
-// Everything new is dropped, after the watcher has put back the old bytes, and the numbers and `enter` are the old ones.
-void go_back(Space& space, const Held& held) noexcept;
-
-// ---------------------------------------------------------------- change numbers
-
-// Each thread takes 2^20 numbers at a time from one counter. The counter starts at a random place, because every shared
-// library that hides its symbols has one of its own, and two libraries must not give the same number to different bytes.
-inline constexpr int NUMBERS_BITS = 20;
-XBUFFER_THREAD std::uint64_t last_change = 0;
-inline constinit std::atomic<std::uint64_t> change_counter{0};
-
-XBUFFER_COLD std::uint64_t random_start() noexcept {
-    std::uint64_t mixed = static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
-    mixed ^= static_cast<std::uint64_t>(std::chrono::system_clock::now().time_since_epoch().count()) << 20;
-    mixed ^= std::uint64_t{address_of(&change_counter)} << 32 | address_of(&change_counter);
-    mixed = (mixed ^ mixed >> 30) * 0xbf58476d1ce4e5b9u;
-    mixed = (mixed ^ mixed >> 27) * 0x94d049bb133111ebu;
-    return (mixed ^ mixed >> 31) >> NUMBERS_BITS | 1;
-}
-XBUFFER_COLD std::uint64_t more_numbers() noexcept {
-    std::uint64_t none = 0;
-    if (change_counter.load(std::memory_order_relaxed) == 0) {
-        change_counter.compare_exchange_strong(none, random_start(), std::memory_order_relaxed);
-    }
-    return change_counter.fetch_add(1, std::memory_order_relaxed) << NUMBERS_BITS;
-}
-XBUFFER_INLINE Change next_change() noexcept {
-    if ((last_change & ((1u << NUMBERS_BITS) - 1)) == 0) [[unlikely]] {
-        last_change = more_numbers();
-    }
-    return static_cast<Change>(++last_change);
-}
-XBUFFER_INLINE std::uint64_t change_of(Space& space) noexcept {
-    end_references(space);
-    if (has_memory(space) && (enter_of(space) != UNTOUCHED || space.change == Change{0})) {
-        space.change = next_change();
-        set_enter(space, UNTOUCHED);
-    }
-    return static_cast<std::uint64_t>(space.change);
-}
-
 // ---------------------------------------------------------------- the life of a buffer
 
 XBUFFER_INLINE bool is_held(const Space& space) noexcept { return (space.careful & IS_HELD) != 0; }
-XBUFFER_INLINE bool is_clean(const Space& space) noexcept { return (space.careful & IS_CLEAN) != 0; }
 
 XBUFFER_INLINE void show_empty(Space& space) noexcept {
     const std::uint32_t end = root_end(*space.table);
-    space.windows = {const_cast<std::byte*>(bytes_at(space.table->empty)), nullptr, static_cast<Units>(end / BLOCK_ALIGN), Units{0}, Units{0}, Units{0}};
+    space.windows = {const_cast<std::byte*>(bytes_at(space.table->empty)), nullptr, Offset{end}, Offset{0}, Offset{0}, Units{0}};
     space.room_last = Units{0};
     space.end = space.lowest = space.counted = end;
     space.room = space.dead = 0;
@@ -214,41 +134,19 @@ XBUFFER_NOINLINE void take_over(Space& to, Space& from) noexcept {
     end_references(from);
     end_references(to);
     give_back_all(to);
-    if (from.chains != Chains{0}) {
-        std::memcpy(to.heads, from.heads, sizeof(to.heads));
-    }
-    to.windows = from.windows;
-    to.end = from.end;
-    to.room = from.room;
-    to.dead = from.dead;
-    to.lowest = from.lowest;
-    to.limit = from.limit;
-    to.careful = (from.careful & ~IS_TOLD) | (to.careful & IS_TOLD);
-    to.drops_seen = from.drops_seen;
-    to.counted = from.counted;
-    to.chains = from.chains;
-    to.change = from.change;
-    to.base = from.base;
-    to.table = from.table;
-    to.memory = from.memory;
-    to.pieces = from.pieces;
-    to.owned = from.owned;
-    to.drops = from.drops;
-    set_enter(to, enter_of(from));
+    const Stamp stamp = to.current;   // these four stay
+    const std::uint32_t told = to.careful & IS_TOLD;
+    Watcher* const watchers = to.watchers;
+    Ledger* const ledger = to.ledger;
+    std::memcpy(static_cast<void*>(&to), &from, from.chains != Chains{0} ? sizeof(Space) : offsetof(Space, heads));
+    to.stamp = to.current = stamp;
+    to.careful = (from.careful & ~IS_TOLD) | told;
+    to.watchers = watchers;
+    to.ledger = ledger;
     show_empty(from);
     forget_blocks_of(to);
     show_windows(to);
     move_memory(to);
-}
-
-XBUFFER_NOINLINE bool take_first_memory(Space& space) noexcept {
-    const std::uint32_t room = first_room(*space.table);
-    void* const owned = memory_for(space, room);
-    if (owned == nullptr) {
-        return false;
-    }
-    begin_content(space, owned, room);
-    return true;
 }
 
 XBUFFER_NOINLINE bool is_inside(const Space& space, const std::byte* place, std::size_t bytes) noexcept {
@@ -274,13 +172,13 @@ XBUFFER_INLINE void begin_with(Space& space, std::uint32_t used, std::uint32_t d
     space.drops_seen = space.drops != nullptr ? space.drops->load(std::memory_order_relaxed) : 0;
     space.chains = Chains{0};
     space.careful &= ~FOLLOWS;
-    space.change = space.base = next_change();
+    space.change = space.base = Change{0};
     set_enter(space, FREE_TO_CHANGE);
     forget_blocks_of(space);
 }
 // Memory for a message of this size that replaces the content: what the buffer has, or new one. False: there is none, and nothing
 // has changed.
-XBUFFER_INLINE bool provide(Space& space, std::uint32_t bytes) noexcept {
+XBUFFER_NOINLINE bool provide_slowly(Space& space, std::uint32_t bytes) noexcept {
     const std::uint32_t room = space.pieces != nullptr ? std::uint32_t{space.pieces->first_room} : std::uint32_t{space.room};
     if (space.ledger != nullptr) [[unlikely]] {
         forget_blocks_of(space);
@@ -307,6 +205,9 @@ XBUFFER_INLINE bool provide(Space& space, std::uint32_t bytes) noexcept {
     give_back_all(space);
     use_memory(space, owned, wanted, bytes);
     return true;
+}
+XBUFFER_INLINE bool provide(Space& space, std::uint32_t bytes) noexcept {
+    return (bytes <= space.room && space.pieces == nullptr && is_usual(space) && !XBUFFER_POISON) || provide_slowly(space, bytes);
 }
 
 XBUFFER_NOINLINE XErrc clear(Space& space) noexcept {
@@ -346,7 +247,7 @@ XBUFFER_NOINLINE XErrc reserve(Space& space, std::size_t bytes) noexcept {
         move_memory(space);
         return XErrc::ok;
     }
-    return join(space, std::max<std::uint32_t>(room, space.end)) ? XErrc::ok : XErrc::no_memory;
+    return join(space, std::max<std::uint32_t>(room, space.end), true) ? XErrc::ok : XErrc::no_memory;
 }
 
 // The content anew, without dead blocks. In the growing form if that is not larger than `most`. False: there is no memory, and
@@ -355,9 +256,12 @@ inline constexpr std::uint32_t MIN_ROOM_TO_REDUCE = 16384;
 XBUFFER_NOINLINE bool lay_out_anew(Space& space, std::uint32_t most = MAX_USED) noexcept {
     const Table& table = *space.table;
     const std::byte* const root = space.windows.first + sizeof(Header);
-    const std::uint64_t growing = root_end(table) + measure<Form::growing>(space.windows, root, 1, table);
-    const bool grows = growing <= most;
-    const std::uint64_t bytes = grows ? growing : root_end(table) + measure<Form::compact>(space.windows, root, 1, table);
+    // No block gets larger than it is, so what is in use is enough.
+    std::uint64_t bytes = space.end - space.dead;
+    const bool grows = bytes <= most || root_end(table) + measure<Form::growing>(space.windows, root, 1, table) <= most;
+    if (!grows) {
+        bytes = root_end(table) + measure<Form::compact>(space.windows, root, 1, table);
+    }
     std::uint32_t room = with_room(bytes);
     if (space.pieces == nullptr && space.room > room && (space.room < MIN_ROOM_TO_REDUCE || room > space.room / 4)) {
         room = space.room;   // else it is a much larger one than needed
@@ -369,8 +273,8 @@ XBUFFER_NOINLINE bool lay_out_anew(Space& space, std::uint32_t most = MAX_USED) 
     std::byte* const to = message_in(owned);
     const std::uint32_t used = grows ? lay_out_message<Form::growing>(space.windows, to, bytes + COPY_SLACK, table, is_clean(space))
                                      : lay_out_message<Form::compact>(space.windows, to, bytes + COPY_SLACK, table, is_clean(space));
-    if (used != bytes) {
-        fail("internal error: a message has another size than was measured");
+    if (used > bytes) {
+        fail("internal error: a message is larger than what was in use");
     }
     const Enter reason = enter_of(space);
     give_back_all(space);
@@ -434,7 +338,7 @@ XBUFFER_NOINLINE bool count_drops(Space& space) noexcept {
     }
     const std::uint32_t blocks = start_of_blocks(space);
     const std::uint32_t in_use =
-        blocks + static_cast<std::uint32_t>(count_in_use(space.windows, space.windows.first + sizeof(Header), 1, *space.table));
+        blocks + static_cast<std::uint32_t>(measure<Form::present>(space.windows, space.windows.first + sizeof(Header), 1, *space.table));
     space.drops_seen = now;
     space.counted = in_use;
     space.dead = space.end - in_use;
@@ -447,10 +351,11 @@ XBUFFER_INLINE XErrc tidy_up(Space& space, For whom) noexcept {
         // mark.
         const bool follows = (space.careful & FOLLOWS) != 0;
         const bool has_old_content = ((!follows || is_clean(space)) && count_drops(space)) || from_unmarked;
-        const bool much = whom == For::borrow ? is_untidy(space.end, space.dead) : space.dead > space.end / 4 * 3;
+        const bool soon = whom == For::borrow || (whom == For::program && space.pieces != nullptr);   // to join them copies all anyway
+        const bool much = soon ? is_untidy(space.end, space.dead) : space.dead > space.end / 4 * 3;
         if (((much && !follows) || has_old_content) && !lay_out_anew(space) && has_old_content) {
             object_at<Header>(space.windows.first)->flags = 0;   // the next call comes here again, and sees that it is not CLEAN
-            --space.drops_seen;
+            space.drops_seen -= 1;
             return XErrc::no_memory;
         }
         if (space.pieces != nullptr && !join(space, with_room(space.end))) {
@@ -484,15 +389,18 @@ XBUFFER_NOINLINE XErrc prepare_to_borrow(Space& space, For whom) noexcept {
 }
 XBUFFER_INLINE XWire borrow(Space& space, For whom) noexcept {
     XErrc result = XErrc::ok;
-    const std::uint32_t used = space.end;
-    if (XBUFFER_POISON != 0 || space.pieces != nullptr || !has_memory(space) || used > space.limit || (space.careful & (IS_HELD | IS_TOLD | FOLLOWS)) != 0 ||
-        is_untidy(used, space.dead) || drops_so_far(space) != space.drops_seen) [[unlikely]] {
+    std::uint32_t used = space.end;
+    std::uint32_t dead = space.dead;
+    if (XBUFFER_POISON != 0 || space.pieces != nullptr || !has_memory(space) || used > space.limit || is_untidy(used, dead) ||
+        (space.careful & (IS_HELD | IS_TOLD | FOLLOWS | IS_SHARED)) != 0 || drops_so_far(space) != space.drops_seen) [[unlikely]] {
         result = prepare_to_borrow(space, whom);
         if (result != XErrc::ok && result != XErrc::over_limit) {
             return XWire(result);
         }
+        used = space.end;
+        dead = space.dead;
     } else {
-        end_references(space);
+        end_references_unwatched(space);
     }
     if (enter_of(space) == FREE_TO_CHANGE) {
         space.change = Change{0};   // no number yet
@@ -500,11 +408,11 @@ XBUFFER_INLINE XWire borrow(Space& space, For whom) noexcept {
     }
     // Written only if something changes: copying the message right after such a small write would have to wait for it.
     Header& header = *object_at<Header>(space.windows.first);
-    if (header.used != space.end || header.dead != space.dead) {
-        header.used = space.end;
-        header.dead = space.dead;
+    if (header.used != used || header.dead != dead) {
+        header.used = used;
+        header.dead = dead;
     }
-    return XWire(XBytes(space.windows.first, space.end), result);
+    return XWire(XBytes(space.windows.first, used), result);
 }
 
 XBUFFER_NOINLINE std::size_t compact_size(const Space& space) noexcept {
@@ -545,12 +453,10 @@ XBUFFER_INLINE XErrc inspect_header(XBytes message, const Table& table, std::siz
 }
 
 // The bytes of a message lie in the first piece. Its flags become those of this buffer.
+XBUFFER_INLINE std::uint8_t flags_of(const Space& space) noexcept { return is_clean(space) ? CLEAN : std::uint8_t{0}; }
 XBUFFER_INLINE void begin_with_message(Space& space, std::uint32_t used) noexcept {
     Header& header = *object_at<Header>(space.windows.first);
-    const std::uint8_t flags = is_clean(space) ? CLEAN : std::uint8_t{0};
-    if (header.flags != flags) {
-        header.flags = flags;
-    }
+    header.flags = flags_of(space);
     begin_with(space, used, header.dead);
 }
 // `from` has a message that has been accepted, and nothing afterwards.
@@ -567,37 +473,45 @@ XBUFFER_NOINLINE XErrc hand_over(Space& from, Space& to) noexcept {
     to.limit = limit;
     return XErrc::ok;
 }
-XBUFFER_NOINLINE XErrc load_aside(Space& space, XBytes message) noexcept {
-    Space aside;
-    set_up(aside, *space.table, MAX_USED, *space.memory);
-    if (!provide(aside, static_cast<std::uint32_t>(message.size()))) {
-        return XErrc::no_memory;
-    }
-    std::memcpy(aside.windows.first, message.data(), message.size());
-    const XErrc result = hand_over(aside, space);
-    tear_down(aside);
-    return result;
-}
-XBUFFER_NOINLINE XErrc load(Space& space, XBytes message, std::size_t limit, Inspect inspect) noexcept {
+XBUFFER_NOINLINE XErrc load_slowly(Space& space, XBytes message) noexcept {
     if (is_held(space)) {
         return XErrc::busy;
     }
     if ((XBUFFER_DEBUG != 0 || space.ledger != nullptr) && is_inside(space, message.data(), 1)) {
         fail("load() gets bytes that lie in the buffer that it loads them into");
     }
-    if (const XErrc error = inspect(message, limit); error != XErrc::ok) {
-        return error;
-    }
     end_references(space);
-    if (is_clean(space) && (load<std::uint8_t>(message.data() + offsetof(Header, flags)) & CLEAN) == 0) [[unlikely]] {
-        return load_aside(space, message);
-    }
     const std::uint32_t used = static_cast<std::uint32_t>(message.size());
-    if (!provide(space, used)) {
+    if (!is_clean(space) || (load<std::uint8_t>(message.data() + offsetof(Header, flags)) & CLEAN) != 0) {
+        if (!provide(space, used)) {
+            return XErrc::no_memory;
+        }
+        std::memcpy(space.windows.first, message.data(), used);
+        begin_with_message(space, used);
+        return XErrc::ok;
+    }
+    Space aside;
+    set_up(aside, *space.table, MAX_USED, *space.memory);
+    if (!provide(aside, used)) {
         return XErrc::no_memory;
     }
-    std::memcpy(space.windows.first, message.data(), used);
-    begin_with_message(space, used);
+    std::memcpy(aside.windows.first, message.data(), used);
+    const XErrc result = hand_over(aside, space);
+    tear_down(aside);
+    return result;
+}
+XBUFFER_NOINLINE XErrc load(Space& space, XBytes message, XErrc inspected) noexcept {
+    if (inspected != XErrc::ok) [[unlikely]] {
+        return inspected;
+    }
+    const std::uint32_t used = static_cast<std::uint32_t>(message.size());
+    if (XBUFFER_DEBUG != 0 || !is_usual(space) || space.pieces != nullptr || used > space.room ||
+        load<std::uint8_t>(message.data() + offsetof(Header, flags)) != flags_of(space)) [[unlikely]] {
+        return load_slowly(space, message);
+    }
+    end_references_unwatched(space);
+    begin_with(space, used, load<std::uint32_t>(message.data() + offsetof(Header, dead)));
+    std::memcpy(space.windows.first, message.data(), used);   // at the end: then this function keeps no register
     return XErrc::ok;
 }
 
@@ -630,80 +544,6 @@ XBUFFER_NOINLINE XErrc commit(Space& memory, Space& target, std::size_t bytes, s
     }
     memory.end = static_cast<std::uint32_t>(bytes);
     return hand_over(memory, target);
-}
-
-XBUFFER_NOINLINE XErrc open_image(Space& space, std::uint32_t used, std::byte*& image) noexcept {
-    if (is_held(space)) {
-        return XErrc::busy;
-    }
-    end_references(space);
-    if (!has_memory(space) && !take_first_memory(space)) {
-        return XErrc::no_memory;
-    }
-    if (space.pieces == nullptr && used <= space.room) {
-        move_memory(space);
-    } else if (!join(space, with_room(std::max<std::uint32_t>(used, space.end)))) {
-        return XErrc::no_memory;
-    }
-    forget_blocks_of(space);
-    image = space.windows.first;
-    open(image, space.room);
-    if (used > space.end) {
-        std::memset(image + space.end, 0, used - space.end);
-    }
-    return XErrc::ok;
-}
-XBUFFER_NOINLINE void image_written(Space& space) noexcept {
-    const Header& header = *object_at<Header>(space.windows.first);
-    begin_with(space, header.used, header.dead);
-    space.careful |= FOLLOWS;
-    set_enter(space, UNTOUCHED);
-}
-
-// ---------------------------------------------------------------- transactions
-
-XBUFFER_NOINLINE XErrc hold(Space& space, Held& held) noexcept {
-    if (is_held(space)) {
-        return XErrc::busy;
-    }
-    end_references(space);
-    if (has_memory(space) ? space.pieces != nullptr && !join(space, with_room(space.end)) : !take_first_memory(space)) {
-        return XErrc::no_memory;
-    }
-    move_memory(space);
-    held = {space.end, space.dead, space.lowest, space.chains, space.change, space.base, enter_of(space)};
-    space.careful |= IS_HELD;
-    space.lowest = space.end;
-    space.chains = Chains{0};
-    set_enter(space, HELD);
-    return XErrc::ok;
-}
-XBUFFER_NOINLINE void keep(Space& space, const Held& held) noexcept {
-    end_references(space);
-    space.careful &= ~(IS_HELD | FOLLOWS);
-    space.chains = held.chains;
-    space.lowest = space.pieces != nullptr ? std::uint32_t{space.pieces->from} : std::uint32_t{held.lowest};
-    space.change = space.base = next_change();
-    if (enter_of(space) == HELD) {
-        set_enter(space, held.enter);
-    }
-    move_memory(space);
-}
-XBUFFER_NOINLINE void go_back(Space& space, const Held& held) noexcept {
-    forget_blocks_of(space);
-    end_references(space);
-    if (space.pieces != nullptr) {
-        give_back_pieces(space);
-    }
-    space.careful &= ~IS_HELD;
-    space.end = held.end;
-    space.dead = held.dead;
-    space.lowest = held.lowest;
-    space.chains = held.chains;
-    space.change = held.change;
-    space.base = held.base;
-    set_enter(space, held.enter);
-    move_memory(space);
 }
 
 }  // namespace xbuffer::image

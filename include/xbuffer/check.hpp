@@ -182,8 +182,8 @@ bool check_values(Check& check, const std::byte* value, std::uint32_t count, con
         bool fine = true;
         if constexpr (IS_KNOWN<KNOWN>) {
             fine = [&]<std::size_t... I>(std::index_sequence<I...>) XBUFFER_INLINE_LAMBDA {
-                return (check_container<KNOWN->slots[I].contents.element, KNOWN->slots[I].contents.value>(check, spot, value,
-                                                                                                         KNOWN->slots[I]) && ...);
+                constexpr const Slot* SLOTS = KNOWN->slots;   // MSVC 19.44 cannot use KNOWN in the next line
+                return (check_container<SLOTS[I].contents.element, SLOTS[I].contents.value>(check, spot, value, SLOTS[I]) && ...);
             }(std::make_index_sequence<KNOWN->slot_count>{});
         } else {
             for (const Slot *slot = table.slots, *const end = slot + table.slot_count; fine && slot != end; ++slot) {
@@ -223,8 +223,9 @@ XErrc inspect_content(XBytes message, const Table& table) noexcept {
 struct Reach {
     const std::byte* message;
     std::uint64_t end;
-    std::uint64_t sum = 0;   // the bytes of the blocks so far
-    bool room = false;       // see Check
+    std::uint64_t blocks = 0;   // where the first block can be, for an IMAGE
+    std::uint64_t sum = 0;      // the bytes of the blocks so far
+    bool room = false;          // see Check
 };
 // Does the handle lead to a block of this size inside the message?
 XBUFFER_INLINE bool reach_block(Reach& reach, std::uint64_t word, std::uint64_t bytes) noexcept {
@@ -254,7 +255,25 @@ XBUFFER_INLINE bool reach_texts(Reach& reach, const std::byte* handle, const std
     reach.sum = sum;
     return sum <= reach.end;
 }
-// `count` values, and all that is below them, field by field.
+// A map of an image: are its keys in their order, and what lies below its values, which can have places?
+template <bool IMAGE>
+bool reach_values(Reach& reach, const std::byte* value, std::uint32_t count, const Table& table) noexcept;
+inline bool reach_map(Reach& reach, const std::byte* content, const Contents& contents, std::uint32_t size, const Room& room, bool has_room) noexcept {
+    const MapShape& shape = contents.map;
+    const std::byte* const places = has_room && room.free != 0 ? content + shape.places(room.capacity) : nullptr;
+    const std::byte* const values = content + shape.values(room.capacity, has_room);
+    for (std::uint32_t i = 0; i != size; ++i) {
+        const std::uint32_t place = places != nullptr ? load<std::uint32_t>(places + std::size_t{i} * 4) : i * shape.value;
+        if (place % shape.value != 0 || place / shape.value >= room.capacity || !reach_values<true>(reach, values + place, 1, *contents.value)) {
+            return false;
+        }
+    }
+    return (places == nullptr || shape.stays) && (size == 0 || (contents.key->kind == Kind::string ? texts_ascend(reach.message, content, size)
+                                                                                                   : keys_ascend(*contents.key, content, size)));
+}
+// `count` values, and all that is below them, field by field. An IMAGE comes from our own servers: its blocks can have room and
+// stand in any order.
+template <bool IMAGE>
 XBUFFER_NOINLINE bool reach_values(Reach& reach, const std::byte* value, std::uint32_t count, const Table& table) noexcept {
     const std::byte* const end = value + std::size_t{count} * table.size;
     for (std::uint32_t i = 0; i != table.flag_count; ++i) {
@@ -270,30 +289,42 @@ XBUFFER_NOINLINE bool reach_values(Reach& reach, const std::byte* value, std::ui
     for (const Slot *slot = table.slots, *const slots_end = slot + table.slot_count; slot != slots_end; ++slot) {
         const Contents& contents = slot->contents;
         const std::byte* handle = value + slot->offset;
-        if (contents.kind == Kind::string) {
+        if (!IMAGE && contents.kind == Kind::string) {
             if (!reach_texts(reach, handle, end, table.size)) {
                 return false;
             }
             continue;
         }
         for (; handle < end; handle += table.size) {
-            const std::uint64_t word = load<std::uint64_t>(handle);
-            if (word == 0) {
+            std::uint64_t word = load<std::uint64_t>(handle);
+            if (word == 0 || (IMAGE && contents.kind == Kind::string && (word & 3) == 2 && check_text_in_place(word) == 0)) {
                 continue;
             }
             const std::uint32_t size = static_cast<std::uint32_t>(word >> 32);
-            const std::uint64_t bytes = bytes_for(contents, size, false);
+            const std::uint64_t at = word & 0xffff'fff8;
+            const std::byte* const content = reach.message + at;
+            Room room{size, 0};
+            const bool has_room = IMAGE && (word & 7) == 0;
+            if (has_room && at >= reach.blocks + sizeof(Room) && at < reach.end) {
+                room = load<Room>(content - sizeof(Room));
+                reach.sum += sizeof(Room);
+                word |= EXACT;
+            }
+            const std::uint64_t bytes = bytes_for(contents, room.capacity, has_room);
             reach.sum += bytes;
-            if (!reach_block(reach, word, bytes) || reach.sum > reach.end) {
+            if (!reach_block(reach, word, bytes) || reach.sum > reach.end || (IMAGE && (size > room.capacity || at < reach.blocks))) {
                 return false;
             }
-            const std::byte* const content = reach.message + (word & 0xffff'fff8);
             if (contents.element->slot_count + contents.element->flag_count != 0 &&
-                !reach_values(reach, content, size, *contents.element)) {
+                !reach_values<IMAGE>(reach, content, size, *contents.element)) {
                 return false;
             }
-            if (contents.kind == Kind::map && contents.value->slot_count + contents.value->flag_count != 0 &&
-                !reach_values(reach, content + contents.map.places(size), size, *contents.value)) {
+            if constexpr (IMAGE) {
+                if (contents.kind == Kind::map && !reach_map(reach, content, contents, size, room, has_room)) {
+                    return false;
+                }
+            } else if (contents.kind == Kind::map && contents.value->slot_count + contents.value->flag_count != 0 &&
+                !reach_values<false>(reach, content + contents.map.places(size), size, *contents.value)) {
                 return false;
             }
         }
@@ -305,10 +336,15 @@ XBUFFER_NOINLINE XErrc inspect_reach(XBytes message, const Table& table) noexcep
         return XErrc::not_compact;
     }
     Reach reach{message.data(), message.size()};
-    if (reach_values(reach, message.data() + sizeof(Header), 1, table)) {
+    if (reach_values<false>(reach, message.data() + sizeof(Header), 1, table)) {
         return XErrc::ok;
     }
     return reach.room ? XErrc::not_compact : XErrc::damaged;
+}
+// A trusted link carries images. In a debug build a receiver goes through them all the same.
+XBUFFER_COLD bool is_sound(XBytes message, const Table& table) noexcept {
+    Reach reach{message.data(), message.size(), root_end(table)};
+    return reach_values<true>(reach, message.data() + sizeof(Header), 1, table);
 }
 
 }  // namespace xbuffer::image

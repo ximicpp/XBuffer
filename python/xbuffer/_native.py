@@ -3,7 +3,7 @@ import ctypes
 import os
 import sys
 
-INTERFACE = 65      # XC_INTERFACE
+INTERFACE = 66      # XC_INTERFACE
 
 u8, u32, u64, pointer = ctypes.c_uint8, ctypes.c_uint32, ctypes.c_uint64, ctypes.c_void_p
 address_of, byref = ctypes.addressof, ctypes.byref
@@ -135,8 +135,8 @@ class Control(ctypes.Structure):
     is given back, or left to its owner in C++. The memory of the block itself is never given back to the system: a view that
     outlives its message finds another `stamp` in it.
     """
-    _fields_ = [("first", ctypes.c_size_t), ("last", ctypes.c_size_t), ("first_units", u32), ("last_from", u32),
-                ("last_units", u32), ("room_first", u32), ("room_last", u32), ("stamp", u32), ("current", u32), ("enter", u32),
+    _fields_ = [("first", ctypes.c_size_t), ("last", ctypes.c_size_t), ("first_bytes", u32), ("last_from", u32),
+                ("last_bytes", u32), ("room_first", u32), ("room_last", u32), ("stamp", u32), ("current", u32), ("enter", u32),
                 ("version", u64)]
     __slots__ = "address", "loans", "borrowed", "attached", "watched"
 
@@ -181,11 +181,11 @@ def look(c, place, size, number):
 
 def content(c, at):
     """The address to which a handle leads. The message is in one piece, or in several while it grows."""
-    unit = at >> 3
-    if unit < c.first_units:
-        return c.first + unit * 8
-    unit -= c.last_from
-    return c.last + unit * 8 if 0 <= unit < c.last_units else xc_at(c.address, at & ~7)
+    at &= ~7
+    if at < c.first_bytes:
+        return c.first + at
+    there = at - c.last_from
+    return c.last + there if 0 <= there < c.last_bytes else xc_at(c.address, at)
 
 
 def up8(size):
