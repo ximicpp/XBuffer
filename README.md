@@ -82,7 +82,7 @@ target_link_libraries(my_app PRIVATE XBuffer::core)
 
 It needs GCC 13, Clang 18, Apple clang 21 or MSVC 19.44, and no other library. With C++26 reflection the `XBUFFER_RECORD` lines
 are not needed. The core has the containers, sending and receiving. Everything else is an extension with a header and a target of
-its own: deltas, transactions, handshake, later versions of a type, fixed messages, C#.
+its own: deltas, transactions, handshake, later versions of a type, fixed messages, C#, Python.
 
 **The releases up to 2.5.0, and `xbuffer` in vcpkg, are the library before this one**, with another interface and other messages
 ([CHANGELOG.md](CHANGELOG.md)).
@@ -90,7 +90,7 @@ its own: deltas, transactions, handshake, later versions of a type, fixed messag
 ## Documents
 
 - **Use it:** [guide](docs/GUIDE.md) · [examples](examples) · [build and platforms](docs/BUILD.md) ·
-  [deployment](docs/DEPLOYMENT.md) · [C#](docs/CSHARP.md) (experimental)
+  [deployment](docs/DEPLOYMENT.md) · [C#](docs/CSHARP.md) and [Python](python/README.md) (experimental)
 - **Look it up:** [interface](docs/API.md) · [message format](docs/FORMAT.md) · [type fingerprint](docs/FINGERPRINT.md) ·
   [performance](docs/PERFORMANCE.md)
 - **Work on it:** [contributing](CONTRIBUTING.md) · [security](SECURITY.md) · [changelog](CHANGELOG.md)
