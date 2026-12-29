@@ -1,0 +1,183 @@
+// Entries of a map that come and go, without the types of the key and the value: see content.hpp, which declares these functions.
+#pragma once
+
+#include <xbuffer/content.hpp>
+#include <xbuffer/format.hpp>
+#include <xbuffer/layout.hpp>
+#include <xbuffer/space.hpp>
+#include <xbuffer/walk.hpp>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+
+namespace xbuffer::image {
+
+// From now on a key that comes or goes moves keys and places, and no value.
+XBUFFER_INLINE void number_places(std::byte* places, std::uint32_t count, std::uint32_t stride) noexcept {
+    for (std::uint32_t i = 0; i != count; ++i) {
+        store(places + std::size_t{i} * 4, i * stride);
+    }
+}
+// Tells the watchers that everything but the values that stay is about to change.
+XBUFFER_COLD void tell_map(Space& space, Handle& map, const Contents& contents) noexcept {
+    std::byte* const content = content_of(space.windows, map);
+    will_write(space, &map, sizeof(Handle));
+    if (map.has_room()) {
+        const std::uint32_t capacity = room_at(content).capacity;
+        const std::uint64_t bytes = contents.map.stays ? contents.map.values(capacity, true) : contents.map.bytes(capacity, true);
+        will_write(space, &room_at(content), static_cast<std::size_t>(sizeof(Room) + bytes));
+        will_end(space, content, static_cast<std::size_t>(bytes));
+    } else {
+        const std::size_t bytes = static_cast<std::size_t>(contents.map.bytes(map.size, false));
+        will_write(space, content, bytes);
+        will_end(space, content, bytes);
+    }
+}
+
+// Values that move with their keys are doubled. The others are large, so half as much again.
+constexpr std::uint32_t MIN_ENTRIES_FOR_QUARTER = 16;
+XBUFFER_NOINLINE std::byte* insert_entry(Space& space, Handle& map, const Contents& contents, std::uint32_t index, NewKey key) {
+    const MapShape& shape = contents.map;
+    const std::uint32_t size = map.size;
+    Outgrown old(space);   // the key can lie in it
+    std::byte* content = content_of(space.windows, map);
+    if (!map.has_room() || size == room_at(content).capacity) {
+        const std::uint32_t more = !map.has_room() && size > MIN_ENTRIES_FOR_QUARTER ? size / 4 : shape.stays ? size / 2 : size;
+        content = grow_map(space, map, contents, std::uint64_t{size} + 1, std::uint64_t{size} + std::max(more, 4u), old);
+    }
+    const bool is_text = contents.key->kind == Kind::string;
+    const Handle text = is_text ? make_text(space, {reinterpret_cast<const char*>(key.bytes), key.size}) : Handle{};
+    if (space.watchers != nullptr) [[unlikely]] {
+        tell_map(space, map, contents);
+    }
+    Room& room = room_at(content);
+    std::uint32_t free = room.free;
+    if (free == 0 && shape.stays && index != size) {
+        number_places(content + shape.places(room.capacity), size, shape.value);
+        free = PLACES_IN_USE;
+    }
+    std::byte* const values = content + shape.values(room.capacity, true);
+    const std::size_t behind = size - index;
+    std::size_t slot = index;
+    if (free != 0) {
+        slot = size;
+        if (free != PLACES_IN_USE) {
+            slot = slot_of_hole(free);
+            free = load<std::uint32_t>(values + slot * shape.value);
+        }
+        std::byte* const place = content + shape.places(room.capacity) + std::size_t{index} * 4;
+        std::memmove(place + 4, place, behind * 4);
+        store(place, static_cast<std::uint32_t>(slot * shape.value));
+        room.free = free;
+    } else {
+        std::byte* const from = values + slot * shape.value;
+        std::memmove(from + shape.value, from, behind * shape.value);
+    }
+    std::byte* const at_key = content + std::size_t{index} * shape.key;
+    std::memmove(at_key + shape.key, at_key, behind * shape.key);
+    if (is_text) {
+        store(at_key, text);
+    } else {
+        std::memcpy(at_key, key.bytes, shape.key);
+    }
+    std::byte* const value = values + slot * shape.value;
+    if (shape.stays) {
+        will_write(space, value, shape.value);
+    }
+    write_new(value, 1, *contents.value);
+    map.size = size + 1;
+    return value;
+}
+
+// A block without room loses an entry where it is. All other values behind the first one gone move.
+XBUFFER_NOINLINE void erase_in_place(Space& space, Handle& map, const MapShape& shape, std::uint32_t index) noexcept {
+    const std::uint32_t size = map.size;
+    const std::uint32_t left = size - 1;
+    std::byte* const keys = content_of(space.windows, map);
+    const std::byte* const from = keys + shape.places(size);
+    std::byte* const to = keys + shape.places(left);
+    const std::uint32_t had = static_cast<std::uint32_t>(shape.bytes(size, false));
+    const std::uint32_t bytes = static_cast<std::uint32_t>(shape.bytes(left, false));
+    const std::size_t in_front = std::size_t{index} * shape.value;
+    std::byte* const at_key = keys + std::size_t{index} * shape.key;
+    std::memmove(at_key, at_key + shape.key, std::size_t{left - index} * shape.key);
+    std::memset(keys + std::size_t{left} * shape.key, 0, static_cast<std::size_t>(to - keys) - std::size_t{left} * shape.key);
+    std::memmove(to, from, in_front);
+    std::memmove(to + in_front, from + in_front + shape.value, std::size_t{left - index} * shape.value);
+    std::byte* const end = to + std::size_t{left} * shape.value;
+    std::memset(end, 0, static_cast<std::size_t>(keys + bytes - end));
+    const std::uint32_t offset = map.content();
+    map.size = left;
+    if (left == 0) {
+        map.at = 0;
+        give(space, offset, had);
+    } else if (bytes != had) {
+        shorten_block(space, offset, had, bytes);
+    }
+}
+XBUFFER_NOINLINE void erase_entry(Space& space, Handle& map, const Contents& contents, std::uint32_t index) noexcept {
+    const MapShape& shape = contents.map;
+    const std::uint32_t left = map.size - 1;
+    Outgrown old(space);
+    // Where values are to stay the map gets places for them, but not if this takes memory that is not there.
+    if (!map.has_room() && shape.stays && left != 0 && make_room(space, shape.bytes(map.size, true) + sizeof(Room), Need::wish)) {
+        static_cast<void>(grow_map(space, map, contents, map.size, map.size, old));
+    }
+    if (space.watchers != nullptr) [[unlikely]] {
+        tell_map(space, map, contents);
+    }
+    Parts parts = parts_of(space.windows, map, shape);
+    if (contents.element->slot_count != 0) {
+        release_below(space, parts.keys + std::size_t{index} * shape.key, 1, *contents.element);
+    }
+    if (contents.value->slot_count != 0) {
+        release_below(space, parts.value(index, shape), 1, *contents.value);
+    }
+    if (!map.has_room()) {
+        return erase_in_place(space, map, shape, index);
+    }
+    Room& room = room_at(parts.keys);
+    const bool clean = (space.careful & IS_CLEAN) != 0;
+    if (parts.places == nullptr && shape.stays && index != left) {
+        parts.places = parts.keys + shape.places(room.capacity);
+        number_places(parts.places, left + 1, shape.value);
+        room.free = PLACES_IN_USE;
+    }
+    const std::size_t behind = left - index;
+    std::byte* value = parts.value(index, shape);
+    if (parts.places != nullptr) {
+        will_write(space, value, shape.value);
+        will_end(space, value, shape.value);
+        if (clean) {
+            std::memset(value, 0, shape.value);
+        }
+        store(value, std::uint32_t{room.free});
+        room.free = hole_at(static_cast<std::uint32_t>(value - parts.values) / shape.value);
+        std::byte* const place = parts.places + std::size_t{index} * 4;
+        std::memmove(place, place + 4, behind * 4);
+        if (clean) {
+            store(parts.places + std::size_t{left} * 4, std::uint32_t{0});
+        }
+    } else {
+        std::memmove(value, value + shape.value, behind * shape.value);
+        if (clean) {
+            std::memset(value + behind * shape.value, 0, shape.value);
+        }
+    }
+    std::byte* const at_key = parts.keys + std::size_t{index} * shape.key;
+    std::memmove(at_key, at_key + shape.key, behind * shape.key);
+    if (clean) {
+        std::memset(at_key + behind * shape.key, 0, shape.key);
+    }
+    if (left == 0) {   // then the next keys can come in their order again
+        if (clean) {
+            std::memset(parts.keys, 0, static_cast<std::size_t>(shape.bytes(room.capacity, true)));
+        }
+        room.free = 0;
+    }
+    map.size = left;
+}
+
+}  // namespace xbuffer::image

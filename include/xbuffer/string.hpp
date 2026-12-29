@@ -1,8 +1,10 @@
 // XString: a text of a record, and XStringAccess, which changes it: message[hero.name] = "Ada".
 #pragma once
 
+#include <xbuffer/content.hpp>
 #include <xbuffer/format.hpp>
 #include <xbuffer/space.hpp>
+#include <xbuffer/walk.hpp>
 
 #include <compare>
 #include <cstdint>
@@ -50,8 +52,19 @@ static_assert(sizeof(XString) == sizeof(Handle) && alignof(XString) == alignof(H
 template <class T, class A>
 concept Takes = (std::is_trivially_copyable_v<T> && std::is_assignable_v<T&, A>) ||
                 (std::is_same_v<T, XString> && std::is_convertible_v<A, std::string_view>);
+// A new T with this value, made before anything changes: the value can be a part of what changes.
 template <class T, class A>
-void give_value(Space& space, T& field, A&& value);
+XBUFFER_INLINE T made_from(A&& value) {
+    if constexpr (std::is_same_v<T, std::remove_cvref_t<A>>) {
+        return value;
+    } else if constexpr (std::is_arithmetic_v<T> && std::is_arithmetic_v<std::remove_cvref_t<A>>) {
+        return static_cast<T>(value);   // as `field = value` does it, but without a compiler's warning from inside this library
+    } else {
+        T made{};
+        made = std::forward<A>(value);
+        return made;
+    }
+}
 
 }  // namespace image
 
@@ -85,5 +98,35 @@ private:
     image::Space* mSpace;
     image::Handle* mHandle;
 };
+
+XBUFFER_INLINE std::string_view XStringAccess::view() const noexcept { return image::text_of(mSpace->windows, *mHandle); }
+XBUFFER_INLINE XStringAccess::operator std::string_view() const noexcept { return view(); }
+XBUFFER_INLINE std::uint32_t XStringAccess::size() const noexcept {
+    return mHandle->in_place() ? mHandle->length_in_place() : std::uint32_t{mHandle->size};
+}
+XBUFFER_INLINE bool XStringAccess::empty() const noexcept { return size() == 0; }
+
+XBUFFER_INLINE void XStringAccess::assign(std::string_view text) const {
+    if (text.size() <= image::LENGTH_IN_PLACE && !mHandle->in_block() && mSpace->watchers == nullptr) {
+        *mHandle = image::text_in_place(text.data(), static_cast<std::uint32_t>(text.size()));
+        return;
+    }
+    image::set_text(*mSpace, *mHandle, text);
+}
+XBUFFER_INLINE const XStringAccess& XStringAccess::operator=(std::string_view text) const {
+    assign(text);
+    return *this;
+}
+XBUFFER_INLINE const XStringAccess& XStringAccess::operator=(const XStringAccess& other) const {
+    assign(other.view());
+    return *this;
+}
+inline void XStringAccess::append(std::string_view text) const { image::append_text(*mSpace, *mHandle, text); }
+inline void XStringAccess::clear() const noexcept { image::clear(*mSpace, *mHandle, image::TEXT); }
+
+XBUFFER_INLINE XStringAccess XSpace::operator[](XString& text) noexcept { return {mSpace, image::handle_of(text)}; }
+XBUFFER_INLINE const std::string_view XConstSpace::operator[](const XString& text) const noexcept {
+    return image::text_of(*mWindows, image::handle_of(text));
+}
 
 }  // namespace xbuffer
