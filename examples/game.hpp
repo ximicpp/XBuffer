@@ -21,7 +21,7 @@ struct Player {
     xbuffer::XString name;
     xbuffer::XVector<Hero> heroes;
     xbuffer::XMap<std::uint32_t, std::int32_t> items;  // how many of each kind
-    xbuffer::XSpare<16> spare;
+    xbuffer::XSpare<20> spare;
 };
 
 struct Unit {
@@ -35,7 +35,7 @@ struct Unit {
 struct View {
     std::uint64_t tick;
     xbuffer::XMap<std::uint32_t, Unit> units;
-    xbuffer::XSpare<12> spare;
+    xbuffer::XSpare<16> spare;
 };
 
 struct MoveOrder {

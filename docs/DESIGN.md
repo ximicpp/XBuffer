@@ -6,8 +6,8 @@ a C++ core, and for servers that spend most of their time on passing whole messa
 `rewrite/core` stays as it is; the two are developed side by side and their messages are different.
 
 The core, [FORMAT.md](FORMAT.md) and [FINGERPRINT.md](FINGERPRINT.md) are those of this version. Until its part of the
-[plan](#13-the-plan) has replaced it, everything else in this branch, the extensions, C#, tests, examples and the other
-documents, is still what `rewrite/core` has, and is not built. [explore/offsets](../explore/offsets/README.md) has the prototype
+[plan](#13-the-plan) has replaced it, everything else in this branch, some tests, the demo and the other documents, is still
+what `rewrite/core` has, and is not built. [explore/offsets](../explore/offsets/README.md) has the prototype
 that this design was tried with, and all measurements behind it.
 
 ## 1. What it has to do
@@ -226,7 +226,7 @@ their content at least, half of it at most, from 4 KB on all of it.
 | Call | Tidies when |
 | --- | --- |
 | `borrow()` | more than a quarter is dead, or an eighth that is at least 1 KB; or the message is over its limit and anything is dead |
-| `next()` | more than three quarters are dead, because deltas do not want the bytes to move; or it is over its limit |
+| `next()` | more than three quarters are dead, because deltas do not want the bytes to move; or it is over its limit. Before a whole frame, the first one for example, as `borrow()` |
 | `tidy()` | more than three quarters are dead. It also joins the pieces. If there is nothing to do it is two comparisons |
 | each of them, in the buffer of a receiver | never. Content that came from `apply()` stays as its sender has laid it out, dense or not, until another call brings new content. Tidying gives a new `base`, so a server that receives deltas and calls `borrow()` between them would need the whole message each time: `borrow()` tidies earlier than the `next()` of the sender |
 
@@ -534,9 +534,10 @@ What a server does with a message that it receives, changes a little and sends o
 | | |
 | --- | --- |
 | Handshake, evolution, fixed messages, reflection | taken over; they work on types and not on content |
-| `transact(buffer, f)` | the function gets `const T&` and an `XWriter`. Numbers are named first, as on `rewrite/core`: `w.write(p.gold) -= price`. `w[...]` saves by itself what it changes, and an element before it gives a reference to it: `w[p.items][item] += 1`; a walk gives constants |
-| How it puts back | It saves old bytes with their addresses. While it is open no old block dies for good, none is extended where it is, dead blocks are not taken, and the end does not come back below where it was. So putting back is: the saved bytes in reverse order, the old end, the new pieces gone. The [change numbers](#coming-in) are the old ones again |
-| `XDeltaSender<T>`, `XDeltaReceiver<T>` | as on `rewrite/core`, with [nearly the same frames](#3-the-bytes), by the two [change numbers](#coming-in): `next()` skips an object that nobody has touched; compares only the named places after `XDeltaSender::transact()`, if nobody has come in before, meanwhile or since; and the whole message after any other change. `apply()` returns `need_whole` if `base` is another one |
+| `transact(buffer, f)` | the function gets `const T&` and an `XWriter`. Numbers are named first, as on `rewrite/core`: `w.write(p.gold) -= price`. `w[...]` saves by itself what it changes, and an element before it gives a reference to it, with everything below it saved: `w[p.items][item] += 1`; a walk gives constants |
+| How it puts back | It saves old bytes with their addresses. While it is open no old block dies for good, none is extended where it is, dead blocks are not taken, and the end does not come back below where it was. So putting back is: the saved bytes in reverse order, the old end, the new pieces gone. The [change numbers](#coming-in) are the old ones again. What lies behind the old end is new and is not saved |
+| Without memory | for the saved bytes: the program's handler is asked, and what it throws leaves `transact()` like any other exception, with everything put back. That holds for all functions of an `XWriter`. Those of `buffer[...]` that are `noexcept` end the program if the handler throws inside a transaction. No memory to note down a dead block: `no_memory`, and everything is put back |
+| `XDeltaSender<T>`, `XDeltaReceiver<T>` | as on `rewrite/core`, with [nearly the same frames](#3-the-bytes), by the two [change numbers](#coming-in): `next()` skips an object that nobody has touched; compares only the named places after `XDeltaSender::transact()`, if nobody has come in before, meanwhile or since; and the whole message after any other change. `apply()` returns `need_whole` if `base` is another one. An `XDeltaSender` counts a frame of a message over its limit: it was written, and the status says `over_limit` |
 
 ## 11. Speed
 
@@ -554,7 +555,8 @@ x86-64 in the cloud:
 | `string.assign_short`, `map.walk_texts` | 1.10, 1.05 | 1.0 to 1.3 | 0.6 to 0.9 | a text in the handle is found by bit 1, one branch more than a distance |
 | `map.change_record`, GCC; `rich.new_fill_send` | 1.05, 1.02 | 1.11; 1.03 | 0.95; 0.9 | |
 
-The other 60 cells are within their limits; `transact.*`, `delta.*` and `memory.cpp` were not run. This version is ahead with
+The other 60 cells are within their limits. `memory.cpp` was not run, and `transact.*` and `delta.*` came with
+[part 4](#13-the-plan). This version is ahead with
 whole messages (0.6 to 0.8), with single changes (`small.edit*`, `one.*`: 0.2 to 0.5, because no scope opens) and with
 everything that moves records. It is behind where a loop does nothing but follow handles: each one costs a comparison and an
 addition that a distance does not need, some tenths of a nanosecond. A cell where that is all of the difference will stay above
@@ -652,7 +654,15 @@ early, since part 5 needs it.
 evolution, fixed messages and reflection are a first small pull request.
 - Done: their tests, the cells `transact.*` and `delta.*`.
 - Built so far: [handshake](../include/xbuffer/ext/handshake.hpp), evolution, reflection and
-  [fixed messages](../include/xbuffer/ext/fixed.hpp), which needed almost no change. Their tests are in `tests/extensions`.
+  [fixed messages](../include/xbuffer/ext/fixed.hpp), which needed almost no change.
+  [transact.hpp](../include/xbuffer/ext/transact.hpp) and [delta.hpp](../include/xbuffer/ext/delta.hpp) for C++; below the
+  templates both work with `image::Space` alone, for the C interface. The examples are back in the build.
+- Tests, in `tests/extensions`: random transactions of every kind of end, also with each allocation failing in turn, against a
+  model and against the bytes from before; deltas between two or more buffers, in which readers of C++ come in between two frames
+  and the receivers pass the message on; what ends the program.
+- Speed: all cells of `transact.*` and `delta.*` are at most 1.05 of 2.x, with GCC and with Clang, with the mark for players and
+  without. Most transactions take 0.35 to 0.85 of it, most deltas 0.3 to 0.9; `next()` of an object that nobody has touched takes
+  11 ns whatever its size (`delta.send_nothing_*`, 31 to 1,220 ns with 2.x).
 
 **Part 5, Python.** Section 8. `python/`, the second output of the generator, a test of the same random changes, the example.
 - Done: its tests; no file changed that C++ or C# programs compile, except the generator.

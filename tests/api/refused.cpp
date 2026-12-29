@@ -1,11 +1,15 @@
 // What must not compile. Each case is one build with -DCASE_<name>; CMakeLists.txt has the error it must print.
 // -DCASE_none builds, which shows that the other cases fail for their reason only.
+#include <xbuffer/ext/delta.hpp>
 #include <xbuffer/ext/evolution.hpp>
+#include <xbuffer/ext/fixed.hpp>
+#include <xbuffer/ext/transact.hpp>
 #include <xbuffer/xbuffer.hpp>
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string>
 
 using namespace xbuffer;
@@ -266,6 +270,17 @@ XBUFFER_RECORD(GapInside, attack, parts)
 XBUFFER_EVOLVES(GapInside, Stats1)
 #endif
 
+#ifdef CASE_fixed_container
+std::size_t write_hero(std::span<std::byte> out, const Hero& hero) { return write_fixed(out, hero); }
+#endif
+#ifdef CASE_fixed_no_message
+std::size_t write_stats(std::span<std::byte> out, const Stats1& stats) { return write_fixed(out, stats); }
+#endif
+#ifdef CASE_fixed_temporary
+XBUFFER_MESSAGE(Stats1, "test.Stats")
+const Stats1* view_stats() { return view_fixed<XLink::trusted, Stats1>(std::string("bytes")); }
+#endif
+
 #ifdef CASE_missing_field
 struct MissingField {
     std::uint32_t id;
@@ -422,7 +437,8 @@ XBUFFER_MESSAGE(DefaultAtRunTime, "test.DefaultAtRunTime")
 XBuffer<DefaultAtRunTime> default_at_run_time;
 #endif
 
-void use(XBuffer<Unit>& unit, const XBuffer<Unit>& constant, const XReceiver<XLink::trusted>& receiver, std::string& text) {
+void use(XBuffer<Unit>& unit, const XBuffer<Unit>& constant, const XReceiver<XLink::trusted>& receiver,
+         XDeltaSender<Unit>& sender, std::string& text) {
 #ifdef CASE_none
     unit[unit->heroes].push_back(unit[unit->heroes].extract(unit[unit->heroes].begin()));
     unit[unit->heroes].erase(unit[unit->heroes].begin());
@@ -432,6 +448,12 @@ void use(XBuffer<Unit>& unit, const XBuffer<Unit>& constant, const XReceiver<XLi
     (void)unit.borrow();
     (void)constant.pack(text);
     (void)receiver.view<Unit>(text);
+    (void)transact(unit, [](const Unit& u, XWriter& w) {
+        w[u.heroes].erase(w[u.heroes].begin());
+        w[u.heroes][0].id = w[u.heroes].begin()->id;
+        return (w.write(u.gold) -= 1) >= 0;
+    });
+    (void)sender.next(unit, text);
 #endif
 #ifdef CASE_copy_out
     const Hero hero = unit[unit->heroes][0];
@@ -450,6 +472,9 @@ void use(XBuffer<Unit>& unit, const XBuffer<Unit>& constant, const XReceiver<XLi
 #endif
 #ifdef CASE_copy_buffer
     XBuffer<Unit> other = constant;
+#endif
+#ifdef CASE_copy_sender
+    XDeltaSender<Unit> other = sender;
 #endif
 #ifdef CASE_text_without_buffer
     unit[unit->heroes][0].name = "Ada";
@@ -490,11 +515,26 @@ void use(XBuffer<Unit>& unit, const XBuffer<Unit>& constant, const XReceiver<XLi
 #ifdef CASE_const_key
     unit[unit->items].begin()->first = 3;
 #endif
+#ifdef CASE_transact_unnamed
+    (void)transact(unit, [](const Unit& u, XWriter&) { u.gold -= 1; return true; });
+#endif
+#ifdef CASE_transact_walk
+    (void)transact(unit, [](const Unit& u, XWriter& w) { for (auto& hero : w[u.heroes]) { hero.id = 1; } return true; });
+#endif
+#ifdef CASE_transact_result
+    (void)transact(unit, [](const Unit& u, XWriter& w) { w.write(u.gold) -= 1; });
+#endif
+#ifdef CASE_transact_temporary
+    (void)transact(unit, [](const Unit& u, XWriter& w) { w.write(u.gold - 1); return true; });
+#endif
+#ifdef CASE_transact_erase_index
+    (void)transact(unit, [](const Unit& u, XWriter& w) { w[u.heroes].erase(0); return true; });
+#endif
 #ifdef CASE_ignored_status
     unit.copy_from(constant);
 #endif
 #ifdef CASE_ignored_element
     unit[unit->heroes].extract(unit[unit->heroes].begin());
 #endif
-    (void)unit, (void)constant, (void)receiver, (void)text;
+    (void)unit, (void)constant, (void)receiver, (void)sender, (void)text;
 }

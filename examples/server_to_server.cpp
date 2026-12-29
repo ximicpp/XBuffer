@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <vector>
 
 using namespace xbuffer;
@@ -74,29 +75,25 @@ bool receive_player(Connection& from, XBuffer<game::Player>& player) {
 
 int main() {
     XBuffer<game::Player> here(PLAYER_LIMIT);
-    XStatus status = here.edit([](game::Player& p) {
-        p.id = 1001;
-        p.gold = 500;
-        p.name = "Alice";
-        for (std::uint32_t i = 0; i != 40; ++i) {
-            game::Hero& hero = p.heroes.emplace_back();
-            hero.id = i;
-            hero.skills.assign(std::array{i, i + 1, i + 2});
-        }
-    });
+    here->id = 1001;
+    here->gold = 500;
+    here[here->name] = "Alice";
+    for (std::uint32_t i = 0; i != 40; ++i) {
+        game::Hero& hero = here[here->heroes].emplace_back();
+        hero.id = i;
+        here[hero.skills].assign(std::array{i, i + 1, i + 2});
+    }
 
     Connection link;
     XBuffer<game::Player> there(PLAYER_LIMIT);
-    if (!status || !send_player(link, here) || !receive_player(link, there)) {
+    if (!send_player(link, here) || !receive_player(link, there)) {
         return 1;
     }
-    status = there.edit([](game::Player& p) {
-        p.gold += 100;
-        p.heroes[3].skills.push_back(99);
-    });
-    return there.read([&](const game::Player& p) {
-        std::printf("%s arrived with %u heroes and has %lld gold\n", p.name.c_str(), p.heroes.size(),
-                    static_cast<long long>(p.gold));
-        return status && p.heroes.size() == 40 && p.gold == 600 && p.heroes[3].skills.back() == 99 ? 0 : 1;
-    });
+    there->gold += 100;
+    const XVectorAccess heroes = there[there->heroes];
+    const XVectorAccess skills = there[heroes[3].skills];
+    skills.push_back(99);
+    const std::string name(there[there->name]);
+    std::printf("%s arrived with %u heroes and has %lld gold\n", name.c_str(), heroes.size(), static_cast<long long>(there->gold));
+    return heroes.size() == 40 && there->gold == 600 && skills.size() == 4 && skills.back() == 99 ? 0 : 1;
 }

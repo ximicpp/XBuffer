@@ -23,22 +23,21 @@ struct Server {
 
     // Only what the client can see is ever written here, so nothing else can leave the server.
     void tick() {
-        const XStatus status = view.edit([](game::View& v) {
-            v.tick += 1;
-            const auto number = static_cast<std::uint32_t>(v.tick);
-            for (auto&& [id, unit] : v.units) {
-                unit.x += id % 2 == 0 ? 1 : -1;
-            }
-            v.units[number].name = "unit " + std::to_string(number);  // comes into view
-            v.units.erase(number - 3);                                // leaves it
-        });
-        if (status.code() == XErrc::over_limit) {
-            std::fprintf(stderr, "the view is too large for the client: %zu bytes\n", view.size_bytes());
+        view->tick += 1;
+        const auto number = static_cast<std::uint32_t>(view->tick);
+        const XMapAccess units = view[view->units];
+        for (const auto [id, unit] : units) {
+            unit.x += id % 2 == 0 ? 1 : -1;
         }
+        view[units[number].name] = "unit " + std::to_string(number);  // comes into view
+        units.erase(number - 3);                                      // leaves it
     }
     std::string next_frame() {
         std::string frame;
         const XDeltaFrame sent = sender.next(view, frame);
+        if (sent.status().code() == XErrc::over_limit) {
+            std::fprintf(stderr, "the view is too large for the client: %zu bytes\n", view.size_bytes());
+        }
         return sent && !sent.empty() ? frame : std::string();
     }
 };

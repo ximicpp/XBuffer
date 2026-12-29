@@ -61,7 +61,6 @@ struct RegionView {
     std::uint64_t region_id;
     Weather weather;
     XVector<Marker> markers;
-    std::uint32_t reserved;  // no padding in a message for players
 };
 
 struct WeatherUpdate {
@@ -69,7 +68,7 @@ struct WeatherUpdate {
     Weather weather;
     XOptional<std::uint32_t> until;
     std::uint32_t version;
-    std::uint32_t reserved;
+    std::uint32_t reserved;  // no padding in a message for players
 };
 
 }  // namespace atlas
@@ -79,7 +78,7 @@ XBUFFER_RECORD(atlas::Weather, wind, rain)
 XBUFFER_RECORD(atlas::Marker, id, icon, label, expires)
 XBUFFER_RECORD(atlas::Tile, terrain, version, markers, captions)
 XBUFFER_RECORD(atlas::Region, region_id, owner_server, version, weather, tiles, statistics, heights)
-XBUFFER_RECORD(atlas::RegionView, region_id, weather, markers, reserved)
+XBUFFER_RECORD(atlas::RegionView, region_id, weather, markers)
 XBUFFER_RECORD(atlas::WeatherUpdate, region_id, weather, until, version, reserved)
 XBUFFER_MESSAGE(atlas::Region, "atlas.Region")
 XBUFFER_CLIENT_MESSAGE(atlas::RegionView, "atlas.RegionView")
@@ -183,39 +182,32 @@ bool copy(XBuffer<Region>& spare, const XBuffer<Region>& live) {
 }
 
 void place(XBuffer<Region>& region, Cell cell, std::uint32_t id, std::string_view label) {
-    const XStatus status = region.edit([&](Region& r) {
-        Tile& tile = r.tiles[cell];
-        ++tile.version;
-        ++r.version;
-        for (Marker& marker : tile.markers) {
-            if (marker.id == id) {
-                marker.label = label;
-                marker.expires.reset();
-                return;
-            }
-        }
-        tile.markers.reserve(tile.markers.size() + 1);
-        Marker& marker = tile.markers.emplace_back();
-        marker.id = id;
-        marker.label = label;
-        marker.expires = 600;
-        tile.captions[0] = marker.label;
-    });
-    if (!status.applied()) {
-        (void)region.reserve(4096);
+    Tile& tile = region[region->tiles][cell];
+    ++tile.version;
+    ++region->version;
+    const XVectorAccess markers = region[tile.markers];
+    if (const auto found = std::ranges::find(markers, id, &Marker::id); found != markers.end()) {
+        region[found->label] = label;
+        found->expires.reset();
+        return;
     }
+    Marker& marker = markers.emplace_back();
+    marker.id = id;
+    region[marker.label] = label;
+    marker.expires = 600;
+    region[tile.captions[0]] = region[marker.label];
 }
 
 // The count comes from another program.
 bool set_heights(XBuffer<Region>& region, std::uint32_t rows, std::span<const std::uint16_t> values) {
     return bool(transact(region, [&](const Region& r, XWriter& w) {
-        XVector<XVector<std::uint16_t>>& heights = w.write(r.heights);
+        const XVectorWriter heights = w[r.heights];
         if (rows == 0 || values.size() % rows != 0 || !heights.try_resize(rows)) {
             return false;
         }
         const std::size_t width = values.size() / rows;
         for (std::size_t row = 0; row != rows; ++row) {
-            heights[row].assign(values.subspan(row * width, width));
+            w[heights[row]].assign(values.subspan(row * width, width));
         }
         return true;
     }));
@@ -224,33 +216,32 @@ bool set_heights(XBuffer<Region>& region, std::uint32_t rows, std::span<const st
 // Kept whole or not at all, whatever the size of the region.
 bool move_marker(XBuffer<Region>& region, const Cell& from, const Cell& to, std::uint32_t id) {
     return bool(transact(region, [&](const Region& r, XWriter& w) {
-        const auto source = r.tiles.find(from);
-        if (from == to || source == r.tiles.end() || !r.tiles.contains(to)) {
+        const XMapWriter tiles = w[r.tiles];
+        const auto source = tiles.find(from), target = tiles.find(to);
+        if (from == to || source == tiles.end() || target == tiles.end()) {
             return false;
         }
-        const XVector<Marker>& markers = source->second.markers;
+        const XVectorWriter markers = w[source->second.markers];
         const Marker* const marker = std::ranges::find(markers, id, &Marker::id);
         if (marker == markers.end()) {
             return false;
         }
-        w.append(r.tiles.find(to)->second.markers) = *marker;  // a deep copy
-        w.erase(markers, marker);
+        w[target->second.markers].push_back(markers.extract(marker));   // with its blocks, nothing is copied
         w.write(r.version) += 1;
         return true;
     }));
 }
 
 void clean(XBuffer<Region>& region, std::uint32_t now) {
-    (void)region.edit([&](Region& r) {
-        for (auto& [cell, tile] : r.tiles) {
-            erase_if(tile.markers, [&](const Marker& m) { return m.expires.has_value() && *m.expires < now; });
-        }
-        r.statistics.erase("yesterday");
-        r.statistics["today"].append(std::array{1.0, 2.0});
-        if (!r.heights.empty()) {
-            r.heights.erase(r.heights.begin());
-        }
-    });
+    for (const auto [cell, tile] : region[region->tiles]) {
+        erase_if(region[tile.markers], [&](const Marker& m) { return m.expires.has_value() && *m.expires < now; });
+    }
+    const XMapAccess statistics = region[region->statistics];
+    statistics.erase("yesterday");
+    region[statistics["today"]].append(std::array{1.0, 2.0});
+    if (const XVectorAccess heights = region[region->heights]; !heights.empty()) {
+        heights.erase(heights.begin());
+    }
 }
 
 // Viewers get their own message, made of what they may see, and its changes.
@@ -259,16 +250,15 @@ struct Audience {
     XDeltaSender<RegionView> stream;
 
     XDeltaFrame update(const XBuffer<Region>& region, std::string& frame) {
-        region.read([&](const Region& source) {
-            (void)view.edit([&](RegionView& v) {
-                v.region_id = source.region_id;
-                v.weather = source.weather;
-                v.markers.clear();
-                for (const auto& [cell, tile] : source.tiles) {
-                    v.markers.append(tile.markers);
-                }
-            });
-        });
+        view->region_id = region->region_id;
+        view->weather = region->weather;
+        const XVectorAccess markers = view[view->markers];
+        markers.clear();
+        for (const auto [cell, tile] : region[region->tiles]) {
+            for (const Marker& marker : region[tile.markers]) {
+                view.copy(markers.emplace_back(), region, marker);
+            }
+        }
         return stream.next(view, frame);
     }
     XDeltaFrame join(std::string& frame) const { return stream.whole(frame); }
@@ -293,9 +283,7 @@ struct Viewer {
 
 std::size_t write_weather(std::span<std::byte> row, const XBuffer<Region>& region, std::uint32_t until) {
     static_assert(fixed_size<WeatherUpdate> == 16 + 32);
-    WeatherUpdate update = region.read([](const Region& r) {
-        return WeatherUpdate{r.region_id, r.weather, {}, r.version, 0};
-    });
+    WeatherUpdate update{region->region_id, region->weather, {}, region->version, 0};
     update.until = until;
     return write_fixed(row, update);
 }

@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <span>
 #include <string>
 
 using namespace xbuffer;
@@ -17,11 +18,9 @@ constexpr std::size_t ORDER_LIMIT = 1024;
 class Orders {
 public:
     bool move(std::uint32_t unit, std::int32_t to_x, std::int32_t to_y, std::string& message) {
-        const XStatus status = mOrder.edit([&](game::MoveOrder& order) {
-            order.unit = unit;
-            order.path.assign(std::array{to_x / 2, to_y / 2, to_x, to_y});
-        });
-        return status && mOrder.pack(message);  // the only form that servers take from players
+        mOrder->unit = unit;
+        mOrder[mOrder->path].assign(std::array{to_x / 2, to_y / 2, to_x, to_y});
+        return bool(mOrder.pack(message));  // the only form that servers take from players
     }
 
 private:
@@ -38,12 +37,12 @@ bool on_order(std::uint32_t players_unit, const std::string& packet) {
         return false;
     }
     // The fields are numbers like those of any request: nobody has compared them with the game yet.
-    if (order->unit != players_unit || order->path.empty() || order->path.size() % 2 != 0) {
+    const std::span<const std::int32_t> path = order[order->path];
+    if (order->unit != players_unit || path.empty() || path.size() % 2 != 0) {
         std::printf("refused: not an order of this player\n");
         return false;
     }
-    std::printf("unit %u goes to %d, %d\n", order->unit, static_cast<int>(order->path[order->path.size() - 2]),
-                static_cast<int>(order->path.back()));
+    std::printf("unit %u goes to %d, %d\n", order->unit, static_cast<int>(path[path.size() - 2]), static_cast<int>(path.back()));
     return true;
 }
 
