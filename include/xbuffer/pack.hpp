@@ -56,13 +56,7 @@ XBUFFER_INLINE std::byte* pack_block(const std::byte* content, std::byte* to, st
     if (XBUFFER_POISON || bytes + COPY_SLACK > static_cast<std::size_t>(target.end - out)) {
         return pack_last_block(content, used, out, target);
     }
-    if (bytes <= COPY_SLACK) [[likely]] {
-        std::memcpy(out, content, COPY_SLACK);
-    } else {
-        std::memcpy(out, content, static_cast<std::size_t>(bytes));
-    }
-    // From the source: what was just copied to `out` may still be on its way there.
-    store(out + bytes - 8, load<std::uint64_t>(content + bytes - 8) & ~std::uint64_t{0} >> 8 * (bytes - used));
+    copy_with_slack(out, content, used);
     return out + bytes;
 }
 

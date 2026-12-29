@@ -2,22 +2,28 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Threading;
 using Game;
 using XBufferNet;
 
 // The time and the garbage of what a client does with a WorldView: receive it, read it, change it, send it on. MemoryPack does
-// the same with the same units.
+// the same with the same units. Arguments pick the cells with one of them in their names.
 internal static class Bench {
     const int Rounds = 12;
     static long sink;       // what was read, so that the reading stays
     static Action<string> print;
+    static string[] only = { "" };
 
-    static void Main() {
+    static void Main(string[] arguments) {
         XChecks.Enabled = false;
-        // The first pass lets the runtime finish compiling.
+        if (arguments.Length != 0) only = arguments;
+        // The first passes let the runtime finish compiling, which it does in the background and in several steps.
         print = _ => { };
-        Units(20, 200);
-        Units(1000, 200);
+        for (int pass = 0; pass < 3; ++pass) {
+            Units(20, 60);
+            Units(1000, 60);
+            Thread.Sleep(200);
+        }
         print = Console.WriteLine;
         Units(20, 200);
         Units(1000, 200);
@@ -25,6 +31,7 @@ internal static class Bench {
 
     // The best of some rounds, in nanoseconds for one of the `each` things `work` does.
     static double Time(string what, int milliseconds, Action work, int each = 1) {
+        if (!Array.Exists(only, part => what.Contains(part))) return double.NaN;
         var watch = Stopwatch.StartNew();
         int count = 0;
         do {
@@ -128,6 +135,7 @@ internal static class Bench {
             var scores = kitchen.Root.scores;
             scores.Clear();
             for (int i = 0; i < 1000; ++i) scores.Add(i);
+            sink = kitchen.Borrow().Length;
         }, 1000);
         for (uint i = 0; i < 1000; ++i) kitchen.Root.quests.Set(i * 3, (int)i);
         Time("find a key in a map of 1000", milliseconds, () => {

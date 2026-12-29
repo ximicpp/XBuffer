@@ -561,7 +561,7 @@ private:
         } else if (type.is_view) {
             line(2, "public " + type.name + get + "new " + type.name + "(__c, " + place + ", __v); }");
         } else {
-            line(2, "public ref " + type.name + get + "ref *(" + type.name + "*)XCtl.At(__c, " + place + ", __v, " +
+            line(2, "public ref " + type.name + get + "ref *(" + type.name + "*)XCtl.At(__c, __p, " + number(field.offset) + ", __v, " +
                         number(type.size) + "); }");
         }
     }

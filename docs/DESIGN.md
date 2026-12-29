@@ -562,6 +562,21 @@ its limit and is for the owner to decide, with the number.
 
 C# has to be at least as fast as C# on `rewrite/core` in every cell of [Bench.cs](../csharp/tests/bench/Bench.cs), and as this
 branch's numbers of the prototype say: 0.75 to 0.85 for receiving and reading, 0.65 to 0.75 for filling and sending 20 units.
+So far, with 20 / 1,000 units, the best of ten runs on the cloud machine:
+
+| C#, against C# on `rewrite/core` | 20 units | 1,000 units |
+| --- | --- | --- |
+| receive, read all | 1.02 | 0.99 |
+| receive with the full check, read all | 1.01 | 0.97 |
+| receive, change one number, send | 1.00 | 0.97 |
+| receive, rename every tenth, send | 0.63 | 0.94 |
+| fill, send | 0.59 | 0.70 |
+| pack | 0.64 | 0.66 |
+| remove a unit, add one with a long name | 1.05 | 1.04 |
+| add a number to a list | 0.70 | |
+| find a key in a map of 1,000 | 1.02 | |
+
+No cell is slower by more than the noise, but receiving and reading is not yet where the prototype is.
 
 Judge a change by its instructions first and by its time in many places second: this machine has minutes in which everything
 takes 1.3 times as long. Public numbers come from an Apple M4 only.
@@ -629,7 +644,9 @@ early, since part 5 needs it.
   of types that a program describes at run time; `ext/share.hpp` and `from()`. `test_native_core` makes the same random changes
   through it and through `XBuffer<T>`. The C# library, its generator and `docs/CSHARP.md`, without deltas and transactions. The
   tests make the same changes in C#, in C++ and in turn from both on one message; checks.yml also runs them with C++ code from a
-  debug build. The example is [examples/shared](../csharp/examples/shared).
+  debug build. A buffer with `XChecks` has a ledger too, which finds what a `ref` writes after its end. The example is
+  [examples/shared](../csharp/examples/shared). Section 11 has the numbers. For them the walks along the tables that pack and check
+  a message, which C++ uses too, got a loop of their own for texts and for records with a name.
 
 **Part 4, transactions, deltas and the other extensions.** Section 10, C++ first, then in C# together with part 3. Handshake,
 evolution, fixed messages and reflection are a first small pull request.

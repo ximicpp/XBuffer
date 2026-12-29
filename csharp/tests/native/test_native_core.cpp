@@ -3,6 +3,7 @@
 // buffer, one message with C++, and what the checks find. This test runs on every platform that a package has a library for.
 #include "describe.hpp"
 
+#include <xbuffer/debug.hpp>
 #include <xbuffer/ext/handshake.hpp>
 #include <xbuffer/ext/share.hpp>
 
@@ -155,18 +156,15 @@ void set_text(XCtl* c, xbuffer::XString& text, std::string_view value) { xc_set_
 
 // ---------------------------------------------------------------- the same changes on both sides
 
-// In a debug build an XBuffer keeps for a while what nobody uses any more. So that both have the same blocks, this one does too.
-XCtl* new_twin() {
-    XCtl* const made = xc_new(world_message(), xbuffer::image::MAX_USED);
-#if XBUFFER_DEBUG
-    xbuffer::image::start_ledger(*reinterpret_cast<xbuffer::image::Space*>(made));
-#endif
-    return made;
-}
-
+// With a ledger a buffer keeps for a while what nobody uses any more. So that both have the same blocks, both have one: in debug
+// builds, and while there are checks, which start one.
 class Twins {
 public:
-    Twins() : mOther(new_twin()) { REQUIRE(mOther != nullptr); }
+    explicit Twins(bool watched) : mLedger(XBUFFER_DEBUG || watched), mOther(new_twin()) {
+        if (mLedger) {
+            xbuffer::image::start_ledger(xbuffer::image::space_of(mBuffer));
+        }
+    }
     ~Twins() {
         xc_free(mOther);
         xc_free(mIncoming);
@@ -412,6 +410,14 @@ public:
 
 private:
     static constexpr xbuffer::XReceiver<xbuffer::XLink::untrusted> RECEIVER{1u << 20};
+    XCtl* new_twin() const {
+        XCtl* const made = xc_new(world_message(), xbuffer::image::MAX_USED);
+        REQUIRE(made != nullptr);
+        if (mLedger) {
+            xbuffer::image::start_ledger(*reinterpret_cast<xbuffer::image::Space*>(made));
+        }
+        return made;
+    }
     std::string pack() {
         std::string ours;
         REQUIRE(bool(mBuffer.pack(ours)));
@@ -451,6 +457,7 @@ private:
     }
 
     std::mt19937_64 mRandom{20261229};
+    const bool mLedger;
     XBuffer<World> mBuffer;
     XCtl* mOther;
     XCtl* mIncoming = xc_new(world_message(), xbuffer::image::MAX_USED);
@@ -458,7 +465,7 @@ private:
 };
 
 void test_same_changes(bool watched, int rounds) {
-    Twins twins;
+    Twins twins(watched);
     for (int round = 0; round != rounds; ++round) {
         XCtl* const c = twins.other();
         if (watched) {

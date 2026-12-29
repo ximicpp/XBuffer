@@ -341,7 +341,7 @@ XBUFFER_INLINE Handle make_text(Space& space, std::string_view text) {
     }
     const std::uint32_t size = static_cast<std::uint32_t>(text.size());
     const std::uint32_t bytes = static_cast<std::uint32_t>(round_up(size));
-    const std::uint32_t offset = take(space, bytes);
+    const std::uint32_t offset = take(space, bytes, Fill::all);
     std::byte* const block = at(space.windows, offset);
     store(block + bytes - 8, std::uint64_t{0});
     copy_text(block, text.data(), size);

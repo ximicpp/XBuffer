@@ -98,6 +98,9 @@ int damage = Spawn(world);                    // right
 units[0].hp -= damage;
 ```
 
+In a development build the next call of rule 1 looks whether something was written to a place that nobody uses any more, and
+ends the program with a message.
+
 ## 5. Send and receive
 
 | Call | What it gives | For |
@@ -157,6 +160,7 @@ C++ code in the same process can read and change the same message: no copy, and 
 - Receiving returns an `XError`, with the names and numbers of `XErrc` in C++. A call that is not expected to fail, as for lack
   of memory, throws `XBufferException`, and wrong use throws `InvalidOperationException`.
 - `XChecks.Enabled`, on in debug builds, finds views that have ended by rule 2, also when C++ has ended them, and reports buffers
-  that were not disposed. Set it before the first buffer. Do not measure with it.
+  that were not disposed. If a `ref` that has ended was written to, the next call of rule 1 finds that and ends the program. Set it
+  before the first buffer. Do not measure with it.
 
 C# has no fixed messages, and no arrays of strings or containers directly inside another container.

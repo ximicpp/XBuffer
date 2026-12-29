@@ -366,8 +366,8 @@ XBUFFER_NOINLINE bool lay_out_anew(Space& space, std::uint32_t most = MAX_USED) 
         return false;
     }
     std::byte* const to = message_in(owned);
-    const std::uint32_t used = grows ? lay_out_message<Form::growing>(space.windows, to, table, is_clean(space))
-                                     : lay_out_message<Form::compact>(space.windows, to, table, is_clean(space));
+    const std::uint32_t used = grows ? lay_out_message<Form::growing>(space.windows, to, bytes + COPY_SLACK, table, is_clean(space))
+                                     : lay_out_message<Form::compact>(space.windows, to, bytes + COPY_SLACK, table, is_clean(space));
     if (used != bytes) {
         fail("internal error: a message has another size than was measured");
     }
@@ -398,7 +398,7 @@ XBUFFER_NOINLINE XErrc copy_message(Space& to, const Space& from) noexcept {
         if (!provide(to, static_cast<std::uint32_t>(bytes))) {
             return XErrc::no_memory;
         }
-        begin_with(to, lay_out_message<Form::compact>(from.windows, to.windows.first, *from.table, is_clean(to)), 0);
+        begin_with(to, lay_out_message<Form::compact>(from.windows, to.windows.first, bytes + COPY_SLACK, *from.table, is_clean(to)), 0);
         return XErrc::ok;
     }
     if (!provide(to, from.end)) {
@@ -517,7 +517,7 @@ XBUFFER_NOINLINE XWire pack_into(const Space& space, std::byte* out, std::size_t
             return XWire(XErrc::no_space, needed);
         }
     }
-    const std::uint32_t used = lay_out_message<Form::compact>(space.windows, out, *space.table, true);
+    const std::uint32_t used = lay_out_message<Form::compact>(space.windows, out, bytes, *space.table, true);
     return XWire(XBytes(out, used), used <= space.limit ? XErrc::ok : XErrc::over_limit);
 }
 

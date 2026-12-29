@@ -46,12 +46,18 @@ namespace XBufferNet {
         [MethodImpl(XT.Inline)]
         public void Add(T value) {
             var list = (XHandle*)Handle;
-            var content = (T*)XCtl.ContentWithRoom(c, list);
-            if (content == null) AddSlowly(value);
-            else content[list->size++] = value;
+            uint size = list->size;
+            byte* content = XCtl.ContentWithRoom(c, list->at);
+            if (size < XCtl.Capacity(content)) {
+                ((T*)content)[size] = value;
+                list->size = size + 1;
+            } else {
+                AddSlowly(c, p, value);
+            }
         }
+        // Static: a view whose address is taken stays in memory.
         [MethodImpl(MethodImplOptions.NoInlining)]
-        void AddSlowly(T value) => Native.xc_push(c, Made.Type.P, p, &value);
+        static void AddSlowly(XCtl* c, byte* list, T value) => Native.xc_push(c, Made.Type.P, list, &value);
 
         public void Insert(int index, T value) => InsertRange(index, new ReadOnlySpan<T>(in value));
         public void RemoveAt(int index) => RemoveRange(index, 1);
@@ -142,21 +148,23 @@ namespace XBufferNet {
         [MethodImpl(XT.Inline)]
         public V Add() {
             var list = (XHandle*)Handle;
-            byte* place = XCtl.ContentWithRoom(c, list);
-            if (place == null) return AddSlowly();
-            place += (nint)list->size++ * V.Stride;
+            uint size = list->size;
+            byte* place = XCtl.ContentWithRoom(c, list->at);
+            if (size >= XCtl.Capacity(place)) return New(c, AddSlowly(c, p));
+            place += (nint)size * V.Stride;
+            list->size = size + 1;
             if (Made.Start == null) Unsafe.InitBlockUnaligned(place, 0, (uint)V.Stride);
             else Unsafe.CopyBlockUnaligned(place, Made.Start, (uint)V.Stride);
             return V.At(c, place, v);
         }
         [MethodImpl(MethodImplOptions.NoInlining)]
-        V AddSlowly() => New(Native.xc_push(c, Made.Type.P, p, null));
+        static byte* AddSlowly(XCtl* c, byte* list) => (byte*)Native.xc_push(c, Made.Type.P, list, null);
         public V Insert(int index) {
             byte* list = Handle;
             if ((uint)index > ((XHandle*)list)->size) XThrow.Index();
-            return New(Native.xc_insert(c, Made.Type.P, list, (uint)index, 1, null));
+            return New(c, Native.xc_insert(c, Made.Type.P, list, (uint)index, 1, null));
         }
-        V New(byte* place) => V.At(c, place, XCtl.Now(c, place, V.Stride));
+        static V New(XCtl* c, byte* place) => V.At(c, place, XCtl.Now(c, place, V.Stride));
 
         public void RemoveAt(int index) => RemoveRange(index, 1);
         public void RemoveRange(int index, int count) => XList.RemoveRange(c, Made.Type.P, Handle, index, count);
@@ -180,12 +188,26 @@ namespace XBufferNet {
         public Enumerator GetEnumerator() => new Enumerator(this);
         public struct Enumerator {
             readonly XVectorOf<V> list;
-            int index;
+            int next;
+            uint now, at;
+            byte* place;
             [MethodImpl(XT.Inline)]
-            internal Enumerator(XVectorOf<V> list) { this.list = list; index = -1; }
-            public readonly V Current { [MethodImpl(XT.Inline)] get => list[index]; }
+            internal Enumerator(XVectorOf<V> list) { this.list = list; next = 0; now = at = 0; place = null; }
+            public readonly V Current { [MethodImpl(XT.Inline)] get => V.At(list.c, place, now); }
             [MethodImpl(XT.Inline)]
-            public bool MoveNext() => ++index < list.Count;
+            public bool MoveNext() {
+                now = XCtl.See(list.c, list.p, list.v, sizeof(XHandle));
+                var handle = (XHandle*)list.p;
+                if ((uint)next >= handle->size) return false;
+                if (handle->at == at) {
+                    place += V.Stride;
+                } else {                    // the first element, or the list has another block now
+                    at = handle->at;
+                    place = XCtl.Content(list.c, at) + (nint)next * V.Stride;
+                }
+                ++next;
+                return true;
+            }
         }
     }
 

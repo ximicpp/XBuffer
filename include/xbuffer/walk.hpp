@@ -163,6 +163,25 @@ XBUFFER_NOINLINE std::uint64_t count_in_use(const Windows& windows, const std::b
 
 // ---------------------------------------------------------------- writing it anew
 
+// The content of a block without room, and zeros behind it up to the next multiple of 8. Most blocks are short: those are copied with
+// what lies behind them, which takes no loop. So COPY_SLACK bytes behind the block must be there to be written; behind the content
+// of a message they always are there to be read.
+XBUFFER_INLINE void copy_with_slack(std::byte* to, const std::byte* content, std::uint64_t used) noexcept {
+    const std::uint64_t bytes = round_up(used);
+    if (bytes <= COPY_SLACK) [[likely]] {
+        std::memcpy(to, content, COPY_SLACK);
+    } else {
+        std::memcpy(to, content, static_cast<std::size_t>(bytes));
+    }
+    // From the source: what was just copied to `to` may still be on its way there.
+    store(to + bytes - 8, load<std::uint64_t>(content + bytes - 8) & ~std::uint64_t{0} >> 8 * (bytes - used));
+}
+// The same where not so much may be written, or with AddressSanitizer, which knows where a block ends.
+XBUFFER_NOINLINE void copy_exactly(std::byte* to, const std::byte* content, std::uint64_t used) noexcept {
+    store(to + round_up(used) - 8, std::uint64_t{0});
+    std::memcpy(to, content, static_cast<std::size_t>(used));
+}
+
 // Keys and values one array behind the other, in the order of the keys, to a block with room for `capacity` entries, or if that is
 // 0 to one without room. What is not a key or a value becomes 0.
 XBUFFER_NOINLINE void copy_entries(std::byte* to, const Parts& parts, std::uint32_t size, std::uint32_t capacity, const MapShape& shape) noexcept {
@@ -195,77 +214,145 @@ XBUFFER_INLINE void clear_absent(std::byte* record, const Table& table) noexcept
     }
 }
 
+// Where the new message is written.
+struct Fresh {
+    std::byte* start;       // its byte 0
+    const std::byte* end;   // of what may be written
+};
+// The three write to `out` on and return where the next block goes. The container `theirs` gets a block of its own, and `mine`, which
+// has the same bytes so far, is its new handle.
+//
+// The content of a block without room.
+XBUFFER_INLINE std::byte* lay_out_exact(const std::byte* content, std::byte* mine, std::uint32_t size, std::uint64_t used,
+                                        std::byte* out, const Fresh& fresh) noexcept {
+    const std::uint64_t bytes = round_up(used);
+    store(mine, Handle{static_cast<std::uint32_t>(out - fresh.start) + EXACT, size});
+    if (XBUFFER_POISON || bytes + COPY_SLACK > static_cast<std::size_t>(fresh.end - out)) [[unlikely]] {
+        copy_exactly(out, content, used);
+    } else {
+        copy_with_slack(out, content, used);
+    }
+    return out + bytes;
+}
+// A text that gets no room.
+XBUFFER_INLINE std::byte* lay_out_text(const Windows& windows, const Handle& theirs, std::byte* mine, std::byte* out,
+                                       const Fresh& fresh) noexcept {
+    const std::uint32_t size = theirs.size;
+    const std::byte* const content = content_of(windows, theirs);
+    if (size <= LENGTH_IN_PLACE) [[unlikely]] {
+        store(mine, text_in_place(reinterpret_cast<const char*>(content), size));
+        return out;
+    }
+    return lay_out_exact(content, mine, size, size, out, fresh);
+}
+// Any container, with all that is below its elements.
+template <Form FORM>
+std::byte* lay_out_block(const Windows& windows, const Handle& theirs, std::byte* mine, const Contents& contents, std::byte* out,
+                         const Fresh& fresh) noexcept;
+
 // The records at `to` have the bytes of those at `from`. Gives each container in them a block of its own, in the order of the
-// fields, each one followed by what is below its elements. The first one goes to `out`; returns the end of the last one. `start`
-// is byte 0 of the new message.
+// fields, each one followed by what is below its elements.
+template <Form FORM>
+XBUFFER_INLINE bool gets_no_room(const Handle& text) noexcept {
+    return FORM == Form::compact || !text.has_room();
+}
 template <Form FORM>
 XBUFFER_NOINLINE std::byte* lay_out(const Windows& windows, const std::byte* from, std::byte* to, std::size_t count, const Table& table,
-                                    std::byte* out, std::byte* start) noexcept {
+                                    std::byte* out, const Fresh& fresh) noexcept {
     for (; count != 0; --count, from += table.size, to += table.size) {
         for (const Slot *slot = table.slots, *const end = slot + table.slot_count; slot != end; ++slot) {
             const Handle& theirs = *object_at<Handle>(from + slot->offset);
             if (!theirs.in_block()) {
                 continue;   // it came along with its record
             }
-            const Contents& contents = slot->contents;
-            const std::uint32_t size = theirs.size;
-            const std::byte* const content = content_of(windows, theirs);
-            std::byte* const mine = to + slot->offset;
-            if (fits_in_place(theirs, contents)) {
-                store(mine, text_in_place(reinterpret_cast<const char*>(content), size));
-                continue;
-            }
-            const std::uint32_t capacity = new_capacity<FORM>(theirs, contents, content);
-            const std::size_t bytes = static_cast<std::size_t>(bytes_for(contents, capacity != 0 ? capacity : size, capacity != 0));
-            if (capacity != 0) {
-                const std::uint32_t whole = contents.kind == Kind::map ? capacity : static_cast<std::uint32_t>(bytes / contents.stride);
-                store(out, Room{whole, 0});
-                out += sizeof(Room);
-            }
-            std::byte* const block = out;
-            out += bytes;
-            store(mine, Handle{static_cast<std::uint32_t>(block - start) + (capacity != 0 ? 0 : EXACT), size});
-            if (contents.kind != Kind::map) {
-                const std::size_t used = std::size_t{size} * contents.stride;
-                std::memcpy(block, content, used);
-                std::memset(block + used, 0, bytes - used);
-                if (contents.element->flag_count != 0) {
-                    for (std::uint32_t i = 0; i != size; ++i) {
-                        clear_absent(block + std::size_t{i} * contents.stride, *contents.element);
-                    }
-                }
-                if (!contents.plain) {
-                    out = lay_out<FORM>(windows, content, block, size, *contents.element, out, start);
-                }
-                continue;
-            }
-            const MapShape& shape = contents.map;
-            const Parts parts = parts_of(windows, theirs, shape);
-            copy_entries(block, parts, size, capacity, shape);
-            if (contents.element->slot_count != 0) {
-                out = lay_out<FORM>(windows, parts.keys, block, size, *contents.element, out, start);
-            }
-            if (contents.value->slot_count + contents.value->flag_count != 0) {
-                std::byte* value = block + shape.values(capacity != 0 ? capacity : size, capacity != 0);
-                for (std::uint32_t i = 0; i != size; ++i, value += shape.value) {
-                    clear_absent(value, *contents.value);
-                    out = lay_out<FORM>(windows, parts.value(i, shape), value, 1, *contents.value, out, start);
-                }
+            if (slot->contents.kind == Kind::string && gets_no_room<FORM>(theirs)) [[likely]] {
+                out = lay_out_text(windows, theirs, to + slot->offset, out, fresh);
+            } else {
+                out = lay_out_block<FORM>(windows, theirs, to + slot->offset, slot->contents, out, fresh);
             }
         }
     }
     return out;
 }
-// The whole message, from its header on. Returns its size.
+// The same for records with one text and no other container, such as those with a name.
 template <Form FORM>
-std::uint32_t lay_out_message(const Windows& windows, std::byte* out, const Table& table, bool clean) noexcept {
+XBUFFER_NOINLINE std::byte* lay_out_texts(const Windows& windows, const std::byte* from, std::byte* to, std::uint32_t count,
+                                          std::uint32_t stride, const Contents& text, std::byte* out, const Fresh& fresh) noexcept {
+    for (; count != 0; --count, from += stride, to += stride) {
+        const Handle& theirs = *object_at<Handle>(from);
+        if (!theirs.in_block()) {
+            continue;
+        }
+        out = gets_no_room<FORM>(theirs) ? lay_out_text(windows, theirs, to, out, fresh)
+                                         : lay_out_block<FORM>(windows, theirs, to, text, out, fresh);
+    }
+    return out;
+}
+// The elements of a list, or the keys of a map, were copied to `block`.
+template <Form FORM>
+XBUFFER_INLINE std::byte* lay_out_below(const Windows& windows, const std::byte* content, std::byte* block, std::uint32_t size,
+                                        const Table& element, std::byte* out, const Fresh& fresh) noexcept {
+    if (element.slot_count == 1 && element.flag_count == 0 && element.slots->contents.kind == Kind::string) {
+        const Slot& text = *element.slots;
+        return lay_out_texts<FORM>(windows, content + text.offset, block + text.offset, size, element.size, text.contents, out, fresh);
+    }
+    for (std::uint32_t i = 0; element.flag_count != 0 && i != size; ++i) {
+        clear_absent(block + std::size_t{i} * element.size, element);
+    }
+    return element.slot_count == 0 ? out : lay_out<FORM>(windows, content, block, size, element, out, fresh);
+}
+template <Form FORM>
+XBUFFER_NOINLINE std::byte* lay_out_block(const Windows& windows, const Handle& theirs, std::byte* mine, const Contents& contents,
+                                          std::byte* out, const Fresh& fresh) noexcept {
+    const std::uint32_t size = theirs.size;
+    if (fits_in_place(theirs, contents)) {
+        store(mine, text_in_place(reinterpret_cast<const char*>(content_of(windows, theirs)), size));
+        return out;
+    }
+    const std::byte* const content = content_of(windows, theirs);
+    const std::uint32_t capacity = new_capacity<FORM>(theirs, contents, content);
+    if (capacity == 0 && contents.kind != Kind::map) {
+        std::byte* const end = lay_out_exact(content, mine, size, std::uint64_t{size} * contents.stride, out, fresh);
+        return lay_out_below<FORM>(windows, content, out, size, *contents.element, end, fresh);
+    }
+    const std::size_t bytes = static_cast<std::size_t>(bytes_for(contents, capacity != 0 ? capacity : size, capacity != 0));
+    if (capacity != 0) {
+        const std::uint32_t whole = contents.kind == Kind::map ? capacity : static_cast<std::uint32_t>(bytes / contents.stride);
+        store(out, Room{whole, 0});
+        out += sizeof(Room);
+    }
+    std::byte* const block = out;
+    out += bytes;
+    store(mine, Handle{static_cast<std::uint32_t>(block - fresh.start) + (capacity != 0 ? 0 : EXACT), size});
+    if (contents.kind != Kind::map) {
+        const std::size_t used = std::size_t{size} * contents.stride;
+        std::memcpy(block, content, used);
+        std::memset(block + used, 0, bytes - used);
+        return lay_out_below<FORM>(windows, content, block, size, *contents.element, out, fresh);
+    }
+    const MapShape& shape = contents.map;
+    const Parts parts = parts_of(windows, theirs, shape);
+    copy_entries(block, parts, size, capacity, shape);
+    out = lay_out_below<FORM>(windows, parts.keys, block, size, *contents.element, out, fresh);
+    if (contents.value->slot_count + contents.value->flag_count != 0) {
+        std::byte* value = block + shape.values(capacity != 0 ? capacity : size, capacity != 0);
+        for (std::uint32_t i = 0; i != size; ++i, value += shape.value) {
+            clear_absent(value, *contents.value);
+            out = lay_out<FORM>(windows, parts.value(i, shape), value, 1, *contents.value, out, fresh);
+        }
+    }
+    return out;
+}
+// The whole message, from its header on. Returns its size. `room` is all that may be written.
+template <Form FORM>
+std::uint32_t lay_out_message(const Windows& windows, std::byte* out, std::uint64_t room, const Table& table, bool clean) noexcept {
     const std::byte* const root = windows.first + sizeof(Header);
     std::byte* const to = out + sizeof(Header);
     std::byte* const blocks = out + root_end(table);
     store(blocks - 8, std::uint64_t{0});
     std::memcpy(to, root, table.size);
     clear_absent(to, table);
-    const std::uint32_t used = static_cast<std::uint32_t>(lay_out<FORM>(windows, root, to, 1, table, blocks, out) - out);
+    const std::uint32_t used = static_cast<std::uint32_t>(lay_out<FORM>(windows, root, to, 1, table, blocks, {out, out + room}) - out);
     store(out, make_header(table.fingerprint, used, clean));
     return used;
 }

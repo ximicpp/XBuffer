@@ -362,7 +362,8 @@ internal static class Use {
         second.Dispose();
         k = mine.Root;
         k.i32 = 12;
-        Test.Require(peer.Borrow().SequenceEqual(mine.Borrow()), "one message");
+        byte[] theirs = peer.Borrow().ToArray();
+        Test.Require(mine.Borrow().SequenceEqual(theirs), "one message");
         k = mine.Root;
         peer.Dispose();
         Ends(() => _ = k.i32, "a view after C++ has given the message back");

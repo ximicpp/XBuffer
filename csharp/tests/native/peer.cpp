@@ -3,6 +3,7 @@
 // that of a buffer in C#.
 #include "../messages.hpp"
 
+#include <xbuffer/debug.hpp>
 #include <xbuffer/ext/handshake.hpp>
 #include <xbuffer/ext/share.hpp>
 #include <xbuffer/xbuffer.hpp>
@@ -399,6 +400,13 @@ PEER_API Peer* PEER_CALL peer_new(std::uint32_t limit) { return new Peer(limit);
 PEER_API Peer* PEER_CALL peer_from(void* address) {   // null: no such message
     Peer* const peer = new Peer(address);
     return peer->buffer != nullptr ? peer : (delete peer, nullptr);
+}
+// Two buffers have the same blocks after the same changes if both have a ledger or none has. XChecks gives one to a buffer of C#,
+// a debug build of this library to a buffer of C++. So all that are compared get one if one has it.
+PEER_API void PEER_CALL peer_start_ledger(void* address, std::int32_t checked) {
+    if (checked != 0 || XBUFFER_DEBUG != 0) {
+        xbuffer::image::start_ledger(xbuffer::image::space_of(*XBuffer<Kitchen>::from(address)));
+    }
 }
 PEER_API void PEER_CALL peer_free(Peer* p) { delete p; }
 PEER_API void* PEER_CALL peer_address(const Peer* p) { return p->own.address(); }
