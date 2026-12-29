@@ -23,9 +23,10 @@ bench/core/forward.py ../xbuffer-2x ../xbuffer-core verify time memory   # a ser
 
 `characters.cpp` has whole messages, `small.cpp` small ones, lookups and single changes, `operations.cpp` the
 operations of the containers one by one, `crowd.cpp` a server with more characters than its caches hold, `changes.cpp`
-transactions and deltas. All are compiled twice, with `subject_new.hpp` and
-`subject_2x.hpp`, so that both libraries run the same source: `m[unit.name]` is the field itself with 2.x. `new` is what `limits.toml` holds against 2.x; the script ends
-with an error when a cell is over its limit. It needs Python 3.11.
+transactions and deltas. All are compiled twice, with `subject_new.hpp` and `subject_2x.hpp`, so that both libraries run the same
+source: `m[unit.name]` is the field itself with 2.x. A container has 12 bytes there and 8 here, so a record that needs a
+`reserved` field to be without padding has it for one of the two only: `ONLY_2X` and `ONLY_NEW` in `frame.hpp`. `new` is what
+`limits.toml` holds against 2.x; the script ends with an error when a cell is over its limit. It needs Python 3.11.
 
 - `time` runs 9 pairs of processes per cell, one of each library right after the other. Of a process the fastest of its 25
   measurements counts, of a cell the median of the ratios of its pairs. Machines in the cloud are up to 1.5 times faster or

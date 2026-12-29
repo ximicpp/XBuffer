@@ -7,21 +7,12 @@
 #include <numeric>
 #include <random>
 
-// A container has 12 bytes in 2.x and 8 bytes here, and marked types must not have padding.
-#if BENCH_2X
-#define PADDING std::uint32_t reserved;
-#define RESERVED , reserved
-#else
-#define PADDING
-#define RESERVED
-#endif
-
 namespace model {
 struct Hero {
     std::uint32_t id;
     std::int32_t level;
     xbuffer::XString name;
-    PADDING
+    ONLY_2X(std::uint32_t reserved;)
     std::int64_t power;
 };
 struct Player {
@@ -47,14 +38,14 @@ struct Bag {
     xbuffer::XString name;
     xbuffer::XMap<std::uint64_t, Item> items;
     xbuffer::XVector<std::uint32_t> skills;
-    PADDING
+    ONLY_2X(std::uint32_t reserved;)
 };
 }  // namespace model
 
-XBUFFER_RECORD(model::Hero, id, level, name RESERVED, power)
+XBUFFER_RECORD(model::Hero, id, level, name ONLY_2X(, reserved), power)
 XBUFFER_RECORD(model::Player, id, gold, food, level, name, heroes, items, log, reserved)
 XBUFFER_RECORD(model::Item, id, count, uid, name, affixes)
-XBUFFER_RECORD(model::Bag, id, gold, level, mode, name, items, skills RESERVED)
+XBUFFER_RECORD(model::Bag, id, gold, level, mode, name, items, skills ONLY_2X(, reserved))
 #if BENCH_MARKED
 BENCH_CLIENT_MESSAGE(model::Player, "bench.Player")
 BENCH_CLIENT_MESSAGE(model::Bag, "bench.Bag")

@@ -137,8 +137,8 @@ foreach(entry IN LISTS refused)
     endif()
 endforeach()
 
-# An extension costs a program that does not use it nothing: calls.cpp has the same machine code with the
-# headers of all extensions in front. The core comes first in both, because the order of the headers alone moves code in GCC.
+# An extension costs a program that does not use it nothing: calls.cpp and programs of bench/core have the same machine code with
+# the headers of all extensions in front. The core comes first in both, because the order of the headers alone moves code in GCC.
 find_program(XBUFFER_OBJDUMP objdump)
 find_package(Python3 COMPONENTS Interpreter)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64" AND XBUFFER_OBJDUMP AND Python3_FOUND
@@ -146,10 +146,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_6
     set(extension_headers ${headers})
     list(FILTER extension_headers INCLUDE REGEX "/ext/")
     list(REMOVE_ITEM extension_headers xbuffer/ext/csharp.hpp)   # in no program but the one that writes C# code
+    set(programs calls.cpp ../../bench/core/operations.cpp ../../bench/core/characters.cpp ../../bench/core/small.cpp)
     foreach(name IN ITEMS api_core_alone api_core_extended)
-        add_library(${name} OBJECT calls.cpp)
+        add_library(${name} OBJECT ${programs})
         target_link_libraries(${name} PRIVATE XBuffer::core)
-        target_compile_definitions(${name} PRIVATE NDEBUG)
+        target_compile_definitions(${name} PRIVATE BENCH_SUBJECT="subject_new.hpp" NDEBUG)
         target_compile_options(${name} PRIVATE -O2 "SHELL:-include xbuffer/xbuffer.hpp")
     endforeach()
     foreach(header IN LISTS extension_headers)

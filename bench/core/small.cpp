@@ -13,12 +13,12 @@ struct Unit {
 struct World {
     std::uint64_t tick;
     xbuffer::XVector<Unit> units;
-    std::uint32_t reserved;  // no padding, as marked types need it
+    ONLY_2X(std::uint32_t reserved;)
 };
 struct Numbers {
     std::uint64_t tick;
     xbuffer::XVector<std::uint32_t> list;
-    std::uint32_t reserved;
+    ONLY_2X(std::uint32_t reserved;)
 };
 struct Table {
     std::uint64_t id;
@@ -37,8 +37,8 @@ struct PaddedList {
 }  // namespace model
 
 XBUFFER_RECORD(model::Unit, id, hp, name)
-XBUFFER_RECORD(model::World, tick, units, reserved)
-XBUFFER_RECORD(model::Numbers, tick, list, reserved)
+XBUFFER_RECORD(model::World, tick, units ONLY_2X(, reserved))
+XBUFFER_RECORD(model::Numbers, tick, list ONLY_2X(, reserved))
 XBUFFER_RECORD(model::Table, id, units, log, numbers, texts)
 XBUFFER_RECORD(model::Padded, id, number)
 XBUFFER_RECORD(model::PaddedList, list)

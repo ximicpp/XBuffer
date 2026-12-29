@@ -38,6 +38,7 @@ struct Equip {
     std::uint64_t uuid, timestamp;
     std::uint32_t level;
     Vector<float> attributes;
+    ONLY_NEW(std::uint32_t reserved;)
 };
 struct Skill {
     std::uint32_t id, level;
@@ -60,16 +61,16 @@ struct Character {
 XBUFFER_RECORD(model::Position, x, y, z)
 XBUFFER_RECORD(model::Affix, attribute, value)
 XBUFFER_RECORD(model::Gem, id, tier, name, bonuses)
-XBUFFER_RECORD(model::RichItem, id, number, uuid, timestamp, name, affixes, flags, reserved)
+XBUFFER_RECORD(model::RichItem, id, number, uuid, timestamp, name, affixes, flags ONLY_2X(, reserved))
 XBUFFER_RECORD(model::RichEquip, id, number, uuid, timestamp, level, name, creator, attributes, gems, reserved)
 XBUFFER_RECORD(model::Effect, id, magnitude, duration, tag)
 XBUFFER_RECORD(model::RichSkill, id, level, cooldown, name, effects)
 XBUFFER_RECORD(model::Objective, target, current, required, text)
 XBUFFER_RECORD(model::Quest, id, status, accepted_at, title, objectives)
 XBUFFER_RECORD(model::RichCharacter, id, name, guild, title, level, health, mana, speed, position, items, path, attributes,
-               equips, skills, quests)
+               equips, skills, quests ONLY_NEW(, reserved))
 XBUFFER_RECORD(model::Item, id, number, uuid, timestamp)
-XBUFFER_RECORD(model::Equip, id, number, uuid, timestamp, level, attributes)
+XBUFFER_RECORD(model::Equip, id, number, uuid, timestamp, level, attributes ONLY_NEW(, reserved))
 XBUFFER_RECORD(model::Skill, id, level)
 XBUFFER_RECORD(model::Character, id, name, level, healthpoint, manapoint, speed, pos, items, path, attributes, equips,
                skills, reserved)
@@ -145,7 +146,7 @@ private:
         return result;
     }
     plain::RichItem item() {
-        plain::RichItem result{u32(), u32(), mRandom(), mRandom(), text("Item_", 18, 28), affixes(around(3, 1)), {}, 0};
+        plain::RichItem result{u32(), u32(), mRandom(), mRandom(), text("Item_", 18, 28), affixes(around(3, 1)), {} ONLY_2X(, 0)};
         result.flags.resize(around(3, 1));
         for (std::uint32_t& flag : result.flags) {
             flag = u32();
