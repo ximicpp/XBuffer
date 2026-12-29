@@ -13,9 +13,11 @@ internal static class Program {
             Messages();
             Frozen.Samples.Run();
             Use.Run();
+            Shared.Rules();
             foreach (bool checks in new[] { false, true }) {
                 XChecks.Enabled = checks;
                 Differential.Run(seeds / 2, 400);
+                Shared.Run(seeds / 2, 400);
             }
             Differential.RunDamaged(damaged);
             return 0;

@@ -4,6 +4,7 @@
 
 #include <xbuffer/ext/delta.hpp>
 #include <xbuffer/ext/handshake.hpp>
+#include <xbuffer/ext/share.hpp>
 #include <xbuffer/ext/untyped_content.hpp>
 #include <xbuffer/image.hpp>
 
@@ -98,35 +99,45 @@ struct Core {
     Core& operator=(const Core&) = delete;
     ~Core() { std::free(packed); }
 
-    Buffer buffer;
+    Buffer buffer;                 // not in use for one that belongs to C++, see buffer_in()
     Incoming incoming;
     Scope scope;
     std::byte* packed = nullptr;   // the last message of xc_pack()
     std::size_t packed_room = 0;
     std::uint32_t first = 0;       // the version with which the edit began
     std::vector<Ended> ended;      // since then
+
+    // Of a shared buffer.
+    Visit visit;                   // while an edit is open
+    bool joined = false;           // that edit is a part of one that C++ has open
+    std::uint64_t seen = 0;        // the change that C# knows of
 };
 Core& core_of(const XCtl* c) noexcept { return *static_cast<Core*>(c->core); }
+// In the core or, if it is shared, in the C++ program.
+Buffer& buffer_in(const XCtl* c) noexcept { return *static_cast<Buffer*>(c->buffer); }
+Shared* shared_in(const XCtl* c) noexcept { return static_cast<Shared*>(c->shared); }
 
 // C# begins and ends an edit without us as long as it only writes values (XCtl.untold). The core hears of that here, before
 // anything that could depend on it.
 XBUFFER_NOINLINE void tell(XCtl* c) noexcept {
-    Core& core = core_of(c);
     c->untold = 0;
     if (c->writing != 0) {
-        static_cast<void>(begin(core.scope, core.buffer));   // cannot fail: there is memory, and no scope
+        if (c->shared != nullptr) {
+            core_of(c).visit.begin(*shared_in(c));
+        }
+        static_cast<void>(begin(core_of(c).scope, buffer_in(c)));   // cannot fail: there is memory, and no scope
     } else {
-        core.buffer.change = next_change();
+        buffer_in(c).change = next_change();
     }
 }
-Core& told(XCtl* c) noexcept {
+XCtl* told(XCtl* c) noexcept {
     if (c->untold != 0) {
         tell(c);
     }
-    return core_of(c);
+    return c;
 }
 // For calls that only read, which several threads can do at once: they have to know if an edit is open, and nothing more.
-const Core& read_of(XCtl* c) noexcept { return c->writing != 0 ? told(c) : core_of(c); }
+XCtl* read_of(XCtl* c) noexcept { return c->writing != 0 ? told(c) : c; }
 
 // The control blocks of freed buffers.
 std::mutex gUnusedLock;
@@ -135,31 +146,69 @@ XCtl* gUnused = nullptr;
 void next_version(XCtl* c) noexcept {
     c->version += c->version != std::numeric_limits<std::uint32_t>::max() ? 1 : 2;   // 0 is no version
 }
+// Is C++ at work in the buffer? Then C# asks first, because only we can see what C++ does.
+XBUFFER_NOINLINE void look_at_owner(XCtl* c) noexcept {
+    const Shared& shared = *shared_in(c);
+    core_of(c).seen = shared.buffer->change;
+    c->ask = shared.at_work != nullptr && shared.at_work != &current_scope();
+    if (c->ask != 0) {
+        c->quiet = 0;
+        c->sendable = 0;
+    }
+}
 // What C# can do without us: as finish_scope() for an edit that changed nothing here, and as borrow(). Without branches, which
 // took longer than all the rest of a small delta.
-void look_at_state(XCtl* c) noexcept {
-    const Buffer& buffer = core_of(c).buffer;
+XBUFFER_INLINE void look_at_state(XCtl* c) noexcept {
+    const Buffer& buffer = buffer_in(c);
     const std::uint32_t used = buffer.used, dead = buffer.free.bytes;
     const bool whole = (buffer.data != nullptr) & (buffer.pieces == nullptr);
     const bool quiet = whole & (c->checks == 0) & (used <= buffer.limit) & !is_mostly_free(used, dead);
     const bool sendable = whole & !buffer.unclean & !is_untidy(used, dead);
     c->quiet = std::uint32_t{quiet};
     c->sendable = used & (0 - std::uint32_t{sendable});
+    if (c->shared != nullptr) [[unlikely]] {
+        look_at_owner(c);
+    }
 }
 // The buffer has changed, or its memory is another one.
 std::uint32_t changed(XCtl* c, XErrc result = XErrc::ok) noexcept {
-    const Buffer& buffer = core_of(c).buffer;
+    const Buffer& buffer = buffer_in(c);
     const std::byte* const start = buffer.data != nullptr ? buffer.data : bytes_at(buffer.table->empty);
     c->root = reinterpret_cast<std::uint8_t*>(const_cast<std::byte*>(start)) + sizeof(Header);
     next_version(c);
     look_at_state(c);
     return static_cast<std::uint32_t>(result);
 }
+// For a call that needs a closed buffer or changes it as a whole, made while C++ is at work in it (XCtl.ask). It begins again
+// here, and now sees what C++ has open: in the middle of an edit() it is `busy`.
+template <class Call>
+XBUFFER_COLD auto during_cpp(XCtl* c, Call call) noexcept {
+    Visit visit;
+    visit.begin(*shared_in(c));
+    c->ask = 0;
+    const auto result = call();
+    visit.end(*shared_in(c));
+    look_at_state(c);
+    return result;
+}
+// The same for calls that change nothing at all, which several threads can make at once.
+bool is_open_in_cpp(const XCtl* c) noexcept {
+    const Shared* const shared = shared_in(c);
+    if (shared == nullptr || shared->at_work == nullptr) {
+        return false;
+    }
+    const Scope* scope = *shared->at_work;
+    while (scope != nullptr && scope->buffer != shared->buffer) {
+        scope = scope->outer;
+    }
+    return scope != nullptr;
+}
 // Laying out the content for a peer can have to join it first, which moves the root: the views of before end then.
 class WatchLayout {
 public:
     explicit WatchLayout(XCtl* c) noexcept
-        : mControl(c), mBuffer(told(c).buffer), mBefore(mBuffer.data), mChange(mBuffer.change), mPieces(mBuffer.pieces != nullptr) {}
+        : mControl(told(c)), mBuffer(buffer_in(c)), mBefore(mBuffer.data), mChange(mBuffer.change),
+          mPieces(mBuffer.pieces != nullptr) {}
     WatchLayout(const WatchLayout&) = delete;
     WatchLayout& operator=(const WatchLayout&) = delete;
     ~WatchLayout() {
@@ -286,8 +335,9 @@ const XMessage* XC_CALL xc_message(const char* name, uint32_t length, const XTyp
 
 // ---------------------------------------------------------------- buffers
 
-XCtl* XC_CALL xc_new(const XMessage* message, uint32_t limit, uint32_t checks) {
-    Core* const core = new (std::nothrow) Core(message_of(message), limit);
+namespace {
+
+XCtl* new_control(Core* core, Shared* shared, std::uint32_t checks) noexcept {
     if (core == nullptr) {
         return nullptr;
     }
@@ -307,17 +357,96 @@ XCtl* XC_CALL xc_new(const XMessage* message, uint32_t limit, uint32_t checks) {
         }
     }
     c->core = core;
+    c->shared = shared;
+    c->buffer = shared != nullptr ? shared->buffer : &core->buffer;
     c->checks = checks;
     c->untold = 0;
+    c->ask = 0;
+    c->shares = 1;
     changed(c);
     return c;
 }
-void XC_CALL xc_free(XCtl* c) {
+// Views of the buffer throw from now on.
+void drop_core(XCtl* c) noexcept {
     delete &core_of(c);
     c->core = nullptr;
+    c->buffer = nullptr;
+    c->shared = nullptr;
     c->root = nullptr;
     c->writing = 0;
+    c->quiet = 0;
+    c->sendable = 0;
+    c->ask = 1;
     next_version(c);
+}
+
+// What C++ tells us of a shared buffer. Inside an Edit nothing moves and no view ends, so there is nothing to do.
+void owner_enters(void* guest) noexcept {
+    XCtl* const c = static_cast<XCtl*>(guest);
+    told(c);
+    if (c->writing == 0) {
+        next_version(c);
+        c->ask = 1;
+        c->quiet = 0;
+        c->sendable = 0;
+    }
+}
+void owner_leaves(void* guest) noexcept {
+    XCtl* const c = static_cast<XCtl*>(guest);
+    if (c->writing == 0) {
+        changed(c);
+    }
+}
+void owner_ends(void* guest) noexcept { drop_core(static_cast<XCtl*>(guest)); }
+
+}  // namespace
+
+XCtl* XC_CALL xc_new(const XMessage* message, uint32_t limit, uint32_t checks) {
+    return new_control(new (std::nothrow) Core(message_of(message), limit), nullptr, checks);
+}
+XCtl* XC_CALL xc_attach(const XMessage* message, void* handle, uint32_t checks, uint32_t* error) {
+    Shared& shared = *static_cast<Shared*>(handle);
+    if (shared.layout != SHARED_LAYOUT || (shared.guest != nullptr && shared.enters != &owner_enters)) {
+        *error = static_cast<std::uint32_t>(XErrc::refused);
+        return nullptr;
+    }
+    if (fingerprint_of(*shared.buffer) != message_of(message).fingerprint) {
+        *error = static_cast<std::uint32_t>(XErrc::wrong_type);
+        return nullptr;
+    }
+    XCtl* c = static_cast<XCtl*>(shared.guest);
+    if (c != nullptr) {
+        ++c->shares;
+        return c;
+    }
+    c = new_control(new (std::nothrow) Core(message_of(message), 0), &shared, checks);
+    if (c == nullptr) {
+        *error = static_cast<std::uint32_t>(XErrc::no_memory);
+        return nullptr;
+    }
+    shared.enters = &owner_enters;
+    shared.leaves = &owner_leaves;
+    shared.ends = &owner_ends;
+    shared.guest = c;
+    return c;
+}
+void XC_CALL xc_look(XCtl* c) {
+    const Buffer& buffer = buffer_in(c);
+    const std::byte* const root = root_of(buffer);
+    if (c->writing == 0 && (core_of(c).seen != buffer.change || reinterpret_cast<const std::byte*>(c->root) != root)) {
+        changed(c);
+    }
+}
+void XC_CALL xc_free(XCtl* c) {
+    if (--c->shares != 0) {
+        return;
+    }
+    if (c->core != nullptr) {
+        if (Shared* const shared = shared_in(told(c)); shared != nullptr) {
+            shared->guest = nullptr;
+        }
+        drop_core(c);
+    }
     const std::lock_guard<std::mutex> lock(gUnusedLock);
     c->next = gUnused;
     gUnused = c;
@@ -346,58 +475,89 @@ void make_innermost(Scope& scope) noexcept {
 }  // namespace
 
 uint32_t XC_CALL xc_begin(XCtl* c) {
-    Core& core = told(c);
-    const XErrc error = begin(core.scope, core.buffer);
+    Buffer& buffer = buffer_in(told(c));
+    Core& core = core_of(c);
+    if (c->shared != nullptr) {
+        core.visit.begin(*shared_in(c));
+        core.joined = !buffer.held && is_open(buffer);
+    }
+    const XErrc error = core.joined ? XErrc::ok : begin(core.scope, buffer);
     if (error == XErrc::ok) {
         changed(c);
         c->writing = c->version;
         core.first = c->version;
         core.ended.clear();
+    } else if (c->shared != nullptr) {
+        core.visit.end(*shared_in(c));
+        look_at_state(c);
     }
     return static_cast<std::uint32_t>(error);
 }
 uint32_t XC_CALL xc_end(XCtl* c) {
     clean_registers();
     c->writing = 0;
-    Scope& scope = core_of(c).scope;
-    make_innermost(scope);
-    return changed(c, end(scope));
+    Core& core = core_of(c);
+    XErrc result = XErrc::ok;
+    if (!core.joined) {
+        make_innermost(core.scope);
+        result = end(core.scope);
+    }
+    if (c->shared != nullptr) {
+        core.visit.end(*shared_in(c));
+        core.joined = false;
+    }
+    return changed(c, result);
 }
 
 const void* XC_CALL xc_borrow(XCtl* c, uint32_t* bytes) {
+    if (c->ask != 0) [[unlikely]] {
+        return during_cpp(c, [&] { return xc_borrow(c, bytes); });
+    }
     clean_registers();
     const WatchLayout watch(c);
-    return message_or_null(c, borrow(core_of(c).buffer), bytes);
+    return message_or_null(c, borrow(buffer_in(c)), bytes);
 }
 const void* XC_CALL xc_pack(XCtl* c, uint32_t* bytes) {
+    if (c->ask != 0) [[unlikely]] {
+        return during_cpp(c, [&] { return xc_pack(c, bytes); });
+    }
     clean_registers();
-    Core& core = told(c);
-    const std::size_t room = size_bytes(core.buffer) + COPY_SLACK;
+    const Buffer& buffer = buffer_in(told(c));
+    Core& core = core_of(c);
+    const std::size_t room = size_bytes(buffer) + COPY_SLACK;
     if (room > core.packed_room) {
         std::free(core.packed);
         core.packed = static_cast<std::byte*>(std::malloc(room));
         core.packed_room = core.packed != nullptr ? room : 0;
     }
-    return message_or_null(c, core.packed != nullptr ? pack_into(core.buffer, core.packed, core.packed_room) : XWire(XErrc::no_memory),
+    return message_or_null(c, core.packed != nullptr ? pack_into(buffer, core.packed, core.packed_room) : XWire(XErrc::no_memory),
                            bytes);
 }
 uint32_t XC_CALL xc_pack_into(XCtl* c, void* out, uint32_t* bytes) {
     clean_registers();
-    const XWire wire = pack_into(read_of(c).buffer, at(out), *bytes);
+    const Buffer& buffer = buffer_in(read_of(c));
+    const XWire wire = is_open_in_cpp(c) ? XWire(XErrc::busy) : pack_into(buffer, at(out), *bytes);
     *bytes = static_cast<std::uint32_t>(wire.size());
     return static_cast<std::uint32_t>(wire.status().code());
 }
 
 uint32_t XC_CALL xc_load(XCtl* c, const void* message, uint32_t bytes, uint32_t care, uint32_t limit) {
+    if (c->ask != 0) [[unlikely]] {
+        return during_cpp(c, [&] { return xc_load(c, message, bytes, care, limit); });
+    }
     clean_registers();
-    const XErrc error = load(told(c).buffer, XBytes(at(message), bytes), static_cast<Care>(care), limit);
+    const XErrc error = load(buffer_in(told(c)), XBytes(at(message), bytes), static_cast<Care>(care), limit);
     return error == XErrc::ok ? changed(c) : static_cast<std::uint32_t>(error);
 }
 uint32_t XC_CALL xc_prepare(XCtl* c, uint32_t bytes, uint32_t limit, void** memory) {
-    Core& core = told(c);
-    Incoming incoming{Buffer(*core.buffer.table, limit)};
+    if (c->ask != 0) [[unlikely]] {
+        return during_cpp(c, [&] { return xc_prepare(c, bytes, limit, memory); });
+    }
+    Buffer& buffer = buffer_in(told(c));
+    Core& core = core_of(c);
+    Incoming incoming{Buffer(*buffer.table, limit)};
     *memory = nullptr;
-    if (const XErrc error = prepare(incoming, core.buffer, bytes); error != XErrc::ok) {
+    if (const XErrc error = prepare(incoming, buffer, bytes); error != XErrc::ok) {
         return static_cast<std::uint32_t>(error);
     }
     core.incoming = std::move(incoming);
@@ -405,32 +565,45 @@ uint32_t XC_CALL xc_prepare(XCtl* c, uint32_t bytes, uint32_t limit, void** memo
     return changed(c);
 }
 uint32_t XC_CALL xc_commit(XCtl* from, XCtl* to, uint32_t bytes, uint32_t care) {
+    if (to->ask != 0) [[unlikely]] {
+        return during_cpp(to, [&] { return xc_commit(from, to, bytes, care); });
+    }
     clean_registers();
-    const XErrc error = commit(core_of(from).incoming, told(to).buffer, bytes, static_cast<Care>(care));
+    const XErrc error = commit(core_of(from).incoming, buffer_in(told(to)), bytes, static_cast<Care>(care));
     return error == XErrc::ok ? changed(to) : static_cast<std::uint32_t>(error);
 }
 
 uint32_t XC_CALL xc_clear(XCtl* c) {
-    const XErrc error = clear(told(c).buffer);
+    if (c->ask != 0) [[unlikely]] {
+        return during_cpp(c, [&] { return xc_clear(c); });
+    }
+    const XErrc error = clear(buffer_in(told(c)));
     return error == XErrc::ok ? changed(c) : static_cast<std::uint32_t>(error);
 }
 uint32_t XC_CALL xc_reserve(XCtl* c, uint32_t bytes) {
-    const XErrc error = reserve(told(c).buffer, bytes);
+    if (c->ask != 0) [[unlikely]] {
+        return during_cpp(c, [&] { return xc_reserve(c, bytes); });
+    }
+    const XErrc error = reserve(buffer_in(told(c)), bytes);
     return error == XErrc::ok ? changed(c) : static_cast<std::uint32_t>(error);
 }
 uint32_t XC_CALL xc_copy(XCtl* to, XCtl* from) {
+    if (to->ask != 0) [[unlikely]] {
+        return during_cpp(to, [&] { return xc_copy(to, from); });
+    }
     clean_registers();
-    const XErrc error = copy(told(to).buffer, read_of(from).buffer);
+    const Buffer& source = buffer_in(read_of(from));
+    const XErrc error = is_open_in_cpp(from) ? XErrc::busy : copy(buffer_in(told(to)), source);
     return error == XErrc::ok ? changed(to) : static_cast<std::uint32_t>(error);
 }
 void XC_CALL xc_set_limit(XCtl* c, uint32_t limit) {
-    told(c).buffer.limit = std::min(limit, MAX_USED);
+    buffer_in(told(c)).limit = std::min(limit, MAX_USED);
     look_at_state(c);
 }
-uint32_t XC_CALL xc_size(XCtl* c) { return static_cast<std::uint32_t>(size_bytes(core_of(c).buffer)); }
+uint32_t XC_CALL xc_size(XCtl* c) { return static_cast<std::uint32_t>(size_bytes(buffer_in(c))); }
 uint64_t XC_CALL xc_memory(XCtl* c) {
     const Core& core = core_of(c);
-    return memory_bytes(core.buffer) + memory_bytes(core.incoming.memory) + core.packed_room;
+    return memory_bytes(buffer_in(c)) + memory_bytes(core.incoming.memory) + core.packed_room;
 }
 
 // ---------------------------------------------------------------- deltas
@@ -450,7 +623,7 @@ namespace {
 
 // `write` makes a frame in the room it gets, or says how much it needs.
 template <class Write>
-std::uint32_t frame_of(XSender& sender, XFrame* out, Write write) noexcept {
+XBUFFER_INLINE std::uint32_t frame_of(XSender& sender, XFrame* out, Write write) noexcept {
     xbuffer::XDeltaFrame frame = write(std::span(sender.memory, sender.room));
     if (frame.status().code() == XErrc::no_space) {
         std::free(sender.memory);
@@ -468,8 +641,11 @@ std::uint32_t frame_of(XSender& sender, XFrame* out, Write write) noexcept {
 XSender* XC_CALL xc_new_sender(void) { return new (std::nothrow) XSender; }
 void XC_CALL xc_free_sender(XSender* sender) { delete sender; }
 uint32_t XC_CALL xc_next(XSender* sender, XCtl* c, XFrame* frame) {
+    if (c->ask != 0) [[unlikely]] {
+        return during_cpp(c, [&] { return xc_next(sender, c, frame); });
+    }
     clean_registers();
-    Buffer& buffer = told(c).buffer;
+    Buffer& buffer = buffer_in(told(c));
     const auto next = [&](std::span<std::byte> room) { return sender->sender.next(buffer, room); };
     if (c->sendable != 0) {
         return frame_of(*sender, frame, next);
@@ -483,10 +659,13 @@ uint32_t XC_CALL xc_whole(XSender* sender, XFrame* frame) {
 }
 void XC_CALL xc_restart(XSender* sender) { sender->sender.restart(); }
 uint32_t XC_CALL xc_apply(XCtl* c, XStream* stream, const void* frame, uint32_t bytes, uint32_t limit) {
+    if (c->ask != 0) [[unlikely]] {
+        return during_cpp(c, [&] { return xc_apply(c, stream, frame, bytes, limit); });
+    }
     static_assert(sizeof(DeltaReceiver) == sizeof(XStream) && offsetof(DeltaReceiver, change) == offsetof(XStream, change) &&
                   offsetof(DeltaReceiver, next) == offsetof(XStream, next));
     clean_registers();
-    Buffer& buffer = told(c).buffer;
+    Buffer& buffer = buffer_in(told(c));
     const std::uint64_t change = change_of(buffer);
     const XErrc error = reinterpret_cast<DeltaReceiver*>(stream)->apply(buffer, XBytes(at(frame), bytes), limit).code();
     if (error == XErrc::ok && change_of(buffer) != change) {

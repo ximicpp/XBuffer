@@ -19,21 +19,38 @@ namespace XBufferNet {
             if (control == null) XThrow.Failed(XError.NoMemory);
             leak = XLeak.Watch(typeof(XBuffer<R>));
         }
+        XBuffer(XCtl* shared) {
+            control = shared;
+            leak = XLeak.Watch(typeof(XBuffer<R>));
+        }
+
+        // The buffer that a C++ program in this process holds as an XShared<T> (xbuffer/ext/share.hpp): `handle` is what its
+        // handle() returns. Both sides read and change it where it is, one after the other, or one inside a change of the
+        // other. What C++ does ends the views as an Edit does. Dispose lets go of the buffer, which stays with C++.
+        public static XBuffer<R> Attach(IntPtr handle) {
+            if (handle == IntPtr.Zero) throw new ArgumentNullException(nameof(handle));
+            XError error;
+            var c = Native.xc_attach(XMessage<R>.P, (void*)handle, XChecks.Enabled ? 1u : 0u, &error);
+            if (c == null) XThrow.NotAttached(error, typeof(R).Name);
+            return new XBuffer<R>(c);
+        }
 
         // The memory goes back; views of this buffer throw from now on.
         public void Dispose() {
-            if (control == null) return;
-            if (control->writing != 0) XThrow.Failed(XError.Busy);
-            Native.xc_free(control);
-            control = null;
+            var c = control;
+            if (c == XCtl.Nothing) return;
+            if (c->writing != 0) XThrow.Failed(XError.Busy);
+            control = XCtl.Nothing;
+            Native.xc_free(c);
             XLeak.Disposed(leak);
         }
 
         internal XCtl* Live {
             [MethodImpl(XT.Inline)]
             get {
-                if (control == null) XThrow.Disposed();
-                return control;
+                var c = control;
+                if (c->ask != 0) XCtl.Ask(c);
+                return c;
             }
         }
 

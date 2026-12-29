@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>  <!-- the generated code needs it -->
+    <NativeDirectory Condition="'$(NativeDirectory)' == ''">../../../build/csharp/examples/lib</NativeDirectory>
+  </PropertyGroup>
+
+  <!-- Both native libraries from the build of this repository, so that they are of one version. -->
+  <ItemGroup>
+    <Compile Include="../world/World.g.cs" />
+    <ProjectReference Include="../../XBuffer/XBuffer.csproj" />
+    <None Include="$(NativeDirectory)/*xbuffer_*.*" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+
+</Project>

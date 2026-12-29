@@ -19,6 +19,7 @@ What is different for a program:
 - A type for players is marked with `XBUFFER_CLIENT_MESSAGE`, and is then clean in every build. There is no build switch.
 - The headers are in `include/`, a small core and one header and one CMake target for each extension.
 - There is one format for 64-bit, 32-bit and big-endian hosts.
+- C++ and C# in one process can change one buffer in the same memory: `XShared<T>` and `XBuffer<T>.Attach()`.
 
 Coming from 2.x:
 

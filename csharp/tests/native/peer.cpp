@@ -1,9 +1,11 @@
-// The C++ side of the C# tests (../Differential.cs): XBuffer<Kitchen> behind a small C interface. peer_op makes one change with
-// the C++ containers; Ops.cs makes the same one through the C# views, with the same numbers.
+// The C++ side of the C# tests: XBuffer<Kitchen> behind a small C interface (../Differential.cs), and an XShared<Kitchen> that C#
+// changes too (../Shared.cs). change() makes one change with the C++ containers; Ops.cs makes the same one through the C# views,
+// with the same numbers.
 #include "../messages.hpp"
 
 #include <xbuffer/ext/delta.hpp>
 #include <xbuffer/ext/handshake.hpp>
+#include <xbuffer/ext/share.hpp>
 #include <xbuffer/xbuffer.hpp>
 
 #include <algorithm>
@@ -351,6 +353,13 @@ void change(Kitchen& k, int op, int i, int j, int v, std::string_view text) {
     }
 }
 
+const char* make_changes(Kitchen& k, const std::int32_t* changes, std::int32_t count, const char* texts) {
+    for (std::int32_t n = 0; n != count; ++n, changes += 5) {
+        change(k, changes[0], changes[1], changes[2], changes[3], {texts, static_cast<std::size_t>(changes[4])});
+        texts += changes[4];
+    }
+    return texts;
+}
 std::int32_t code(xbuffer::XStatus status) { return static_cast<std::int32_t>(status.code()); }
 
 }  // namespace
@@ -360,12 +369,7 @@ PEER_API void PEER_CALL peer_free(Peer* p) { delete p; }
 
 // One edit of `count` changes: five numbers for each, op, i, j, v and the length of its text. The texts follow each other.
 PEER_API std::int32_t PEER_CALL peer_edit(Peer* p, const std::int32_t* changes, std::int32_t count, const char* texts) {
-    return code(p->buffer.edit([&](Kitchen& k) {
-        for (std::int32_t n = 0; n != count; ++n, changes += 5) {
-            change(k, changes[0], changes[1], changes[2], changes[3], {texts, static_cast<std::size_t>(changes[4])});
-            texts += changes[4];
-        }
-    }));
+    return code(p->buffer.edit([&](Kitchen& k) { make_changes(k, changes, count, texts); }));
 }
 
 PEER_API const void* PEER_CALL peer_borrow(Peer* p, std::int32_t* bytes) {
@@ -409,6 +413,56 @@ PEER_API const void* PEER_CALL peer_next(Peer* p, std::int32_t* bytes) {
 }
 PEER_API std::int32_t PEER_CALL peer_apply(Peer* p, const void* frame, std::int32_t bytes) {
     return code(p->receiver.apply(p->follower, XBytes(static_cast<const std::byte*>(frame), static_cast<std::size_t>(bytes)), 1 << 26));
+}
+
+// ---- a buffer that C# reaches with XBuffer<Kitchen>.Attach(shared_handle(p))
+
+struct SharedPeer {
+    xbuffer::XShared<Kitchen> buffer;
+    std::string packed;
+    xbuffer::XDeltaSender<Kitchen> sender;
+    std::string frame;
+};
+using Callback = void(PEER_CALL*)();
+
+PEER_API SharedPeer* PEER_CALL shared_new(void) { return new SharedPeer; }
+PEER_API void PEER_CALL shared_free(SharedPeer* p) { delete p; }
+PEER_API void* PEER_CALL shared_handle(SharedPeer* p) { return p->buffer.handle(); }
+// As peer_edit; `between` runs after half of the changes and can do anything that C# does.
+PEER_API std::int32_t PEER_CALL shared_edit(SharedPeer* p, const std::int32_t* changes, std::int32_t count, const char* texts,
+                                            Callback between) {
+    return code(p->buffer.edit([&](Kitchen& k) {
+        const std::int32_t half = between != nullptr ? count / 2 : count;
+        texts = make_changes(k, changes, half, texts);
+        if (between != nullptr) {
+            between();
+            make_changes(k, changes + 5 * half, count - half, texts);
+        }
+    }));
+}
+// The smallest change that there is, for the bench.
+PEER_API void PEER_CALL shared_add(SharedPeer* p, std::int32_t by) {
+    static_cast<void>(p->buffer.edit([&](Kitchen& k) { k.i32 += by; }));
+}
+PEER_API std::uint64_t PEER_CALL shared_digest(SharedPeer* p) {
+    Digest digest;
+    p->buffer.read([&](const Kitchen& k) { digest.add(k); });
+    return digest.hash;
+}
+PEER_API const void* PEER_CALL shared_pack(SharedPeer* p, std::int32_t* bytes) {
+    const bool packed = p->buffer.use([&](XBuffer<Kitchen>& buffer) { return static_cast<bool>(buffer.pack(p->packed)); });
+    *bytes = packed ? static_cast<std::int32_t>(p->packed.size()) : 0;
+    return p->packed.data();
+}
+PEER_API const void* PEER_CALL shared_next(SharedPeer* p, std::int32_t* bytes) {
+    const bool written = p->buffer.use([&](XBuffer<Kitchen>& buffer) { return static_cast<bool>(p->sender.next(buffer, p->frame)); });
+    *bytes = written ? static_cast<std::int32_t>(p->frame.size()) : 0;
+    return p->frame.data();
+}
+PEER_API std::int32_t PEER_CALL shared_load(SharedPeer* p, const void* message, std::int32_t bytes) {
+    const XBytes from(static_cast<const std::byte*>(message), static_cast<std::size_t>(bytes));
+    return code(p->buffer.use(
+        [&](XBuffer<Kitchen>& buffer) { return xbuffer::XReceiver<xbuffer::XLink::untrusted>(1 << 26).load(buffer, from); }));
 }
 
 // The hello of a program that knows Kitchen, the first version of Profile and WorldView. The return value is its size.

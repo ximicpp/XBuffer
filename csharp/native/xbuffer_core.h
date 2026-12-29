@@ -32,7 +32,7 @@ extern "C" {
 #endif
 
 // Raised with every change of what C# and this library share.
-#define XC_INTERFACE 5u
+#define XC_INTERFACE 6u
 
 // A type, and a message with its name. Both stay for the rest of the process.
 typedef struct XType XType;
@@ -77,8 +77,13 @@ typedef struct XCtl {
     uint32_t quiet;
     uint32_t untold;
     uint32_t sendable;      // the size of the image if xc_borrow() would find it 32 bytes in front of the root, else 0
+    uint32_t ask;           // 1: call xc_look() first, C++ is at work in the buffer. Or it is gone, and `core` is null
     void* core;             // null: disposed
+    // For this library alone.
+    void* buffer;           // the xbuffer::image::Buffer
+    void* shared;           // the xbuffer::image::Shared of a buffer that belongs to the C++ program, else null
     struct XCtl* next;
+    uint32_t shares;        // how many attached to a shared one
 } XCtl;
 
 // XC_INTERFACE in the upper half, then the version of the library as 0xMMmmpp.
@@ -95,6 +100,10 @@ XC_API const XMessage* XC_CALL xc_message(const char* name, uint32_t length, con
 
 // Null without memory.
 XC_API XCtl* XC_CALL xc_new(const XMessage* message, uint32_t limit, uint32_t checks);
+// The buffer of an xbuffer::XShared<T>, by its handle. The same XCtl for all that attach to one, each with an xc_free().
+// Null: `*error` says why, `refused` for a program with another version or other settings of the library.
+XC_API XCtl* XC_CALL xc_attach(const XMessage* message, void* handle, uint32_t checks, uint32_t* error);
+XC_API void XC_CALL xc_look(XCtl* c);
 XC_API void XC_CALL xc_free(XCtl* c);
 
 // For an edit that begins while `quiet` is 0; the second also for one that `untold` does not tell of any more.

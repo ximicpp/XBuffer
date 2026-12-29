@@ -64,6 +64,59 @@ internal sealed unsafe class Peer : IDisposable {
     internal static string ErrorName(int number) => Marshal.PtrToStringAnsi((IntPtr)peer_error_name(number));
 }
 
+// A buffer that belongs to C++ and that C# changes too, with XBuffer<Kitchen>.Attach(Handle).
+internal sealed unsafe class SharedPeer : IDisposable {
+    const string Library = "xbuffer_peer";
+    const CallingConvention Call = CallingConvention.Winapi;
+    [UnmanagedFunctionPointer(Call)] internal delegate void Callback();
+    [DllImport(Library, CallingConvention = Call)] static extern void* shared_new();
+    [DllImport(Library, CallingConvention = Call)] static extern void shared_free(void* p);
+    [DllImport(Library, CallingConvention = Call)] static extern IntPtr shared_handle(void* p);
+    [DllImport(Library, CallingConvention = Call)] static extern int shared_edit(void* p, int* changes, int count, byte* texts, Callback between);
+    [DllImport(Library, CallingConvention = Call)] static extern void shared_add(void* p, int by);
+    [DllImport(Library, CallingConvention = Call)] static extern ulong shared_digest(void* p);
+    [DllImport(Library, CallingConvention = Call)] static extern byte* shared_pack(void* p, int* bytes);
+    [DllImport(Library, CallingConvention = Call)] static extern byte* shared_next(void* p, int* bytes);
+    [DllImport(Library, CallingConvention = Call)] static extern int shared_load(void* p, byte* message, int bytes);
+
+    readonly void* p = shared_new();
+    public void Dispose() => shared_free(p);
+    internal IntPtr Handle => shared_handle(p);
+
+    // `between` runs in the middle of the edit() of C++. No exception may cross the C++ code, so it goes around.
+    internal XError Edit(ReadOnlySpan<Change> changes, ReadOnlySpan<byte> texts, Action between = null) {
+        Exception thrown = null;
+        Callback callback = between == null ? null : () => {
+            try {
+                between();
+            } catch (Exception e) {
+                thrown = e;
+            }
+        };
+        XError error;
+        fixed (Change* c = changes)
+        fixed (byte* t = texts) error = (XError)shared_edit(p, (int*)c, changes.Length, t, callback);
+        GC.KeepAlive(callback);
+        if (thrown != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(thrown).Throw();
+        return error;
+    }
+    internal void Add(int by) => shared_add(p, by);
+    internal ulong Digest => shared_digest(p);
+    internal ReadOnlySpan<byte> Pack() {
+        int bytes;
+        byte* message = shared_pack(p, &bytes);
+        return new ReadOnlySpan<byte>(message, bytes);
+    }
+    internal ReadOnlySpan<byte> Next() {
+        int bytes;
+        byte* frame = shared_next(p, &bytes);
+        return new ReadOnlySpan<byte>(frame, bytes);
+    }
+    internal XError Load(ReadOnlySpan<byte> message) {
+        fixed (byte* m = message) return (XError)shared_load(p, m, message.Length);
+    }
+}
+
 // One change, as peer_edit takes it.
 [StructLayout(LayoutKind.Sequential)]
 internal struct Change {

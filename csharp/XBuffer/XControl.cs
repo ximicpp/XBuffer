@@ -35,7 +35,7 @@ namespace XBufferNet {
         }
     }
 
-    // What C# and the native core share about one buffer: XCtl in xbuffer_core.h. The memory is never given back to the system,
+    // What C# and the native core share about one buffer: the start of XCtl in xbuffer_core.h. The memory is never given back to the system,
     // so a view that outlives its buffer finds another version here and throws. Used by generated code only.
     [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
@@ -48,8 +48,8 @@ namespace XBufferNet {
         internal uint quiet;        // 1: an Edit that only writes values needs no call of the core
         internal uint untold;       // 1: there was one since the last call of the core, or one is open
         internal uint sendable;     // the size of the image if there is nothing to do before it is sent, else 0
+        internal uint ask;          // 1: C++ is at work in the buffer, or it is gone: call Ask before anything else
         internal void* core;        // null: disposed
-        internal void* next;
 
         internal const int Header = 32;     // the bytes in front of the root
 
@@ -66,6 +66,14 @@ namespace XBufferNet {
         }
         [MethodImpl(XT.Inline)]
         static uint After(uint version) => version != uint.MaxValue ? version + 1 : 1;    // 0 is no version
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static void Ask(XCtl* c) {
+            if (c == Nothing) XThrow.Disposed();
+            if (c->core == null)
+                throw new ObjectDisposedException("XBuffer", "XBuffer: the C++ program has destroyed the buffer");
+            Native.xc_look(c);
+        }
 
         // The place of a view that is going to be read, or changed.
         [MethodImpl(XT.Inline)]
@@ -92,18 +100,19 @@ namespace XBufferNet {
             if (ended == 0) return;
             throw new InvalidOperationException(
                 c == Nothing ? "XBuffer: there is nothing here (TryGetValue returned false)" :
-                c->core == null ? "XBuffer: the buffer of this view is disposed" :
+                c->core == null ? "XBuffer: the buffer of this view is disposed, or C++ has destroyed it" :
                 ended == 1 ? "XBuffer: this element was removed, or its container has moved it; take it from the container again" :
                 editing ? "XBuffer: this view is from before the Edit; take it from the root that Edit passes" :
                 "XBuffer: the buffer has changed since this view was taken; take it from Root again");
         }
 
-        // The block of views that name nothing.
+        // The block of views that name nothing, and of disposed buffers.
         internal static readonly XCtl* Nothing = MakeNothing();
         static XCtl* MakeNothing() {
             var c = (XCtl*)Marshal.AllocHGlobal(sizeof(XCtl));
             *c = default;
             c->version = 1;
+            c->ask = 1;
             return c;
         }
     }
@@ -142,6 +151,14 @@ namespace XBufferNet {
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static void NoSpan() =>
             throw new NotSupportedException("XBuffer: elements with an XOptional are changed one by one, with Set");
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static void NotAttached(XError error, string type) => throw (
+            error == XError.WrongType ? new XBufferException(error, "the C++ buffer does not hold a " + type +
+                                                             ", or its C# code is from another version of the C++ type") :
+            error == XError.Refused ? new XBufferException(error, "this is not the handle() of an XShared<T>, or the C++ " +
+                                                           "program has another version of XBuffer than xbuffer_core, or one " +
+                                                           "of them is built with AddressSanitizer") :
+            new XBufferException(error));
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static void Failed(XError error) => throw new XBufferException(error);
     }

@@ -20,5 +20,6 @@ set_tests_properties(test_csharp_generator PROPERTIES LABELS "csharp")
 add_subdirectory(../native native)
 add_subdirectory(native native-tests)
 # Windows finds the DLL beside the program.
-set_target_properties(xbuffer_core test_native_core PROPERTIES
+set_target_properties(xbuffer_core test_native_core test_share PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin/$<CONFIG>)
+add_subdirectory(../examples/shared shared-example)

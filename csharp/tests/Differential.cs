@@ -33,6 +33,17 @@ internal static class Differential {
         }
         internal XError Edit(XBuffer<Kitchen> buffer) => Ops.Edit(buffer, changes, count, texts);
         internal XError Edit(Peer peer) => peer.Edit(changes.AsSpan(0, count), texts.AsSpan(0, bytes));
+        // Those from `first` on, before `end`.
+        internal XError Edit(Peer peer, int first, int end) {
+            int from = 0, to = 0;
+            for (int n = 0; n < end; ++n) {
+                if (n == first) from = to;
+                to += changes[n].length;
+            }
+            return peer.Edit(changes.AsSpan(first, end - first), texts.AsSpan(first < end ? from : to, first < end ? to - from : 0));
+        }
+        internal XError Edit(SharedPeer peer, Action between = null) =>
+            peer.Edit(changes.AsSpan(0, count), texts.AsSpan(0, bytes), between);
     }
 
     static void Same(ReadOnlySpan<byte> mine, ReadOnlySpan<byte> cpp, string what) {
@@ -56,7 +67,7 @@ internal static class Differential {
     }
 
     // Each seed in a thread of its own: where blocks lie depends on the memory that a thread keeps for its next edit.
-    static void InParallel(int count, Action<int> work) {
+    internal static void InParallel(int count, Action<int> work) {
         var failures = new ConcurrentQueue<Exception>();
         int next = -1;
         void Loop() {

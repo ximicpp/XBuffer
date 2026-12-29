@@ -21,6 +21,10 @@ internal static class Bench {
         print = Console.WriteLine;
         Units(20, 200);
         Units(1000, 200);
+        print = _ => { };
+        Shared(200);
+        print = Console.WriteLine;
+        Shared(200);
     }
 
     // The best of some rounds, in nanoseconds for one of the `each` things `work` does.
@@ -192,6 +196,41 @@ internal static class Bench {
             PackedWorld.Write(kept, output);
         });
         print(string.Format("  receive, read all: {0:F1} times as fast as MemoryPack", other / read));
+    }
+
+    // A buffer that C++ and C# change in the same memory, next to one that only C# has. The smallest changes: what is left is
+    // the way from one side to the other.
+    static void Shared(int milliseconds) {
+        print("a buffer of C++ that C# changes too");
+        using var cpp = new SharedPeer();
+        using var mine = XBuffer<Kitchen>.Attach(cpp.Handle);
+        using var own = new XBuffer<Kitchen>();
+        own.Edit(static k => k.scores.Add(1));
+        mine.Edit(static k => k.scores.Add(1));
+        void One(string what, Action work) => Time(what, milliseconds, () => {
+            for (int i = 0; i < 1000; ++i) work();
+        }, 1000);
+        One("C# changes a value of its own buffer", () => own.Edit(1, static (k, by) => k.i32 += by));
+        One("C# changes a value of the shared one", () => mine.Edit(1, static (k, by) => k.i32 += by));
+        One("C++ changes it, called from C#", () => cpp.Add(1));
+        One("C# and C++ in turn", () => {
+            mine.Edit(1, static (k, by) => k.i32 += by);
+            cpp.Add(1);
+        });
+        Time("C# and C++ in turn, all in one Edit", milliseconds, () => mine.Edit(cpp, static (k, cpp) => {
+            for (int i = 0; i < 1000; ++i) {
+                k.i32 += 1;
+                cpp.Add(1);
+            }
+        }), 1000);
+        One("C# adds a text and removes it, own buffer", () => own.Edit(1, static (k, _) => {
+            k.lines.Add().Set(Renamed);
+            k.lines.RemoveAt(0);
+        }));
+        One("C# adds a text and removes it, shared one", () => mine.Edit(1, static (k, _) => {
+            k.lines.Add().Set(Renamed);
+            k.lines.RemoveAt(0);
+        }));
     }
 
     static void ReadAll(WorldView world) {

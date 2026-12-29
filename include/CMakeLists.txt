@@ -30,6 +30,7 @@ xbuffer_header_target(evolution core)
 xbuffer_header_target(fixed core)
 xbuffer_header_target(untyped core)
 xbuffer_header_target(csharp core)
+xbuffer_header_target(share core)
 xbuffer_header_target(big_endian core)
 target_compile_definitions(XBuffer_BIG_ENDIAN INTERFACE XBUFFER_BIG_ENDIAN=1)
 if(XBUFFER_HAS_REFLECTION)   # cmake/XBufferToolchain.cmake

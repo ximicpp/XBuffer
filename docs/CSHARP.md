@@ -129,7 +129,53 @@ XError error = receiver.Apply(view, frame, limit);
 `XError.NeedWhole`: a frame is missing, or something else has changed the buffer. The sender calls `Restart()`, and its next
 frame is whole. `sender.Whole()` is for a receiver that joins, and the others do not notice.
 
-## 7. Memory and errors
+## 7. Share a buffer with C++
+
+If C# and C++ run in one process, as when the rules of a game are in C# on top of a C++ library, both can work on the same buffer
+in the same memory: no copy, and no message between them. C++ owns the buffer, as an `XShared<T>` in place of an `XBuffer<T>`, and
+C# attaches to it. [examples/shared](../csharp/examples/shared) is a whole program.
+
+```cpp
+#include <xbuffer/ext/share.hpp>                                // XBuffer::share
+
+static xbuffer::XShared<WorldView> world;
+
+extern "C" void* game_world() { return world.handle(); }
+extern "C" void game_tick() {
+    world.edit([](WorldView& w) { ++w.tick; });                 // edit() and read() as with an XBuffer<T>
+}
+void send() {                                                   // all else: use() passes the XBuffer<T>
+    world.use([](xbuffer::XBuffer<WorldView>& buffer) { sender.next(buffer, frame); });
+}
+```
+
+```csharp
+using var world = XBuffer<WorldView>.Attach(game_world());      // Dispose lets go of it; the buffer stays with C++
+
+world.Edit(w => w.units.Add().name.Set("Archer"));              // everything works as with a buffer of C#
+game_tick();
+Show(world.Root.tick);
+```
+
+- **A change of C++ ends the views of C#**, as an `Edit` does: after a call of C++ that changes the buffer take them from `Root`
+  again. An old view throws. `read()` in C++ ends nothing.
+- **One side can call the other in the middle of a change.** An `edit()` of C++ inside an `Edit` of C# is a part of it, and the
+  other way round. The views of the `Edit` stay valid then, but when C++ adds or removes elements, take those of that list again:
+  here `XChecks` does not notice it. Sending, `Clear` and receiving are `Busy` until the outer change ends, and so is an `Edit`
+  inside a `transact()`.
+- Both sides share the change number, so an `XDeltaSender` on either side sends what both have changed.
+- **One thread at a time**, C++ and C# together. If they run in different threads, a lock hands the buffer over. While nobody
+  changes it, any number of threads on both sides may read it.
+- An `XShared<T>` stays where it is. For many of them use a `std::unique_ptr`, a `std::deque` or a node-based map. When C++
+  destroys it, the views and the `XBuffer<T>` of C# throw; inside an `Edit` of C# the program ends with a message.
+- C# can attach to one buffer more than once. Attaching and `Dispose` count as changes for the rule about threads.
+- The C++ program and the native library `xbuffer_core` must be of the same version, or `Attach` throws. Their compilers and
+  build settings can differ, except for AddressSanitizer: both or none.
+
+An `Edit` that only writes values makes no native call here either. A call of C++ costs more than such a write: let one call do
+the work for many units, or put many calls into one `Edit`.
+
+## 8. Memory and errors
 
 - `Dispose` buffers and senders; there is no finalizer. A buffer belongs to one thread at a time; while nobody changes it, any
   number of threads may read it.

@@ -11,7 +11,8 @@
 
   <ItemGroup>
     <Compile Include="*.cs" />
-    <None Include="$(NativeDirectory)/*xbuffer_core.*" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    <Compile Include="../Peer.cs" />
+    <None Include="$(NativeDirectory)/*xbuffer_*.*" CopyToOutputDirectory="PreserveNewest" Visible="false" />
     <ProjectReference Include="../Messages/Messages.csproj" />
     <PackageReference Include="MemoryPack" Version="1.21.4" />
   </ItemGroup>

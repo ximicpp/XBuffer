@@ -19,6 +19,7 @@ A program includes `<xbuffer/xbuffer.hpp>` and, for each extension it uses, one 
 | `xbuffer/ext/fixed.hpp` | `XBuffer::fixed` | `write_fixed()`, `view_fixed()` | core |
 | `xbuffer/ext/big_endian.hpp` | `XBuffer::big_endian` | `to_little_endian()`, `to_host_order()` for [hosts with the highest byte first](#big-endian-hosts) | core |
 | `xbuffer/ext/csharp.hpp` | `XBuffer::csharp` | for a small program of the build: it writes the C# code of the messages ([C#](CSHARP.md)) | core |
+| `xbuffer/ext/share.hpp` | `XBuffer::share` | `XShared<T>`: a buffer that C++ and C# in one process change in the same memory ([C#](CSHARP.md#7-share-a-buffer-with-c)) | core |
 | `xbuffer/ext/untyped.hpp`, `xbuffer/ext/untyped_content.hpp` | `XBuffer::untyped` | nothing for a program: C# is built on it | core |
 | `xbuffer/ext/reflection.hpp` | `XBuffer::reflection` | records without `XBUFFER_RECORD` lines | core, C++26 |
 
@@ -360,6 +361,21 @@ header. On an untrusted link it also returns null if a `bool` is neither 0 nor 1
 there is something in the padding: it takes only what `write_fixed()` can write. Versions of a record read each other's messages
 by the rules of [Evolution](#evolution). There is no conversion for big-endian hosts; both functions do not compile there.
 
+## Sharing with C#
+
+`XShared<T>` owns a buffer that C# in the same process changes too. [C#](CSHARP.md#7-share-a-buffer-with-c) has the rules for both
+sides.
+
+| Call | What it does |
+| --- | --- |
+| `edit(f)`, `read(f)` | as those of `XBuffer<T>`. `edit()` inside an `Edit` of C# is a part of it: it returns `ok`, and C# gets the result |
+| `use(f)` | calls `f(XBuffer<T>&)` and returns its result: for all other calls, and for everything that takes an `XBuffer<T>`. What is `busy` inside `edit()` is `busy` inside an `Edit` of C# too |
+| `handle()` | what C# attaches to. Valid as long as the object |
+
+It cannot be copied or moved. Do not keep the reference that `use()` passes: C# does not notice a change through it. An `edit()`
+takes a few ns more than one of an `XBuffer<T>`, because C# is told of it; a program that does not include the header pays
+nothing.
+
 ## Big-endian hosts
 
 The numbers of a message have their lowest byte first. A host with the highest byte first, such as IBM Z, keeps the numbers in
@@ -450,6 +466,8 @@ What the core offers to extensions, in `image.hpp`, `type.hpp`, `format.hpp` and
 | `Head`, `State`, `Room`, `Header`, signposts and free blocks in `format.hpp`; `inspect_header()`, `inspect_head()` in `walk.hpp` | big endian |
 | `inspect_flag()`, `inspect_gap()` in `walk.hpp` | fixed messages |
 | `Edit`, `Transaction`, `DeltaSender`, `DeltaReceiver`: the calls without the type of the message | the headers themselves, C# |
+
+| `current_scope()` and `Scope::outer`: the scopes that are open in this thread, one list for each library | sharing |
 
 The containers have no hook that runs on a write.
 

@@ -3,7 +3,14 @@
 add_executable(test_native_core test_native_core.cpp)
 target_link_libraries(test_native_core PRIVATE xbuffer_core xbuffer_headers)
 add_test(NAME test_native_core COMMAND test_native_core)
-set_tests_properties(test_native_core PROPERTIES LABELS "csharp")
+# A buffer that both libraries change in the same memory (xbuffer/ext/share.hpp).
+add_executable(test_share test_share.cpp)
+target_link_libraries(test_share PRIVATE xbuffer_core xbuffer_headers)
+add_test(NAME test_share COMMAND test_share)
+add_test(NAME test_share_destroy COMMAND test_share destroy)
+set_tests_properties(test_share_destroy PROPERTIES
+    PASS_REGULAR_EXPRESSION "XBuffer: a shared buffer is destroyed inside an Edit of C#")
+set_tests_properties(test_native_core test_share test_share_destroy PROPERTIES LABELS "csharp")
 
 # Both libraries of the C# tests (../Tests.csproj) side by side in
 # <build>/csharp/tests/lib:

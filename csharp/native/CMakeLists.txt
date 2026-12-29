@@ -23,7 +23,7 @@ if(NOT TARGET XBuffer::core)
     set(alone ON)
     add_subdirectory(../../include include)
 endif()
-target_link_libraries(xbuffer_headers INTERFACE XBuffer::untyped XBuffer::handshake XBuffer::delta)
+target_link_libraries(xbuffer_headers INTERFACE XBuffer::untyped XBuffer::handshake XBuffer::delta XBuffer::share)
 if(alone)
     set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
