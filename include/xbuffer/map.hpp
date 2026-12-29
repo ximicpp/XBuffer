@@ -182,6 +182,7 @@ private:
 
 // All functions are const: they change the map, not the access. An iterator ends when a key comes or goes. So does a reference
 // to a value, unless the values have containers or more than 32 bytes: then it ends when its own key goes or the map has to grow.
+// The first key that goes from a map as it arrived, which has no room, counts as growing.
 template <class K, class V>
 class XMapAccess {
 public:
