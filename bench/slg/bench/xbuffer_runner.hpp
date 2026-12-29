@@ -50,15 +50,12 @@ template <ToPlayers Form> class XBufferRunner final : public Runner {
         else need(bool(message.pack(out)), "pack");
         return out.size();
     }
-    template <class T, class F> static void edit(XBuffer<T>& object, F&& f) {
-        need(bool(object.edit([&](T& content) { f(content); })), "edit");
-    }
     // Messages are built in buffers that live as long as the server and have room for every message from the start. Each one
     // starts empty: its size does not depend on those before it.
     static constexpr std::size_t MESSAGE_ROOM = std::size_t(1) << 20;
     template <class T, class Fill> static void build(XBuffer<T>& message, Fill&& fill) {
         need(bool(message.clear()), "clear");
-        edit(message, fill);
+        fill(message, *message);
     }
     template <class T> static void make_room(XBuffer<T>& message) {
         need(bool(message.reserve(MESSAGE_ROOM)), "reserve");
@@ -75,11 +72,11 @@ public:
         players_ = std::vector<XBuffer<PlayerState>>(std::size_t(sc.players));
         for (int i = 0; i < sc.players; ++i) {
             const stdm::PlayerState src = make_player(seed, i + 1);
-            edit(players_[std::size_t(i)], [&](auto& player) { copy_player(player, src); });
+            XBuffer<PlayerState>& player = players_[std::size_t(i)];
+            copy_player(player, *player, direct, src);
             armies_.push_back(int(src.armies.size()));
         }
-        const stdm::ShardState shard = make_shard(seed, sc);
-        edit(shard_, [&](auto& s) { copy_shard(s, shard); });
+        copy_shard(shard_, *shard_, direct, make_shard(seed, sc));
         const ViewScale& vs = *find_view_scale(sc.name);
         for (int k = 0; k < ViewCases::count; ++k) {
             sessions_[k].setup(seed, vs, k);
@@ -101,7 +98,7 @@ public:
             XBuffer<PlayerState>& player = players_[std::size_t(migrants[k])];
             timed(st, "B.out_encode", [&] { send(player, player_bytes_); });
             timed(st, "B.in_decode", [&] { receive(arrived_, player_bytes_); });
-            edit(arrived_, [&](auto& p) { season_edits(p, mix_seed(seed_, uint64_t(cycle) * 1000003u + k), sc.season_ops); });
+            season_edits(arrived_, *arrived_, mix_seed(seed_, uint64_t(cycle) * 1000003u + k), sc.season_ops);
             timed(st, "B.install", [&] { std::swap(player, arrived_); });
             st.count("B.player", player_bytes_.size());
         }
@@ -125,8 +122,8 @@ public:
 
     uint64_t world_digest() override {
         Digest g;
-        for (const auto& player : players_) player.read([&](const auto& p) { dig_player(g, p); });
-        shard_.read([&](const auto& s) { dig_shard(g, s); });
+        for (const auto& player : players_) dig_player(g, player, *player);
+        dig_shard(g, std::as_const(shard_), *std::as_const(shard_));
         return g.h;
     }
 
@@ -135,34 +132,32 @@ private:
     void battle(const Pairing& pr, CycleStats& st) {
         XBuffer<PlayerState>& attacker = players_[std::size_t(pr.ap)];
         XBuffer<PlayerState>& defender = players_[std::size_t(pr.dp)];
-        const auto army_of = [](auto& player, int index) -> auto& { return player.armies[std::size_t(index)]; };
-        // The clock starts when the two armies are found, as in the other runners: each is some cache misses away.
-        attacker.read([&](const auto& from) {
-            const xn::Army& attacking = army_of(from, pr.aa);
-            defender.read([&](const auto& to) {
-                const xn::Army& defending = army_of(to, pr.da);
-                timed(st, "A.req_encode", [&] {
-                    build(request_, [&](xn::BattleMsg& m) {
-                        m.battle_id = pr.battle_id; m.seed = pr.seed; m.winner = 0;
-                        m.attacker = attacking;
-                        m.defender = defending;
-                    });
-                    send(request_, request_bytes_);
+        const auto army_of = [](auto& player, int index) -> auto& { return player[player->armies][std::size_t(index)]; };
+        {
+            // The clock starts when the two armies are found, as in the other runners: each is some cache misses away.
+            const xn::Army& attacking = army_of(std::as_const(attacker), pr.aa);
+            const xn::Army& defending = army_of(std::as_const(defender), pr.da);
+            timed(st, "A.req_encode", [&] {
+                build(request_, [&](auto& to, xn::BattleMsg& m) {
+                    m.battle_id = pr.battle_id; m.seed = pr.seed; m.winner = 0;
+                    to.copy(m.attacker, attacker, attacking);
+                    to.copy(m.defender, defender, defending);
                 });
+                send(request_, request_bytes_);
             });
-        });
+        }
         timed(st, "A.req_decode", [&] { receive(fought_, request_bytes_); });
-        edit(fought_, [](auto& m) { simulate_battle(m); });
+        simulate_battle(fought_, *fought_);
         timed(st, "A.res_encode", [&] { send(fought_, result_bytes_); });
         timed(st, "A.res_decode", [&] {
-            attacker.read([&](const auto& player) { prefetch_army_for_apply(army_of(player, pr.aa)); });
-            defender.read([&](const auto& player) { prefetch_army_for_apply(army_of(player, pr.da)); });
+            prefetch_army_for_apply(std::as_const(attacker), army_of(std::as_const(attacker), pr.aa));
+            prefetch_army_for_apply(std::as_const(defender), army_of(std::as_const(defender), pr.da));
             result_ = TRUSTED.view<xn::BattleMsg>(result_bytes_);
             need(bool(result_), "view of a battle");
         });
         timed(st, "A.apply", [&] {
-            edit(attacker, [&](auto& player) { apply_battle_army(army_of(player, pr.aa), result_->attacker); });
-            edit(defender, [&](auto& player) { apply_battle_army(army_of(player, pr.da), result_->defender); });
+            apply_battle_army(attacker, army_of(attacker, pr.aa), result_, result_->attacker);
+            apply_battle_army(defender, army_of(defender, pr.da), result_, result_->defender);
         });
         st.count("A.request", request_bytes_.size());
         st.count("A.result", result_bytes_.size());
@@ -184,7 +179,7 @@ private:
             make_room(message);
             make_room(order);
             for (int i = 0; i < sc.migrants; ++i)
-                edit(servers[std::size_t(i)], [&](auto& p) { copy_player(p, make_player(mix_seed(seed, 0x1061), i + 1)); });
+                copy_player(servers[std::size_t(i)], *servers[std::size_t(i)], direct, make_player(mix_seed(seed, 0x1061), i + 1));
         }
         int online() const { return int(servers.size()); }
         auto& server(int p) { return servers[std::size_t(p)]; }
@@ -199,16 +194,16 @@ private:
             arrived = TRUSTED.view<xn::PlayerPatch>(bytes);
             need(bool(arrived), "view of a patch");
         }
-        const xn::PlayerPatch& patch() const { return *arrived; }
+        const auto& patch() const { return arrived; }
         void up_encode(const OrderInput& in) {
-            build(order, [&](auto& m) { copy_order(m, in); });
+            build(order, [&](auto& to, auto& m) { copy_order(to, m, in); });
             need(bool(order.pack(order_bytes)), "pack");
         }
         std::string_view up_wire() const { return order_bytes; }
         uint64_t up_recv() {
             const auto received = UNTRUSTED.view<xn::March>(order_bytes);
             need(bool(received), "view of an order");
-            return query_order(*received);
+            return query_order(received, *received);
         }
     };
 
@@ -245,7 +240,7 @@ private:
             arrived = TRUSTED.view<xn::ViewDelta>(bytes);
             need(bool(arrived), "view of a change");
         }
-        const xn::ViewDelta& delta() const { return *arrived; }
+        const auto& delta() const { return arrived; }
     };
 
     const Scale* sc_ = nullptr;
