@@ -148,6 +148,7 @@ private:
 
     static constexpr const image::Contents& contents() noexcept { return image::CONTENTS_OF<XVector<T>>; }
     std::uint32_t index_of(const T* at) const noexcept;
+    std::byte* add_one() const;
     template <class I, class S>
     void append_each(I first, S last) const;
 
@@ -215,15 +216,24 @@ XBUFFER_INLINE std::uint32_t XVectorAccess<T>::index_of(const T* at) const noexc
 
 // ---------------------------------------------------------------- one element
 
+// A place for one more element at the end, which counts from now on. The caller writes it.
+template <class T>
+XBUFFER_INLINE std::byte* XVectorAccess<T>::add_one() const {
+    std::byte* place = image::content_with_room(mSpace, *mHandle);
+    std::uint32_t size = mHandle->size;
+    if (place != nullptr) [[likely]] {
+        place += std::size_t{size} * sizeof(T);
+        ++size;
+    } else {
+        place = image::push_slowly(mSpace, *mHandle, contents());
+        size = mHandle->size;
+    }
+    mHandle->size = size;   // on both ways: only then does a loop keep it in a register
+    return place;
+}
 template <class T>
 XBUFFER_INLINE T& XVectorAccess<T>::emplace_back() const {
-    std::byte* const content = image::content_with_room(mSpace, *mHandle);
-    if (content == nullptr) [[unlikely]] {
-        return *::new (static_cast<void*>(image::push_slowly(mSpace, *mHandle, contents()))) T{};
-    }
-    const std::uint32_t size = mHandle->size;
-    mHandle->size = size + 1;
-    return *::new (static_cast<void*>(content + std::size_t{size} * sizeof(T))) T{};
+    return *::new (static_cast<void*>(add_one())) T{};
 }
 template <class T>
 template <class A>
@@ -234,13 +244,7 @@ XBUFFER_INLINE T& XVectorAccess<T>::emplace_back(A&& value) const {
         return back();
     } else {
         const T made = image::made_from<T>(std::forward<A>(value));
-        std::byte* const content = image::content_with_room(mSpace, *mHandle);
-        if (content == nullptr) [[unlikely]] {
-            return *::new (static_cast<void*>(image::push_slowly(mSpace, *mHandle, contents()))) T(made);
-        }
-        const std::uint32_t size = mHandle->size;
-        mHandle->size = size + 1;
-        return *::new (static_cast<void*>(content + std::size_t{size} * sizeof(T))) T(made);
+        return *::new (static_cast<void*>(add_one())) T(made);
     }
 }
 template <class T>

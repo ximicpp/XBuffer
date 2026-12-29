@@ -155,6 +155,7 @@ XBUFFER_INLINE const Room& room_at(const std::byte* content) noexcept { return o
 // The content of a list or a map that has room for one more, else null. One comparison finds out that the block has room and
 // lies in the first piece: see Handle. An empty list says 0, and the Room in front of the message has a capacity of 0.
 XBUFFER_INLINE std::byte* content_with_room(const Space& space, const Handle& handle) noexcept {
+    const std::uint32_t size = handle.size;   // before all else: then a loop can keep it in a register
     std::byte* content;
     if (std::rotr(std::uint32_t{handle.at}, 3) < static_cast<std::uint32_t>(space.windows.room_first)) [[likely]] {
         content = space.windows.first + handle.at;
@@ -165,7 +166,7 @@ XBUFFER_INLINE std::byte* content_with_room(const Space& space, const Handle& ha
         }
         content = space.windows.last + there;
     }
-    return handle.size < room_at(content).capacity ? content : nullptr;
+    return size < room_at(content).capacity ? content : nullptr;
 }
 
 // ---------------------------------------------------------------- blocks
