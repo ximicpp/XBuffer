@@ -562,14 +562,13 @@ everything that moves records. It is behind where a loop does nothing but follow
 addition that a distance does not need, some tenths of a nanosecond. A cell where that is all of the difference will stay above
 its limit and is for the owner to decide, with the number.
 
-C# has to be at least as fast as C# on `rewrite/core` in every cell of [Bench.cs](../csharp/tests/bench/Bench.cs), and as this
-branch's numbers of the prototype say: 0.75 to 0.85 for receiving and reading, 0.65 to 0.75 for filling and sending 20 units.
-So far, with 20 / 1,000 units, the best of ten runs on the cloud machine:
+C# has to be at least as fast as C# on `rewrite/core` in every cell of [Bench.cs](../csharp/tests/bench/Bench.cs). So far, with
+20 / 1,000 units, the best of ten runs on the cloud machine:
 
 | C#, against C# on `rewrite/core` | 20 units | 1,000 units |
 | --- | --- | --- |
-| receive, read all | 1.02 | 0.99 |
-| receive with the full check, read all | 1.01 | 0.97 |
+| receive, read all | 0.98 | 0.95 |
+| receive with the full check, read all | 1.00 | 0.94 |
 | receive, change one number, send | 1.00 | 0.97 |
 | receive, rename every tenth, send | 0.63 | 0.94 |
 | fill, send | 0.59 | 0.70 |
@@ -578,7 +577,8 @@ So far, with 20 / 1,000 units, the best of ten runs on the cloud machine:
 | add a number to a list | 0.70 | |
 | find a key in a map of 1,000 | 1.02 | |
 
-No cell is slower by more than the noise, but receiving and reading is not yet where the prototype is.
+The prototype had 0.77 and 0.84 for receiving and reading, but its units were 28 bytes long and those of the library 36, with the
+bytes that they keep for later versions. With the same units it has 0.90 and 0.89.
 
 Judge a change by its instructions first and by its time in many places second: this machine has minutes in which everything
 takes 1.3 times as long. Public numbers come from an Apple M4 only.

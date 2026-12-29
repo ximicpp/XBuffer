@@ -88,6 +88,17 @@ internal static class Use {
         k.lines.Insert(1, k.lines[0].Utf8);
         k.lines[2].Append(k.lines[0].Utf8.Slice(4));
         Test.Require(k.lines[1].ToString() == Long && k.lines[2].ToString() == "x" + Long.Substring(4), "texts");
+        int lengths = 0;
+        foreach (var line in k.lines) {
+            lengths += line.Length;
+            if (k.lines.Count < 40) k.lines.Add("ten bytes!");
+        }
+        Test.Require(k.lines.Count == 40 && lengths == 2 * Long.Length + Long.Length - 3 + 37 * 10, "a loop over texts that grows");
+        foreach (var line in k.lines) {
+            if (k.lines.Count > 3) k.lines.RemoveRange(3, k.lines.Count - 3);
+            ++lengths;
+        }
+        Test.Require(k.lines.Count == 3 && lengths == 3 * Long.Length - 3 + 370 + 3, "a loop over texts that shrinks");
         var item = k.items.Add();
         Test.Require(item.count == 1 && !item.price.HasValue, "the start of an element");
         item.price.Set(7);

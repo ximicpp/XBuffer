@@ -88,8 +88,8 @@ namespace XBufferNet {
         [MethodImpl(XT.Inline)]
         internal static ReadOnlySpan<byte> Text(XCtl* c, byte* handle) {
             uint at = ((XHandle*)handle)->at;
-            return (at & 2) != 0 ? new ReadOnlySpan<byte>(handle + 1, (int)(at >> 2 & 63))
-                                 : new ReadOnlySpan<byte>(Content(c, at), (int)((XHandle*)handle)->size);
+            return (at & 2) != 0 ? MemoryMarshal.CreateReadOnlySpan(ref handle[1], (int)(at >> 2 & 63))
+                                 : MemoryMarshal.CreateReadOnlySpan(ref *Content(c, at), (int)((XHandle*)handle)->size);
         }
 
         // The control block of a disposed buffer, and that of views that name nothing. Neither is known to the library.
