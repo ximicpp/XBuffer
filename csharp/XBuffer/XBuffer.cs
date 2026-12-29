@@ -6,8 +6,8 @@ namespace XBufferNet {
     // One message of type R in native memory, which the program reads and changes through Root and sends without a serialization
     // step. It has the same memory as XBuffer<R> in C++, and both languages can work on one message: Address and Attach.
     //
-    // References, views and spans end when the buffer is sent or received into (all calls below but Pack and the sizes), and those of
-    // an element when its list or map grows or changes in front of it. A view that has ended throws; a `ref` or a Span is not looked
+    // References, views and spans end when the buffer is sent or received into, and before and after a transaction (all calls below but
+    // Pack and the sizes), and those of an element when its list or map grows or changes in front of it. A view that has ended throws; a `ref` or a Span is not looked
     // at again. docs/CSHARP.md
     //
     // One thread at a time may change a buffer; while nobody does, any number may read it. Dispose frees the memory; there is no
@@ -68,6 +68,7 @@ namespace XBufferNet {
             XLeak.Disposed(leak);
         }
 
+        internal bool Watched => watched;
         internal XCtl* Live {
             [MethodImpl(XT.Inline)]
             get {
@@ -150,6 +151,46 @@ namespace XBufferNet {
         public void Tidy() {
             XError error = Native.xc_tidy(Live);
             if (error != XError.OverLimit) Done(error);
+        }
+
+        // ---- transactions
+
+        // What `change` does to the content counts as a whole or not at all: it is undone if `change` returns false, which is the
+        // result then, or throws, or if the message has become larger than the limit. Nothing has to be named. A static function
+        // with a state (a tuple, a span) makes no garbage. The views from before end, and so do those that `change` had.
+        public bool Transact(Func<R, bool> change) => IsKept(TryTransact(change));
+        public bool Transact<S>(S state, Func<R, S, bool> change) where S : allows ref struct => IsKept(TryTransact(state, change));
+        // Ok, Refused (by `change`), OverLimit, NoMemory; or Busy inside a transaction of this buffer, and then `change` is not called.
+        public XError TryTransact(Func<R, bool> change) => Transact(null, change);
+        public XError TryTransact<S>(S state, Func<R, S, bool> change) where S : allows ref struct => Transact(null, state, change);
+
+        internal static bool IsKept(XError error) {
+            if (error == XError.Refused) return false;
+            Done(error);
+            return true;
+        }
+        internal XError Transact(void* sender, Func<R, bool> change) {
+            ArgumentNullException.ThrowIfNull(change);
+            return Transact(sender, change, static (root, change) => change(root));
+        }
+        [SkipLocalsInit]
+        internal XError Transact<S>(void* sender, S state, Func<R, S, bool> change) where S : allows ref struct {
+            ArgumentNullException.ThrowIfNull(change);
+            ulong* memory = stackalloc ulong[Native.Transaction / sizeof(ulong)];
+            XSaved saved;
+            XError error = Native.xc_begin_transaction(Live, sender, memory, &saved);
+            if (error != XError.Ok) return error;
+            saved.c = control;
+            saved.before = XSaved.last;
+            XSaved.last = &saved;
+            bool keep = false;
+            try {
+                keep = change(Root, state);
+            } finally {
+                XSaved.last = saved.before;
+                error = Native.xc_end_transaction(memory, keep ? 1u : 0u);
+            }
+            return error;
         }
 
         // ---- the whole content

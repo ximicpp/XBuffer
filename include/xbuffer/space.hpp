@@ -110,9 +110,9 @@ inline constexpr std::uint32_t FOLLOWS = 8;    // the content came with apply() 
                                                // next frame changes the bytes where the sender has them
 
 // Two libraries can change one message only if they have this number in common. The lowest byte is raised with every change of
-// Space, of a class that it points to, or of the bytes of a message. With AddressSanitizer the number is another one: code
-// without it does not know that dead blocks are poisoned.
-inline constexpr std::uint64_t SHARED_VERSION = 1 | std::uint64_t{sizeof(Space)} << 8 | std::uint64_t{XBUFFER_POISON} << 32;
+// Space, of SharedSpace in ext/share.hpp, of a class that they point to, or of the bytes of a message. With AddressSanitizer the
+// number is another one: code without it does not know that dead blocks are poisoned.
+inline constexpr std::uint64_t SHARED_VERSION = 2 | std::uint64_t{sizeof(Space)} << 8 | std::uint64_t{XBUFFER_POISON} << 32;
 
 // ---------------------------------------------------------------- where things are
 

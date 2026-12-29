@@ -462,7 +462,8 @@ measured, also with place and length. What gives back or shortens a block, or wr
 `stamp` itself; none of it is in the way of a push or a read.
 
 While a transaction is open, the slow way saves the lines of 64 bytes that the asked bytes lie in, each the first time and no
-further than its piece of memory: the field, the whole element for a `ref T`, all elements for a `Span`. So **C# has
+further than its piece of memory: the field, the whole element for a `ref T`, all elements for a `Span`. After that C# sees in a
+map of these lines that it need not call: 3 ns for such an access, 10 ns and more for the first one. So **C# has
 transactions without declaring anything**, which `rewrite/core` does not have:
 
 ```csharp
@@ -576,6 +577,11 @@ C# has to be at least as fast as C# on `rewrite/core` in every cell of [Bench.cs
 | remove a unit, add one with a long name | 1.05 | 1.04 |
 | add a number to a list | 0.70 | |
 | find a key in a map of 1,000 | 1.02 | |
+| change one number, make and apply the delta | 0.89 | 0.92 |
+| change 3% of the units, make and apply the delta | 0.92 | 0.94 |
+
+A transaction that changes one number takes 75 ns with 20 units and with 1,000. If it is one of the sender, making and applying the
+delta of 1,000 units takes 250 ns with it, and 1,500 ns without.
 
 The prototype had 0.77 and 0.84 for receiving and reading, but its units were 28 bytes long and those of the library 36, with the
 bytes that they keep for later versions. With the same units it has 0.90 and 0.89.
@@ -644,11 +650,12 @@ early, since part 5 needs it.
   change one world, no cell slower than C# on `rewrite/core` ("rename every tenth" and "add an int" are the close ones).
 - Built so far: the C interface, [xbuffer_core.h](../csharp/native/xbuffer_core.h), with `ext/untyped.hpp`, which makes the tables
   of types that a program describes at run time; `ext/share.hpp` and `from()`. `test_native_core` makes the same random changes
-  through it and through `XBuffer<T>`. The C# library, its generator and `docs/CSHARP.md`, without deltas and transactions. The
-  tests make the same changes in C#, in C++ and in turn from both on one message; checks.yml also runs them with C++ code from a
-  debug build. A buffer with `XChecks` has a ledger too, which finds what a `ref` writes after its end. The example is
-  [examples/shared](../csharp/examples/shared). Section 11 has the numbers. For them the walks along the tables that pack and check
-  a message, which C++ uses too, got a loop of their own for texts and for records with a name.
+  through it and through `XBuffer<T>`. The C# library, its generator and `docs/CSHARP.md`. The tests make the same changes in C#,
+  in C++ and in turn from both on one message, also in transactions of either side, and each side follows the deltas of the other;
+  checks.yml also runs them with C++ code from a debug build. A buffer with `XChecks` has a ledger too, which finds what a `ref`
+  writes after its end. The example is [examples/shared](../csharp/examples/shared). Section 11 has the numbers. For them the
+  walks along the tables that pack and check a message, which C++ uses too, got a loop of their own for texts and for records with
+  a name. Transactions and deltas are those of part 4 behind the C interface. Open: the frozen samples of part 2 in C#.
 
 **Part 4, transactions, deltas and the other extensions.** Section 10, C++ first, then in C# together with part 3. Handshake,
 evolution, fixed messages and reflection are a first small pull request.

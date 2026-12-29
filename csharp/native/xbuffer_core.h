@@ -36,7 +36,7 @@ extern "C" {
 #endif
 
 // Raised with every change of this file. The version on rewrite/core counts from 1.
-#define XC_INTERFACE 64u
+#define XC_INTERFACE 65u
 
 // XC_INTERFACE in the upper half, then the version of the library as 0xMMmmpp.
 XC_API uint64_t XC_CALL xc_abi(void);
@@ -160,6 +160,50 @@ XC_API uint32_t XC_CALL xc_hello(const XMessage* const* messages, uint32_t count
 // different[i] becomes 1 if the two ends cannot exchange messages[i], else 0.
 XC_API uint32_t XC_CALL xc_check_hello(const XMessage* const* messages, uint32_t count, const void* hello, uint32_t bytes,
                                        uint8_t* different);
+
+// ---- transactions and deltas -----------------------------------------------
+
+typedef struct XSender XSender;
+
+// What xc_look() has saved in a transaction. A place at `first` + offset needs no other call if offset >= `bytes`, because it is
+// new, or if the bit offset / 64 is set for all of its bytes.
+typedef struct XSaved {
+    const uint64_t* lines;  // null: always call it
+    uint32_t bytes;
+} XSaved;
+// Everything that anybody changes in the message from now on is undone by xc_end_transaction() if `keep` is 0. Nothing has to be
+// named: xc_look() saves what a view gives out. `memory`: XC_TRANSACTION bytes, which are in use and must not move until the end.
+// `sender` is null or the one whose xc_next() sends this message: that compares then only what was given out or changed. If the
+// result is not ok (busy, no_memory), there is no transaction and nothing to end. Both are calls of rule 1.
+#define XC_TRANSACTION 1792u
+XC_API uint32_t XC_CALL xc_begin_transaction(XCtl* c, XSender* sender, void* memory, XSaved* saved);
+// refused, if `keep` is 0. With over_limit and no_memory everything is undone as well.
+XC_API uint32_t XC_CALL xc_end_transaction(void* memory, uint32_t keep);
+
+// Sends what has changed in a message since the last frame, to receivers that trust the sender. xbuffer/ext/delta.hpp
+typedef struct XFrame {
+    const uint8_t* start;   // valid until the next call for this sender
+    uint32_t bytes;
+    uint8_t whole;          // it starts from nothing
+    uint8_t empty;          // it carries no change: sending it is optional
+} XFrame;
+XC_API XSender* XC_CALL xc_new_sender(void);   // null: no memory
+XC_API uint32_t XC_CALL xc_free_sender(XSender* sender);   // busy: inside a transaction that was opened with it
+// A call of rule 1. With over_limit the frame is there too, and it counts: send it, or call xc_restart(). With other results
+// nothing is lost.
+XC_API uint32_t XC_CALL xc_next(XSender* sender, XCtl* c, XFrame* frame);
+// The content as of the last xc_next(), for a receiver that joins. need_whole: there was none, or none since xc_restart().
+XC_API uint32_t XC_CALL xc_whole(XSender* sender, XFrame* frame);
+XC_API void XC_CALL xc_restart(XSender* sender);   // the next frame is whole
+
+// What the receiver of these frames remembers. All zeros in the beginning.
+typedef struct XStream {
+    uint64_t id, base, hash;
+    uint32_t next, used;
+} XStream;
+// A call of rule 1. If the result is not ok, the message is as before. `checks`: 1 to end the program if the
+// message was written to since the last frame, which only programs in development should pay for.
+XC_API uint32_t XC_CALL xc_apply(XCtl* c, XStream* stream, const void* frame, uint32_t bytes, uint32_t limit, uint32_t checks);
 
 // ---- content ---------------------------------------------------------------
 // `handle` is a container of this type, at its place in the message. Indexes are the caller's to check. What an argument leads

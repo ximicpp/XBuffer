@@ -10,12 +10,14 @@ using XBufferNet;
 internal static class Program {
     static int Main(string[] args) {
         if (args.Length == 1 && args[0] == EndedReference) return WriteThroughEndedReference();
+        if (args.Length == 1 && args[0] == WrittenReceiver) return WriteIntoReceiver();
         int seeds = args.Length > 0 ? int.Parse(args[0], CultureInfo.InvariantCulture) : 200;
         int damaged = args.Length > 1 ? int.Parse(args[1], CultureInfo.InvariantCulture) : 100000;
         try {
             Messages();
             Use.Run();
-            EndedReferenceIsFound();
+            IsFound(EndedReference, "through a reference that had ended");
+            IsFound(WrittenReceiver, "into a buffer that receives deltas");
             foreach (bool checks in new[] { false, true }) {
                 XChecks.Enabled = checks;
                 Differential.Run(seeds / 2, 400);
@@ -53,16 +55,30 @@ internal static class Program {
         _ = buffer.Borrow();
         return 0;
     }
-    static void EndedReferenceIsFound() {
+    // The same for a program that writes where only frames may.
+    const string WrittenReceiver = "written-receiver";
+    static int WriteIntoReceiver() {
+        XChecks.Enabled = true;
+        using var source = new XBuffer<Tick>();
+        using var target = new XBuffer<Tick>();
+        using var sender = new XDeltaSender<Tick>();
+        var receiver = new XDeltaReceiver<Tick>();
+        for (int round = 0; round < 2; ++round) {
+            if (receiver.Apply(target, sender.Next(source).Bytes, 1000) != XError.Ok) return 0;
+            target.Root.frame = 7;
+        }
+        return 0;
+    }
+    static void IsFound(string mistake, string message) {
         string program = Environment.ProcessPath, assembly = Environment.GetCommandLineArgs()[0];
         var start = new ProcessStartInfo(program) { RedirectStandardError = true };
         if (Path.GetFileNameWithoutExtension(program) == "dotnet") start.ArgumentList.Add(assembly);
-        start.ArgumentList.Add(EndedReference);
+        start.ArgumentList.Add(mistake);
         using var other = Process.Start(start);
         string said = other.StandardError.ReadToEnd();
         other.WaitForExit();
-        Test.Doing = "a `ref` that has ended";
-        Test.Require(other.ExitCode != 0 && said.Contains("through a reference that had ended"), said);
-        Console.WriteLine("ok  a `ref` that has ended");
+        Test.Doing = mistake;
+        Test.Require(other.ExitCode != 0 && said.Contains(message), said);
+        Console.WriteLine("ok  XChecks and: " + mistake);
     }
 }

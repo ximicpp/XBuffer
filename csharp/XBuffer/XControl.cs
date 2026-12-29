@@ -51,7 +51,10 @@ namespace XBufferNet {
         internal static uint Now(XCtl* c, byte* place, int bytes) => c->stamp != 0 ? c->stamp : Look(c, place, c->current, bytes);
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        internal static uint Look(XCtl* c, byte* place, uint number, int bytes) {
+        internal static uint Look(XCtl* c, byte* place, uint number, int bytes) =>
+            XSaved.Has(c, place, number, bytes) ? number : LookThere(c, place, number, bytes);
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static uint LookThere(XCtl* c, byte* place, uint number, int bytes) {
             uint why = 0;
             uint now = c->enter != Gone ? Native.xc_look(c, place, (uint)bytes, number, &why) : 0;
             if (now != 0) return now;
@@ -99,6 +102,27 @@ namespace XBufferNet {
             c->stamp = c->current = 1;
             c->enter = Gone;
             return c;
+        }
+    }
+
+    // What xc_look() has saved in the transactions that this thread has open.
+    [StructLayout(LayoutKind.Sequential)]
+    internal unsafe struct XSaved {
+        ulong* lines;       // a bit for each 64 bytes, or null
+        uint bytes;         // of the message before the transaction
+        // The fields from here on are not in xbuffer_core.h.
+        internal XCtl* c;
+        internal XSaved* before;
+
+        [ThreadStatic] internal static XSaved* last;
+
+        [MethodImpl(XT.Inline)]
+        internal static bool Has(XCtl* c, byte* place, uint number, int bytes) {
+            XSaved* saved = last;
+            if (saved == null || saved->c != c || number != c->current || saved->lines == null) return false;
+            nuint offset = (nuint)(place - c->first);
+            return offset >= saved->bytes ||        // new
+                   (offset & 63) + (uint)bytes <= 64 && (saved->lines[offset >> 12] >> (int)(offset >> 6) & 1) != 0;
         }
     }
 

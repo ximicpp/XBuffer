@@ -20,6 +20,9 @@ twice. Each access compares the number of the view with `stamp` there: a call th
 `XChecks` or a transaction has to see each access, it is 0 and every access goes through `XCtl.Look()`. Control blocks are never
 given back to the system, so a view of a disposed buffer still finds its own.
 
+In a transaction `xc_look()` saves the lines of 64 bytes that a view gives out, each of them once, and `XSaved` tells C# which
+ones, so that only the first access to a line calls it. The containers save what they change by themselves.
+
 ## Tests
 
 ```sh
@@ -28,11 +31,11 @@ dotnet run --project csharp/tests/Tests.csproj -c Release      # against the C++
 dotnet run --project csharp/tests/bench -c Release             # time and garbage, beside MemoryPack
 ```
 
-The tests make the same random changes in C#, in C++, and in turn from both sides on one message, and compare the images and the
-messages byte by byte; `Tests SEEDS DAMAGED` says how many. CTest covers the generator (`test_csharp_generator`; `--write` updates
+The tests make the same random changes in C#, in C++, and in turn from both sides on one message, some of them in transactions,
+and compare the images, the messages and the deltas byte by byte; `Tests SEEDS DAMAGED` says how many. CTest covers the generator (`test_csharp_generator`; `--write` updates
 the committed files) and the native library (`test_native_core`).
 
-Not back yet on this branch: the deltas, and the frozen messages of the format (`tests/Samples.cs`).
+Not back yet on this branch: the frozen messages of the format (`tests/Samples.cs`).
 
 For NativeAOT, publish a project of your own with `<PublishAot>true</PublishAot>` and the items of `tests/Tests.csproj`;
 `-p:PublishAot=true` on the command line does not work.

@@ -4,8 +4,10 @@
 #include "../messages.hpp"
 
 #include <xbuffer/debug.hpp>
+#include <xbuffer/ext/delta.hpp>
 #include <xbuffer/ext/handshake.hpp>
 #include <xbuffer/ext/share.hpp>
+#include <xbuffer/ext/transact.hpp>
 #include <xbuffer/xbuffer.hpp>
 
 #include <algorithm>
@@ -13,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -36,6 +39,11 @@ struct Peer {
     xbuffer::XShared<Kitchen> own;
     XBuffer<Kitchen>* buffer;
     std::string packed;
+    std::optional<xbuffer::image::Transaction> transaction;
+    xbuffer::XDeltaSender<Kitchen> sender;
+    std::string frame;
+    XBuffer<Kitchen> follower;   // of the buffer in C#
+    xbuffer::XDeltaReceiver<Kitchen> receiver;
 };
 
 namespace {
@@ -431,10 +439,36 @@ PEER_API const void* PEER_CALL peer_pack(Peer* p, std::int32_t* bytes, std::int3
     *bytes = static_cast<std::int32_t>(p->packed.size());
     return p->packed.data();
 }
-PEER_API std::uint64_t PEER_CALL peer_digest(const Peer* p) {
-    Digest digest{*p->buffer};
-    digest.add(*std::as_const(*p->buffer));
+PEER_API std::uint64_t PEER_CALL peer_digest(const Peer* p, std::int32_t follower) {
+    const XBuffer<Kitchen>& buffer = follower != 0 ? p->follower : *p->buffer;
+    Digest digest{buffer};
+    digest.add(*buffer);
     return digest.hash;
+}
+// What xbuffer::transact() does, for changes that come in several calls. Without a transaction there is nothing to end.
+PEER_API std::int32_t PEER_CALL peer_begin(Peer* p) {
+    p->transaction.emplace(xbuffer::image::space_of(*p->buffer));
+    if (p->transaction->root() != nullptr) {
+        return 0;
+    }
+    const std::int32_t why = code(p->transaction->commit());
+    p->transaction.reset();
+    return why;
+}
+PEER_API std::int32_t PEER_CALL peer_end(Peer* p, std::int32_t keep) {
+    const std::int32_t result = code(keep != 0 ? p->transaction->commit() : p->transaction->refuse());
+    p->transaction.reset();
+    return result;
+}
+// The next delta of the buffer; and one of C# for the follower.
+PEER_API const void* PEER_CALL peer_next(Peer* p, std::int32_t* bytes, std::int32_t* error) {
+    p->frame.clear();
+    *error = code(p->sender.next(*p->buffer, p->frame).status());
+    *bytes = static_cast<std::int32_t>(p->frame.size());
+    return p->frame.data();
+}
+PEER_API std::int32_t PEER_CALL peer_apply(Peer* p, const void* frame, std::int32_t bytes) {
+    return code(p->receiver.apply(p->follower, XBytes(static_cast<const std::byte*>(frame), static_cast<std::size_t>(bytes)), 1 << 26));
 }
 PEER_API std::int32_t PEER_CALL peer_load(Peer* p, std::int32_t trusted, std::int32_t in_place, const void* message,
                                           std::int32_t bytes) {
