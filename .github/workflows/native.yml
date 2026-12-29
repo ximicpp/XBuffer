@@ -11,7 +11,7 @@ name: Native libraries
 on:
   pull_request:
     branches: [ main ]
-    paths: [ 'csharp/native/**', 'include/xbuffer/ext/untyped*.hpp', 'csharp/tests/native/**', 'csharp/XBuffer/XBuffer.csproj', '.github/workflows/native.yml' ]
+    paths: [ 'csharp/native/**', 'include/xbuffer/ext/untyped*.hpp', 'include/xbuffer/ext/share.hpp', 'csharp/tests/native/**', 'csharp/XBuffer/XBuffer.csproj', '.github/workflows/native.yml' ]
   workflow_dispatch:
 
 permissions:
@@ -47,7 +47,7 @@ jobs:
       - name: Test on Ubuntu 22.04
         run: >
           docker run --rm -v "$PWD:$PWD:ro" -w "$PWD" ubuntu:22.04
-          build/bin/test_native_core
+          sh -c "build/bin/test_native_core && build/bin/test_share"
       - uses: actions/setup-dotnet@v5
         with: { dotnet-version: 11.0.x }
       - name: Test from C#
@@ -134,8 +134,10 @@ jobs:
       - name: Test the code for phones
         run: |
           sudo apt-get update -q && sudo apt-get install -yq qemu-user-static
-          qemu-aarch64-static build/static-arm64-v8a/bin/test_native_core
-          qemu-arm-static build/static-armeabi-v7a/bin/test_native_core
+          for test in test_native_core test_share; do
+            qemu-aarch64-static build/static-arm64-v8a/bin/$test
+            qemu-arm-static build/static-armeabi-v7a/bin/$test
+          done
       - name: Load and test it in an emulator with 16 KB pages
         run: |
           sudo chmod 666 /dev/kvm
@@ -151,8 +153,8 @@ jobs:
           timeout 300 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done' ||
             { tail -n 30 emulator.log; df -h; exit 1; }
           adb shell getconf PAGE_SIZE
-          adb push build/x86_64/bin/test_native_core out/x86_64/libxbuffer_core.so /data/local/tmp/
-          adb shell 'cd /data/local/tmp && LD_LIBRARY_PATH=. ./test_native_core'
+          adb push build/x86_64/bin/test_native_core build/x86_64/bin/test_share out/x86_64/libxbuffer_core.so /data/local/tmp/
+          adb shell 'cd /data/local/tmp && export LD_LIBRARY_PATH=. && ./test_native_core && ./test_share'
           adb emu kill
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with: { name: native-android, path: out, if-no-files-found: error }
@@ -174,6 +176,7 @@ jobs:
         run: |
           ctest --test-dir build --output-on-failure --no-tests=error
           arch -x86_64 build/bin/test_native_core
+          arch -x86_64 build/bin/test_share
           dotnet run --project csharp/tests/Tests.csproj -c Release
       - name: Build for iOS, and test in the simulator
         run: |

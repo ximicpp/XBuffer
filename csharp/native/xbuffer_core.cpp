@@ -123,9 +123,21 @@ XBUFFER_NOINLINE void tell(XCtl* c) noexcept {
     c->untold = 0;
     if (c->writing != 0) {
         if (c->shared != nullptr) {
-            core_of(c).visit.begin(*shared_in(c));
+            core_of(c).visit.begin(*shared_in(c), true);
         }
-        static_cast<void>(begin(core_of(c).scope, buffer_in(c)));   // cannot fail: there is memory, and no scope
+        Scope& scope = core_of(c).scope;
+        static_cast<void>(begin(scope, buffer_in(c)));   // cannot fail: there is memory, and no scope
+#if defined(XBUFFER_CORE_STATIC)
+        // The C++ program can have the same list. What it has opened since this edit began ends first, and must not take this
+        // scope off the list then: so it goes to the end.
+        if (Scope* last = std::exchange(scope.outer, nullptr); last != nullptr) {
+            current_scope() = last;
+            while (last->outer != nullptr) {
+                last = last->outer;
+            }
+            last->outer = &scope;
+        }
+#endif
     } else {
         buffer_in(c).change = next_change();
     }
@@ -150,7 +162,7 @@ void next_version(XCtl* c) noexcept {
 XBUFFER_NOINLINE void look_at_owner(XCtl* c) noexcept {
     const Shared& shared = *shared_in(c);
     core_of(c).seen = shared.buffer->change;
-    c->ask = shared.at_work != nullptr && shared.at_work != &current_scope();
+    c->ask = shared.at_work != nullptr && !shared.guest_at_work;
     if (c->ask != 0) {
         c->quiet = 0;
         c->sendable = 0;
@@ -184,7 +196,7 @@ std::uint32_t changed(XCtl* c, XErrc result = XErrc::ok) noexcept {
 template <class Call>
 XBUFFER_COLD auto during_cpp(XCtl* c, Call call) noexcept {
     Visit visit;
-    visit.begin(*shared_in(c));
+    visit.begin(*shared_in(c), true);
     c->ask = 0;
     const auto result = call();
     visit.end(*shared_in(c));
@@ -478,7 +490,7 @@ uint32_t XC_CALL xc_begin(XCtl* c) {
     Buffer& buffer = buffer_in(told(c));
     Core& core = core_of(c);
     if (c->shared != nullptr) {
-        core.visit.begin(*shared_in(c));
+        core.visit.begin(*shared_in(c), true);
         core.joined = !buffer.held && is_open(buffer);
     }
     const XErrc error = core.joined ? XErrc::ok : begin(core.scope, buffer);

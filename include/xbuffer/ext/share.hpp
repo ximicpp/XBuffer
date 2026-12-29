@@ -24,6 +24,7 @@ struct Shared {
     std::uint64_t layout = SHARED_LAYOUT;   // read before anything else
     Buffer* buffer = nullptr;
     Scope** at_work = nullptr;   // the open scopes of the side that changes the buffer now, in the thread that does it
+    bool guest_at_work = false;  // which side that is. If they are one library their lists are one too
     // The side that attached to the buffer, and what it wants to know: before the owner changes something or could, after
     // that, and before the buffer goes.
     void* guest = nullptr;
@@ -45,9 +46,11 @@ XBUFFER_INLINE bool is_listed(const Scope* first, const Scope* scope) noexcept {
 class Visit {
 public:
     Visit() noexcept {}
-    XBUFFER_INLINE void begin(Shared& shared) noexcept {
+    XBUFFER_INLINE void begin(Shared& shared, bool by_guest) noexcept {
         mBefore = shared.at_work;
+        mGuestBefore = shared.guest_at_work;
         shared.at_work = &current_scope();
+        shared.guest_at_work = by_guest;
         mLast = nullptr;
         if (mBefore != nullptr && *mBefore != nullptr && mBefore != shared.at_work) [[unlikely]] {
             join_lists(*mBefore);
@@ -58,6 +61,7 @@ public:
             part_lists();
         }
         shared.at_work = mBefore;
+        shared.guest_at_work = mGuestBefore;
     }
 
 private:
@@ -88,6 +92,7 @@ private:
     }
 
     Scope** mBefore;
+    bool mGuestBefore;
     Scope* mLast;    // of theirs that was not in our list. Null: there was none, and the others have no value
     Scope* mTheirs;
     Scope* mOurs;
@@ -101,7 +106,7 @@ public:
         if (shared.guest != nullptr) {
             shared.enters(shared.guest);
         }
-        mVisit.begin(shared);
+        mVisit.begin(shared, false);
     }
     OwnerVisit(const OwnerVisit&) = delete;
     OwnerVisit& operator=(const OwnerVisit&) = delete;
