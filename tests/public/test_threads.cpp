@@ -3,6 +3,8 @@
 // ThreadSanitizer sees more than the comparisons here.
 #include "verify.hpp"
 
+#include <xbuffer/ext/changes.hpp>
+
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>

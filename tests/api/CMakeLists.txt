@@ -145,7 +145,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_6
    AND NOT CMAKE_CXX_FLAGS MATCHES "fsanitize|coverage")
     set(extension_headers ${headers})
     list(FILTER extension_headers INCLUDE REGEX "/ext/")
-    list(REMOVE_ITEM extension_headers xbuffer/ext/csharp.hpp)   # in no program but the one that writes C# code
+    # These two are only in the programs that write C# and Python code.
+    list(REMOVE_ITEM extension_headers xbuffer/ext/csharp.hpp xbuffer/ext/python.hpp)
     set(programs calls.cpp ../../bench/core/operations.cpp ../../bench/core/characters.cpp ../../bench/core/small.cpp)
     foreach(name IN ITEMS api_core_alone api_core_extended)
         add_library(${name} OBJECT ${programs})
