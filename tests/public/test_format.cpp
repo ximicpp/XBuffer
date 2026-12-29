@@ -1,10 +1,11 @@
-// The library against tests/format, which is written from docs/FORMAT.md alone: the examples of that page, fixed messages and
-// hellos. Both sides write the same, read the same, and refuse the same damaged bytes. test_damaged_messages.cpp,
+// The library against tests/format, which is written from docs/FORMAT.md alone: the examples of that page, fixed messages,
+// hellos and the frames of deltas. Both sides write the same, read the same, and refuse the same damaged bytes. test_damaged_messages.cpp,
 // test_model.cpp and others do this for messages and images.
 #include "../format/frames.hpp"
 #include "samples.hpp"
 #include "verify.hpp"
 
+#include <xbuffer/ext/delta.hpp>
 #include <xbuffer/ext/fixed.hpp>
 #include <xbuffer/ext/handshake.hpp>
 
@@ -233,11 +234,191 @@ void fixed_messages() {
     fixed<Move2<Lib>>();
 }
 
+// ---------------------------------------------------------------- deltas
+
+using Answer = checker::DeltaReader::Answer;
+XErrc code(Answer answer) {
+    return answer == Answer::ok ? XErrc::ok : answer == Answer::damaged ? XErrc::damaged
+                                          : answer == Answer::wrong_type ? XErrc::wrong_type : XErrc::need_whole;
+}
+
+// Frames for the message of the example, one after the other, without the first 12 bytes. Its block 0 has the header, the root and
+// the value 1 of the path; block 1 has the path from byte 72 on, the keys, the values and the long note.
+struct ByHand {
+    const char* what;
+    int flags;
+    const char* bytes;
+    XErrc answer;
+};
+const ByHand FRAMES[] = {
+    {"the example of the page: the second number of the path becomes 0x0405", 4, "01 02 02 0c 05 04", XErrc::ok},
+    {"nothing", 0, "02", XErrc::ok},
+    {"nothing, and a flag that says nothing without a size", 8, "02", XErrc::ok},
+    {"nothing, but something follows", 0, "02 00", XErrc::damaged},
+    {"nothing, after a frame that is missing", 0, "03", XErrc::need_whole},
+    {"a frame that came before", 4, "01 02 02 0c 05 04", XErrc::need_whole},
+    {"a flag that no version has", 16, "02", XErrc::wrong_type},
+    {"a whole frame without a size", 5, "00 fd 60 45 5c 8e 5e d7 a6 02 02 0c 05 04", XErrc::damaged},
+    {"numbers of 5 bytes", 4, "82 80 80 80 00 82 80 80 80 00 02 0c 06 04", XErrc::ok},
+    {"a number of 6 bytes", 4, "83 80 80 80 80 00 02 02 0c 06 04", XErrc::damaged},
+    {"a number that is too large", 4, "83 80 80 80 10 02 02 0c 06 04", XErrc::damaged},
+    {"the largest number", 4, "03 ff ff ff ff 0f 02 0c 06 04", XErrc::damaged},
+    {"no blocks, but the flag", 4, "03", XErrc::damaged},
+    {"a mask without bytes", 4, "03 02 02 00", XErrc::ok},
+    {"a whole word", 4, "04 02 02 ff 01 00 07 04 00 03 00 00", XErrc::ok},
+    {"a byte of it is missing", 4, "05 02 02 ff 01 00 07 04 00 03 00", XErrc::damaged},
+    {"one byte too many", 4, "05 02 02 04 07 00", XErrc::damaged},
+    {"two blocks: the id becomes 8", 4, "05 01 10 01 08 00 02 04 07", XErrc::ok},
+    {"a block that is missing", 4, "06 01 10 01 09", XErrc::damaged},
+    {"two words: all masks come first", 4, "06 02 06 0c 01 07 04 01", XErrc::ok},
+    {"bytes 16 to 23, which are 0", 4, "07 00 04 01 00", XErrc::ok},
+    {"bytes 8 to 15", 4, "08 00 02 01 ca", XErrc::damaged},
+    {"bytes 0 to 7", 4, "08 00 01 80 01", XErrc::damaged},
+    {"the last word", 4, "08 02 80 80 00", XErrc::ok},
+    {"a word behind it", 4, "09 04 01 01 00", XErrc::damaged},
+    {"all of block 1", 4, "09 02 00 01 00 00 00 00 00 00 00 01 00 07 04 00 03 00 00 01 02 00 00 00 00 00 00 16 73 68 6f 72 74 00 00 "
+        "69 00 00 00 13 00 00 00 61 20 6e 6f 74 65 20 74 68 61 74 20 69 73 20 6c 6f 6e 67 00 00 00 00 00", XErrc::ok},
+    {"nearly all of it", 4, "0a 02 00 01 00 00 00 00 00 00 00 01 00 07 04 00 03 00 00 01 02 00 00 00 00 00 00 16 73 68 6f 72 74 00 "
+        "00 69 00 00 00 13 00 00 00 61 20 6e 6f 74 65 20 74 68 61 74 20 69 73 20 6c 6f 6e 67 00 00 00 00", XErrc::damaged},
+    {"all of block 0", 4, "0a 00 00 58 4f 01 01 80 00 00 00 fd 60 45 5c 8e 5e d7 a6 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 "
+        "08 00 00 00 0e 41 64 61 00 00 00 00 49 00 00 00 03 00 00 00 51 00 00 00 02 00 00 00 09 00 00 00", XErrc::damaged},
+    {"a larger image", 2, "0a 14", XErrc::ok},
+    {"the size that it has", 10, "0b 14", XErrc::ok},
+    {"a word that is new", 6, "0c 15 04 10 ff 00 00 00 00 00 00 00 00", XErrc::ok},
+    {"a word behind the new end", 4, "0d 04 20 01 00", XErrc::damaged},
+    {"all of the last block, which is shorter", 4, "0d 04 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 "
+        "00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00", XErrc::damaged},
+    {"the size from before", 10, "0d 10", XErrc::ok},
+    {"no room for the record", 2, "0e 08", XErrc::damaged},
+    {"a size that is too large", 2, "0e 80 80 80 80 01", XErrc::over_limit},
+};
+
+void the_example() {
+    const checker::Message type = checker::parse(UNIT);
+    const checker::u64 fingerprint = checker::fingerprint(type);
+    const std::string start = bytes_of("58 44 01 04 a1 31 40 3f 59 2a 29 b6");
+    // A whole frame with the message, as two blocks: the words 0 and 1 of the first one are not in it.
+    std::string whole = start + '\0';
+    checker::append_number(whole, fingerprint, 8);
+    whole += '\x10';
+    whole += bytes_of("01 fc ff ff ff ff ff ff") + UNIT_MESSAGE.substr(16, 48) + bytes_of("00 00") + UNIT_MESSAGE.substr(64);
+    whole[3] = 15;
+    checker::DeltaReader reader(type, fingerprint);
+    EXPECT(reader.apply(whole) == Answer::ok && reader.image() == UNIT_MESSAGE);
+    lib::XBuffer<example::Unit> buffer;
+    lib::XDeltaReceiver<example::Unit> receiver;
+    EXPECT(receiver.apply(buffer, whole, checker::MAX_USED) && test::packed(buffer) == UNIT_MESSAGE);
+    for (const ByHand& frame : FRAMES) {
+        test::gWhere = frame.what;
+        std::string bytes = start + bytes_of(frame.bytes);
+        bytes[3] = static_cast<char>(frame.flags);
+        same_answer(receiver.apply(buffer, bytes, checker::MAX_USED).code(), frame.answer);
+        same_answer(code(reader.apply(bytes)), frame.answer == XErrc::over_limit ? XErrc::damaged : frame.answer);
+    }
+    test::gWhere.clear();
+    std::string message = UNIT_MESSAGE;
+    message[32] = 8;   // what these frames have changed: the id and the second number of the path
+    message[74] = 7;
+    message[75] = 4;
+    EXPECT(reader.image() == message && test::packed(buffer) == message);
+
+    // What the library writes for the example.
+    lib::XBuffer<example::Unit> unit;
+    lib::XDeltaSender<example::Unit> sender;
+    std::string frame;
+    EXPECT(lib::XReceiver<XLink::trusted>(UNIT_MESSAGE.size()).load(unit, UNIT_MESSAGE) && sender.next(unit, frame));
+    unit[unit->path][1] = 0x0405;
+    EXPECT(sender.next(unit, frame));
+    EXPECT(frame.size() == 18 && frame.substr(0, 4) == start.substr(0, 4) && frame.substr(12) == bytes_of(FRAMES[0].bytes));
+}
+
+// Two images from the same frames, for all that happens to a town.
+template <class In>
+void deltas(std::uint32_t seed) {
+    using T = Town<In>;
+    const checker::Message type = describe(NO_OBJECT<T>);
+    checker::DeltaReader reader(type, checker::fingerprint(type)), late = reader;
+    lib::XBuffer<T> town, received;
+    lib::XDeltaSender<T> sender;
+    lib::XDeltaReceiver<T> receiver;
+    std::mt19937 random(seed);
+    std::uint32_t step = 0;
+    std::string frame, whole;
+    EXPECT(sender.next(town, frame));
+    EXPECT(reader.apply(frame) == Answer::ok && receiver.apply(received, frame, test::LARGE_LIMIT));
+    for (std::uint32_t i = 0; i != 120; ++i) {
+        const std::uint32_t steps = random() % 4, numbers = random() % 4;
+        test::gWhere = "seed " + std::to_string(seed) + ", frame " + std::to_string(i);
+        if (i % 3 == 0) {   // next() looks only at the places that this has named
+            EXPECT(sender.transact(town, [&](const T& root, lib::XWriter& writer) {
+                writer[root.name] = std::string(i, 'n');
+                writer[root.log].push_back(i);
+                for (std::uint32_t k = 0; k != steps; ++k) {
+                    writer[writer[root.by_row][static_cast<std::int16_t>(random() % 60)]] = "row " + std::to_string(i);
+                }
+                writer[root.counts].erase(numbers);
+                return true;
+            }));
+        } else {
+            for (std::uint32_t k = 0; k != steps; ++k) {
+                change(town, *town, step++);
+            }
+            if (numbers == 0) {
+                for (auto&& entry : town[town->counts]) {
+                    entry.second = -entry.second;
+                }
+            }
+            if (i % 40 == 38) {
+                town[town->by_text].clear();
+                town[town->parts].clear();
+            }
+        }
+        if (i % 50 == 49) {
+            sender.restart();
+        }
+        EXPECT(sender.next(town, frame));
+        if (i % 30 == 17) {   // small enough for this
+            damage(frame.size() < 1500 ? frame : frame.substr(0, 40), [&](const std::string& damaged) {
+                checker::DeltaReader reader_copy = reader;
+                lib::XBuffer<T> copy;
+                EXPECT(copy.copy_from(received));
+                lib::XDeltaReceiver<T> receiver_copy = receiver;
+                const XErrc got = receiver_copy.apply(copy, damaged, checker::MAX_USED).code();
+                same_answer(got, code(reader_copy.apply(damaged)));
+            });
+            test::gWhere = "after damaged frames";
+        }
+        const auto send = [&] {
+            EXPECT(reader.apply(frame) == Answer::ok && receiver.apply(received, frame, test::LARGE_LIMIT));
+            same_answer(code(late.apply(frame)), i < 10 ? XErrc::need_whole : XErrc::ok);   // it has no frame yet
+        };
+        send();
+        const std::string image = test::borrowed(town);   // which can move everything
+        EXPECT(sender.next(town, frame));
+        send();
+        const checker::Image seen = checker::check_image(type, checker::fingerprint(type), reader.image(), test::IS_MARKED<T>);
+        EXPECT_THAT(seen.faults.empty(), seen.faults.empty() ? "" : seen.faults[0]);
+        EXPECT(seen.content == test::content_in(town) && test::content_in(received) == seen.content);
+        // borrow() of a debug build fills what has died since next() with its pattern, and that is not a change.
+        EXPECT(XBUFFER_DEBUG || reader.image() == image);
+        if (i % 25 == 9) {   // one that joins later
+            EXPECT(sender.whole(whole) && late.apply(whole) == Answer::ok);
+        }
+        EXPECT(i < 9 || late.image() == reader.image());
+    }
+    test::gWhere.clear();
+}
+
 }  // namespace
 
 int main() {
     messages();
     hellos();
     fixed_messages();
+    the_example();
+    for (std::uint32_t seed = 1; seed != 4; ++seed) {
+        deltas<Lib>(seed);
+        deltas<game::Marked>(seed);
+    }
     return test::finish("test_format");
 }
