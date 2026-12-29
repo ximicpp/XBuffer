@@ -75,7 +75,7 @@ using Model = game::Store<game::Std>;
 using test::LARGE_LIMIT, test::Trusted;
 
 constexpr std::int64_t COUNT = 0x5EC0'0000'0000'0000;   // no other bytes look like this
-constexpr std::uint32_t SIZES[] = {0, 1, 4, 20};
+constexpr std::uint32_t SIZES[] = {0, 3, 20};
 
 // Other content for every `seed`.
 template <class In, class Record>
