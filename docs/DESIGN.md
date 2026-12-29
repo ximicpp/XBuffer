@@ -609,6 +609,8 @@ early, since part 5 needs it.
 **Part 4, transactions, deltas and the other extensions.** Section 10, C++ first, then in C# together with part 3. Handshake,
 evolution, fixed messages and reflection are a first small pull request.
 - Done: their tests, the cells `transact.*` and `delta.*`.
+- Built so far: [handshake](../include/xbuffer/ext/handshake.hpp), evolution, reflection and
+  [fixed messages](../include/xbuffer/ext/fixed.hpp), which needed almost no change. Their tests are in `tests/extensions`.
 
 **Part 5, Python.** Section 8. `python/`, the second output of the generator, a test of the same random changes, the example.
 - Done: its tests; no file changed that C++ or C# programs compile, except the generator.

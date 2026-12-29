@@ -26,8 +26,10 @@ elseif(CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")
     target_compile_options(XBuffer_CORE INTERFACE /Zc:__cplusplus /permissive-)
 endif()
 
+xbuffer_header_target(handshake core)
 xbuffer_header_target(evolution core)
-set(XBUFFER_EXTENSIONS evolution reflection PARENT_SCOPE)   # those that work
+xbuffer_header_target(fixed core)
+set(XBUFFER_EXTENSIONS handshake evolution fixed reflection PARENT_SCOPE)   # those that work
 if(XBUFFER_HAS_REFLECTION)   # cmake/XBufferToolchain.cmake
     xbuffer_header_target(reflection core)
     target_compile_features(XBuffer_REFLECTION INTERFACE cxx_std_26)

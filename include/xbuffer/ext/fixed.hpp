@@ -7,7 +7,6 @@
 #include <xbuffer/receiver.hpp>
 #include <xbuffer/status.hpp>
 #include <xbuffer/type.hpp>
-#include <xbuffer/walk.hpp>
 
 #include <array>
 #include <bit>
@@ -37,8 +36,8 @@ template <class T>
 inline constexpr std::array<std::uint64_t, 2> FIXED_HEADER = std::bit_cast<std::array<std::uint64_t, 2>>(
     FixedHeader{{'X', 'F'}, FORMAT_VERSION, 0, static_cast<std::uint32_t>(sizeof(T)), fingerprint<T>()});
 
-// Shows the sink what is not free in the bytes of a value at offset `at`: padding(Gap) for the padding in its records, and
-// flag(Flag) for a bool or the state of an XOptional. All of it is one function in the end, with constants for the offsets.
+// Shows the sink what is not free in the bytes of a value at offset `at`: padding(offset, size) in its records, and flag(Flag)
+// for a bool or the state of an XOptional. All of it is one function in the end, with constants for the offsets.
 template <const Type& TYPE, class Sink>
 XBUFFER_INLINE void show_fixed(std::uint32_t at, Sink& sink) noexcept;
 
@@ -49,7 +48,7 @@ XBUFFER_INLINE void show_field(std::uint32_t at, Sink& sink) noexcept {
     constexpr std::uint32_t next = FIELD + 1 != RECORD.count ? RECORD.fields[FIELD + 1].offset : RECORD.size;
     show_fixed<*RECORD.fields[FIELD].type>(at + field.offset, sink);
     if constexpr (end != next) {
-        sink.padding({at + end, next - end});
+        sink.padding(at + end, next - end);
     }
 }
 template <const Type& RECORD, class Sink, std::uint32_t... FIELD>
@@ -75,14 +74,26 @@ XBUFFER_INLINE void show_fixed([[maybe_unused]] std::uint32_t at, [[maybe_unused
 }
 struct ClearPadding {
     std::byte* record;
-    XBUFFER_INLINE void padding(Gap gap) noexcept { std::memset(record + gap.offset, 0, gap.size); }
+    XBUFFER_INLINE void padding(std::uint32_t offset, std::uint32_t size) noexcept { std::memset(record + offset, 0, size); }
     XBUFFER_INLINE void flag(Flag) noexcept {}
 };
 struct InspectFixed {
     const std::byte* record;
-    std::uint64_t bad = 0;  // not 0: a byte has a value that write_fixed() does not write
-    XBUFFER_INLINE void padding(Gap gap) noexcept { bad |= inspect_gap(record, gap); }
-    XBUFFER_INLINE void flag(Flag flag) noexcept { bad |= inspect_flag(record, flag); }
+    std::uint32_t bad = 0;  // not 0: a byte has a value that write_fixed() does not write
+
+    XBUFFER_INLINE void padding(std::uint32_t offset, std::uint32_t size) noexcept {
+        for (std::uint32_t i = 0; i != size; ++i) {
+            bad |= load<std::uint8_t>(record + offset + i);
+        }
+    }
+    XBUFFER_INLINE void flag(Flag flag) noexcept {
+        const std::uint32_t is = load<std::uint8_t>(record + flag.offset);
+        bad |= is & 0xfe;
+        padding(flag.offset + 1, flag.rest);
+        if (is == 0) {
+            padding(flag.offset - flag.value, flag.value);
+        }
+    }
 };
 
 }  // namespace image
@@ -97,8 +108,6 @@ inline constexpr std::size_t fixed_size = sizeof(image::FixedHeader) + sizeof(T)
 // Writes the header and the value, with zeros in its padding. Returns fixed_size<T>, or 0 if `out` is too small.
 template <XFixed T>
 std::size_t write_fixed(std::span<std::byte> out, const T& value) noexcept {
-    static_assert(std::endian::native == std::endian::little || sizeof(T) == 0,
-                  "XBuffer: fixed messages are not converted, so a big-endian host does not write them");
     if (out.size() < fixed_size<T>) {
         return 0;
     }
@@ -114,8 +123,6 @@ std::size_t write_fixed(std::span<std::byte> out, const T& value) noexcept {
 // link bool, XOptional and padding are checked too.
 template <XLink L, XFixed T>
 const T* view_fixed(XBytes message) noexcept {
-    static_assert(std::endian::native == std::endian::little || sizeof(T) == 0,
-                  "XBuffer: fixed messages are not converted, so a big-endian host does not read them");
     if (message.size() != fixed_size<T> || image::address_of(message.data()) % image::BLOCK_ALIGN != 0) {
         return nullptr;
     }
