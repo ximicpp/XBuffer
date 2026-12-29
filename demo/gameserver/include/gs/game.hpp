@@ -34,7 +34,7 @@ inline std::uint32_t shard_index(std::uint64_t id, std::uint32_t nodes, std::uin
 }
 
 // What a new player starts with. minimal: 3 heroes and 1 item (192 bytes
-// saved). slg: 40 heroes and 200 kinds of items (about 4 KiB), closer to a
+// saved). slg: 40 heroes and 200 kinds of items (about 3 KiB), closer to a
 // real SLG account, and collect also adds one item.
 enum class NewPlayerProfile { minimal, slg };
 
@@ -59,41 +59,41 @@ inline void report(const XStatus& status, const char* what) {
 // PlayerT: game::Player, or game_v1::Player in gs_logic_v1 (the previous
 // release of the server).
 template <typename PlayerT>
-XStatus add_slg_profile(XBuffer<PlayerT>& p) {
-    return p.edit([](PlayerT& v) {
-        for (std::uint32_t hero = std::uint32_t(v.heroes.size()) + 1; hero <= kSlgHeroes; ++hero) {
-            game::Hero& h = v.heroes.emplace_back();
-            h.id = hero;
-            h.level = 1;
-            h.star = 1;
-        }
-        for (std::uint32_t i = 0; i < kSlgItemKinds; ++i) v.items[kSlgFirstItem + i] = std::int64_t(i % 7 + 1);
-    });
+void add_slg_profile(XBuffer<PlayerT>& p) {
+    const auto heroes = p[p->heroes];
+    heroes.reserve(kSlgHeroes);
+    for (std::uint32_t hero = heroes.size() + 1; hero <= kSlgHeroes; ++hero) {
+        game::Hero& h = heroes.emplace_back();
+        h.id = hero;
+        h.level = 1;
+        h.star = 1;
+    }
+    const auto items = p[p->items];
+    items.reserve(items.size() + kSlgItemKinds);
+    for (std::uint32_t i = 0; i < kSlgItemKinds; ++i) items[kSlgFirstItem + i] = std::int64_t(i % 7 + 1);
 }
 
 // collect under the slg profile, as a part of its transaction: one more of an
 // item that rotates with the gold.
 template <typename PlayerT>
 void collect_item(const PlayerT& p, XWriter& w) {
-    w.entry(p.items, kSlgFirstItem + std::uint32_t((p.gold / 100) % kSlgItemKinds)) += 1;
+    w[p.items][kSlgFirstItem + std::uint32_t((p.gold / 100) % kSlgItemKinds)] += 1;
 }
 
 // The static configuration table, as the offline tool would build it
 // (gs_logic --write-config writes one to a file, --config-file reads it).
 inline std::string build_config(std::int64_t farm_gold_per_level = kFarmGoldPerLevel, std::uint32_t version = 1) {
     XBuffer<game::ConfigTable> t(kConfigLimit);
-    report(t.edit([&](game::ConfigTable& c) {
-        auto add = [&](game::Building b, std::int32_t max_level, std::int64_t gold) {
-            game::BuildingConfig& e = c.buildings.emplace_back();
-            e.building = std::uint32_t(b);
-            e.max_level = max_level;
-            e.gold_per_level = gold;
-        };
-        c.version = version;
-        add(game::Building::town_hall, 25, 200);
-        add(game::Building::farm, kFarmMaxLevel, farm_gold_per_level);
-        add(game::Building::barracks, 20, 150);
-    }), "configuration table");
+    auto add = [&](game::Building b, std::int32_t max_level, std::int64_t gold) {
+        game::BuildingConfig& e = t[t->buildings].emplace_back();
+        e.building = std::uint32_t(b);
+        e.max_level = max_level;
+        e.gold_per_level = gold;
+    };
+    t->version = version;
+    add(game::Building::town_hall, 25, 200);
+    add(game::Building::farm, kFarmMaxLevel, farm_gold_per_level);
+    add(game::Building::barracks, 20, 150);
     std::string bytes;
     report(t.pack(bytes), "configuration table");
     return bytes;

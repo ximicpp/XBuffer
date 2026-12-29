@@ -2,8 +2,8 @@ name: Checks
 
 # The library, its tests and the C# version with the compilers of GitHub's hosted runners: on every pull request into main and
 # every push to main, unless only Markdown files changed; on other branches by hand (workflow_dispatch). CONTRIBUTING.md has the
-# platforms that these runners do not have. On this branch the flags for the demo and the tests on 2.x are missing until their
-# parts of the plan in docs/DESIGN.md bring them back.
+# platforms that these runners do not have. On this branch the flag for the tests on 2.x is missing until its part of the plan in
+# docs/DESIGN.md brings it back.
 #
 # Runner images are named by version, not `-latest`. GitHub still updates the compilers inside an image; the Configure
 # step of each job prints the one that it used.
@@ -36,10 +36,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # This one also builds and runs the demo server, except for its longest test, in which servers fail for minutes.
           - name: GCC 13, Linux x86-64
             os: ubuntu-24.04
             compiler: g++-13
             jobs: 4
+            flags: -DXBUFFER_BUILD_GAMESERVER_DEMO=ON
           - name: Clang 18, Linux x86-64
             os: ubuntu-24.04
             compiler: clang++-18
@@ -97,7 +99,7 @@ jobs:
         env:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
-        run: ctest --test-dir build --output-on-failure --no-tests=error --parallel ${{ matrix.jobs }} --timeout ${{ matrix.type == 'Debug' && 1800 || 900 }}
+        run: ctest --test-dir build --output-on-failure --no-tests=error --exclude-regex gameserver_faults --parallel ${{ matrix.jobs }} --timeout ${{ matrix.type == 'Debug' && 1800 || 900 }}
 
   csharp:
     name: C#, ${{ matrix.os }}

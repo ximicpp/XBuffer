@@ -9,6 +9,7 @@ if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
 endif()
 option(XBUFFER_BUILD_TESTS "Build the tests" ${XBUFFER_TOP_LEVEL})
 option(XBUFFER_BUILD_EXAMPLES "Build the examples" ${XBUFFER_TOP_LEVEL})
+option(XBUFFER_BUILD_GAMESERVER_DEMO "Build demo/gameserver: the servers on Linux and macOS, the client also on Windows" OFF)
 option(XBUFFER_INSTALL "Generate the install rules" ${XBUFFER_TOP_LEVEL})
 
 include(cmake/XBufferToolchain.cmake)
@@ -37,8 +38,8 @@ if(MINGW AND XBUFFER_TOP_LEVEL)
 endif()
 if(XBUFFER_BUILD_TESTS)
     enable_testing()
-    # The other tests and the demo still use the library of rewrite/core. Each comes back into the build
-    # with its part of the plan in docs/DESIGN.md.
+    # The other tests still use the library of rewrite/core. They come back into the build with their part of
+    # the plan in docs/DESIGN.md.
     add_subdirectory(tests/api)
     add_subdirectory(tests/format)
     add_subdirectory(tests/public)
@@ -47,4 +48,7 @@ if(XBUFFER_BUILD_TESTS)
 endif()
 if(XBUFFER_BUILD_EXAMPLES)
     add_subdirectory(examples)
+endif()
+if(XBUFFER_BUILD_GAMESERVER_DEMO)
+    add_subdirectory(demo/gameserver)
 endif()

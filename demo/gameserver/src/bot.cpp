@@ -928,10 +928,8 @@ void Runner::verify() {
             std::fprintf(stderr, "bot: save of %llu refused by the receiver\n", ull(b.player()));
             continue;
         }
-        const bool same = ps.read([&](const game::Player& p) {
-            return cs.read([&](const game::City& c) { return b.same_as(p, c); });
-        });
-        const std::int32_t vip = ps.read([](const game::Player& p) { return p.vip_level; });
+        const bool same = b.same_as(ps, cs);
+        const std::int32_t vip = std::as_const(ps)->vip_level;
         vip_set_ += vip != 0;
         vip_seen_ += !v1 && vip != 0 && b.summary().vip == vip;
         verified_ += same;
@@ -947,7 +945,7 @@ template <typename P>
 bool replica_matches(const std::string& wire, const XBuffer<game::Player>& save) {
     XBuffer<P> replica;
     if (!XReceiver<XLink::trusted>(kTrustedLimit).load(replica, wire)) return false;
-    return save.read([&](const game::Player& s) { return replica.read([&](const P& r) { return same_player(s, r); }); });
+    return same_player(save, replica);
 }
 
 // --check-replica: gs_client's replicas (player.bin, city.bin in the
@@ -989,8 +987,7 @@ int check_replica(const Options& o) {
     }
     const bool player_same = o.replica_release == 1 ? replica_matches<game_v1::Player>(rp, ps)
                                                     : replica_matches<game::Player>(rp, ps);
-    const bool city_same =
-        cs.read([&](const game::City& s) { return city.read([&](const game::City& v) { return same_city(s, v); }); });
+    const bool city_same = same_city(cs, city);
     std::printf("replicas of %llu (release %d client) against the saves: player %s, city %s\n%s\n", ull(o.first_player),
                 o.replica_release, player_same ? "same" : "DIFFERENT", city_same ? "same" : "DIFFERENT",
                 player_same && city_same ? "OK" : "FAILED");
