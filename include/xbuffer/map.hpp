@@ -103,7 +103,7 @@ public:
                                      : mParts.values + mIndex * static_cast<difference_type>(sizeof(V));
         V& value = *image::object_at<V>(place);
         if constexpr (std::is_same_v<K, XString>) {
-            return {image::text_of(*mWindows, image::handle_of(key)), value};
+            return {image::text_of_key(*mWindows, image::handle_of(key)), value};
         } else {
             return {key, value};
         }

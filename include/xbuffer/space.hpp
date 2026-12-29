@@ -123,16 +123,17 @@ inline constexpr std::uint64_t SHARED_VERSION = 3 | std::uint64_t{sizeof(Space)}
 // In a piece between the first and the last one. Pure: whoever asks for the size of a text only does not look for its place.
 XBUFFER_PURE std::byte* place_between(const Windows& windows, std::uint32_t offset) noexcept;
 // The lowest three bits of the offset do not count: in a handle they say something else. With IN_WINDOWS a place in between is
-// null: a function that leaves this case to another one, which it calls at its end, needs no stack frame.
-template <bool IN_WINDOWS = false>
+// null: a function that leaves this case to another one, which it calls at its end, needs no stack frame. IS_EXACT: they say
+// that the block is exact, which saves an instruction.
+template <bool IN_WINDOWS = false, bool IS_EXACT = false>
 XBUFFER_INLINE std::byte* at(const Windows& windows, std::uint32_t offset) noexcept {
-    constexpr std::uint32_t PLACE = ~(BLOCK_ALIGN - 1);
+    constexpr auto WITHOUT_BITS = [](std::uint32_t place) { return IS_EXACT ? place - EXACT : place & ~(BLOCK_ALIGN - 1); };
     if (offset < static_cast<std::uint32_t>(windows.first_bytes)) [[likely]] {
-        return windows.first + (offset & PLACE);
+        return windows.first + WITHOUT_BITS(offset);
     }
     const std::uint32_t there = offset - static_cast<std::uint32_t>(windows.last_from);
     if (there < static_cast<std::uint32_t>(windows.last_bytes)) [[likely]] {
-        return windows.last + (there & PLACE);
+        return windows.last + WITHOUT_BITS(there);
     }
     return IN_WINDOWS ? nullptr : place_between(windows, offset);
 }
@@ -148,6 +149,13 @@ XBUFFER_INLINE std::string_view text_of(const Windows& windows, const Handle& te
         return {reinterpret_cast<const char*>(&text) + 1, text.length_in_place()};
     }
     return {reinterpret_cast<const char*>(content_of(windows, text)), text.size};
+}
+// The text of a key. It is in the handle or in an exact block, for nobody changes it.
+XBUFFER_INLINE std::string_view text_of_key(const Windows& windows, const Handle& key) noexcept {
+    if ((key.at & EXACT) == 0) [[unlikely]] {
+        return {reinterpret_cast<const char*>(&key) + 1, key.length_in_place()};
+    }
+    return {reinterpret_cast<const char*>(at<false, true>(windows, key.at)), key.size};
 }
 XBUFFER_INLINE Room& room_at(std::byte* content) noexcept { return object_at<Room>(content)[-1]; }
 XBUFFER_INLINE const Room& room_at(const std::byte* content) noexcept { return object_at<Room>(content)[-1]; }
