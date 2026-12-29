@@ -6,7 +6,8 @@
                               more than 2.x in any
     server.py BASE memory     what the whole run takes as one process, with glibc and with jemalloc
 
-BASE is a checkout of 2.x as for compare.py. The rivals zpp_bits and cista are fetched into the directory of --deps, at the
+BASE is a checkout of 2.x as for compare.py. With --core TREE, a checkout of rewrite/core, that version takes part too and is
+not judged. The rivals zpp_bits and cista are fetched into the directory of --deps, at the
 commits below. Protocol Buffers takes part in `memory` if protoc and its library are installed.
 """
 import argparse
@@ -45,8 +46,8 @@ NOT_JUDGED = {
 }
 # What is compared: the program and its format. 2.x is there twice, because the new library clears removed content in marked
 # messages, which players get, and in no others. A program with 2.x clears it in all messages or in none.
-NEW, BASE, CLEARING = "xbuffer", "2.x", "2.x clearing"
-CONTENDERS = {NEW: ("new", NEW), BASE: ("2x", "xbuffer_trusted"), CLEARING: ("2x-scrub", "xbuffer_trusted"),
+NEW, CORE, BASE, CLEARING = "xbuffer", "rewrite/core", "2.x", "2.x clearing"
+CONTENDERS = {NEW: ("new", NEW), CORE: ("core", NEW), BASE: ("2x", "xbuffer_trusted"), CLEARING: ("2x-scrub", "xbuffer_trusted"),
               **{form: ("new", form) for form in (NEW + "_packed", *RIVALS, "protobuf")}}
 UNMARKED_CELLS = ("A", "B")  # battles and migrations, which stay between servers
 CASES = {"SLG_REUSE": "1", "SLG_CASES": "demo", "SLG_NATIVE_OFF": "1"}  # for the program of 2.x: the cases that are left here
@@ -63,13 +64,16 @@ def fetch(options):
 
 
 def build(options):
-    """slg_bench with XBuffer and its rivals, and that of 2.x, without and with XBUFFER_SCRUB."""
+    """slg_bench with XBuffer and its rivals, that of 2.x, without and with XBUFFER_SCRUB, and that of rewrite/core."""
     commands = []
-    for name, tree in (("new", compare.ROOT), ("2x", options.base), ("2x-scrub", options.base)):
+    trees = [("new", compare.ROOT), ("2x", options.base), ("2x-scrub", options.base)]
+    for name, tree in trees + ([("core", options.core)] if options.core else []):
         slg = tree / "bench" / "slg"
         sources, libraries = [slg / "bench" / "slg_bench.cpp"], ["-pthread"]
-        if name != "new":
+        if name.startswith("2x"):
             library = [f"-I{tree}", f"-DXBUFFER_SCRUB={int(name == '2x-scrub')}"]
+        elif name == "core":
+            library = [f"-I{tree / 'include'}"]
         else:
             library = [f"-I{options.new / 'include'}", "-DSLG_WITH_ZPP_BITS=1", "-isystem", options.deps / "zpp_bits",
                        "-DSLG_WITH_CISTA=1", "-isystem", options.deps / "cista" / "include"]
@@ -81,7 +85,7 @@ def build(options):
         includes = [f"-I{slg / part}" for part in ("include", "adapters", "bench")]
         commands.append([options.cxx[0], "-std=c++20", "-O3", "-DNDEBUG", *compare.ALIGNED, "-DSLG_WITH_XBUFFER=1", *library,
                          *includes, *sources, "-o", options.out / f"slg-{name}", *libraries])
-    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
         list(pool.map(cost.execute, commands))
 
 
@@ -101,7 +105,7 @@ def measured(options, contender, mode, file, **place):
 
 def verify(options, report):
     """The program itself compares the formats that it has. 2.x is in another one."""
-    lines = [line for contenders in ((*RIVALS, NEW, NEW + "_packed"), (BASE,), (CLEARING,))
+    lines = [line for contenders in ((*RIVALS, NEW, NEW + "_packed"), (BASE,), (CLEARING,), *([(CORE,)] if options.core else []))
              for line in start(options, contenders, "verify", "--scale", "S").splitlines() if line.startswith("cycle ")]
     states = {(line.split()[1], line.split("state=")[1].split()[0]) for line in lines}
     cycles = len({cycle for cycle, _ in states})
@@ -129,7 +133,7 @@ def score(options, report):
     raw = options.out / "slg-raw"
     shutil.rmtree(raw, ignore_errors=True)
     raw.mkdir()
-    contenders = (NEW, BASE, CLEARING, *RIVALS)
+    contenders = (NEW, BASE, CLEARING, *RIVALS, *([CORE] if options.core else []))
     runs = {contender: [None] * options.batches for contender in contenders}
     cores = queue.Queue()
     for core in range(1, 1 + options.cores):
@@ -138,7 +142,7 @@ def score(options, report):
     def measure(job):
         batch, contender = job
         core = cores.get()
-        runs[contender][batch] = times(measured(options, contender, "bench", raw / f"{contender}-{batch}.jsonl", core=core))
+        runs[contender][batch] = times(measured(options, contender, "bench", raw / f"{contender.replace('/', '-')}-{batch}.jsonl", core=core))
         cores.put(core)
 
     # Those of a batch run side by side or one soon after the other, and every batch begins with another one.
@@ -146,7 +150,7 @@ def score(options, report):
             for i in range(len(contenders))]
     with concurrent.futures.ThreadPoolExecutor(options.cores) as pool:
         list(pool.map(measure, jobs))
-    report.head("score", "best rival", "ratio", "limit", "to 2.x", "limit")
+    report.head("score", "best rival", "ratio", "limit", "to 2.x", "limit", *(["to core"] if options.core else []))
     for cell, keys in {**CELLS, **NOT_JUDGED}.items():
         ratios = {name: ratio(runs[NEW], runs[name], keys) for name in contenders[1:]}
         rival = max(RIVALS, key=ratios.get)
@@ -155,23 +159,24 @@ def score(options, report):
                   BASE if cell in UNMARKED_CELLS else CLEARING: compare.limit(cell, LIMITS["time"])}
         report.row(cell, rival.split("_")[0], *(text for name, limit in limits.items()
                                                 for text in (f"{ratios[name]:.2f}", f"{limit:.2f}" if judged else "-")),
+                   *([f"{ratios[CORE]:.2f}"] if options.core else []),
                    value=max(ratios[name] / limit for name, limit in limits.items()), limit=1 if judged else None)
 
 
 def memory(options, report):
-    formats = (NEW, BASE, *RIVALS, *(["protobuf"] if options.protobuf else []))
+    formats = (NEW, BASE, *([CORE] if options.core else []), *RIVALS, *(["protobuf"] if options.protobuf else []))
     heaps = [None] + ([cost.JEMALLOC] if cost.JEMALLOC else [])
 
     def bytes_of(job):
         heap, form = job
-        file = options.out / f"slg-memory-{'jemalloc' if heap else 'glibc'}-{form}.jsonl"
+        file = options.out / f"slg-memory-{'jemalloc' if heap else 'glibc'}-{form.replace('/', '-')}.jsonl"
         return {row["metric"]: row["bytes"] for row in measured(options, form, "proc", file, heap=heap)}
 
     jobs = [(heap, form) for heap in heaps for form in formats]
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         results = dict(zip(jobs, pool.map(bytes_of, jobs)))
     for heap in heaps:
-        least = min(results[heap, form]["PROC.rss"] for form in formats if form not in (NEW, BASE))
+        least = min(results[heap, form]["PROC.rss"] for form in formats if form not in (NEW, BASE, CORE))
         report.head("jemalloc" if heap else "glibc", "MiB", "to rival", "limit", "tables")
         for form in formats:
             all_of_it, tables = (results[heap, form][f"PROC.{key}"] for key in ("rss", "pte"))
@@ -187,12 +192,14 @@ def main():
     parts = {"verify": verify, "score": score, "memory": memory}
     parser.add_argument("what", nargs="+", choices=parts)
     compare.add_options(parser)
+    parser.add_argument("--core", type=pathlib.Path, help="a checkout of rewrite/core")
     parser.add_argument("--deps", type=pathlib.Path, default=compare.ROOT / "build" / "bench-deps")
     parser.add_argument("--batches", type=int, default=9, help="processes per format")
     parser.add_argument("--cores", type=int, default=2, help="processes at the same time")
     parser.add_argument("--cycles", type=int, default=5, help="of the game, the first of which is not counted")
     options = compare.resolved(parser.parse_args())
     options.deps = options.deps.resolve()
+    options.core = options.core and options.core.resolve()
     options.protobuf = "memory" in options.what and shutil.which("protoc") is not None
     fetch(options)
     build(options)

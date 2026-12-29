@@ -49,8 +49,8 @@ template <cista::mode Mode> class CistaRunner final : public Runner {
         }
         T& operator*() const { return *p; }
         // For look_at() and change() of generic.hpp.
-        template <class F> decltype(auto) read(F&& f) const { return f(*p); }
-        template <class F> bool edit(F&& f) { f(*p); return true; }
+        template <class F> decltype(auto) read(F&& f) const { return f(direct, *p); }
+        template <class F> void edit(F&& f) { f(direct, *p); }
     };
 
     template <class T> static void save(Bytes& out, T& v) {
@@ -67,7 +67,7 @@ public:
         Bytes bytes;
         const auto hold = [&](const stdm::PlayerState& src) {
             cm::PlayerState player;
-            copy_player(player, src);
+            copy_player(direct, player, direct, src);
             save(bytes, player);
             Held<cm::PlayerState> held;
             held.receive(bytes);
@@ -79,7 +79,7 @@ public:
             armies_.push_back(int(src.armies.size()));
         }
         cm::ShardState shard;
-        copy_shard(shard, make_shard(seed, sc));
+        copy_shard(direct, shard, direct, make_shard(seed, sc));
         save(bytes, shard);
         shard_.receive(bytes);
         const ViewScale& vs = *find_view_scale(sc.name);
@@ -105,16 +105,16 @@ public:
                 save(request_bytes_, request_);
             });
             timed(st, "A.req_decode", [&] { fought_.receive(request_bytes_); });
-            simulate_battle(*fought_);
+            simulate_battle(direct, *fought_);
             timed(st, "A.res_encode", [&] { save(result_bytes_, *fought_); });
             timed(st, "A.res_decode", [&] {
-                prefetch_army_for_apply(att);
-                prefetch_army_for_apply(def);
+                prefetch_army_for_apply(direct, att);
+                prefetch_army_for_apply(direct, def);
                 result_.receive(result_bytes_);
             });
             timed(st, "A.apply", [&] {
-                apply_battle_army(att, (*result_).attacker);
-                apply_battle_army(def, (*result_).defender);
+                apply_battle_army(direct, att, direct, (*result_).attacker);
+                apply_battle_army(direct, def, direct, (*result_).defender);
             });
             st.count("A.request", request_bytes_.size());
             st.count("A.result", result_bytes_.size());
@@ -126,7 +126,7 @@ public:
             auto& player = players_[std::size_t(migrants[k])];
             timed(st, "B.out_encode", [&] { save(player_bytes_, *player); });
             timed(st, "B.in_decode", [&] { arrived_.receive(player_bytes_); });
-            season_edits(*arrived_, mix_seed(seed_, uint64_t(cycle) * 1000003u + k), sc.season_ops);
+            season_edits(direct, *arrived_, mix_seed(seed_, uint64_t(cycle) * 1000003u + k), sc.season_ops);
             timed(st, "B.install", [&] { swap(player, arrived_); });
             st.count("B.player", player_bytes_.size());
         }
@@ -150,8 +150,8 @@ public:
 
     uint64_t world_digest() override {
         Digest g;
-        for (auto& p : players_) dig_player(g, *p);
-        dig_shard(g, *shard_);
+        for (auto& p : players_) dig_player(g, direct, *p);
+        dig_shard(g, direct, *shard_);
         return g.h;
     }
 
@@ -171,13 +171,13 @@ private:
         void login_encode(int p) { save(player_bytes, *server(p)); }
         std::string_view login_wire() const { return text(player_bytes); }
         void login_recv(Held<cm::PlayerState>& player, std::string_view bytes) { player.receive(octets(bytes)); }
-        template <class Fill> void patch_encode(Fill&& fill) { fill(message); save(patch_bytes, message); }
+        template <class Fill> void patch_encode(Fill&& fill) { fill(direct, message); save(patch_bytes, message); }
         std::string_view patch_wire() const { return text(patch_bytes); }
         void patch_recv(std::string_view bytes) { arrived.receive(octets(bytes)); }
-        const cm::PlayerPatch& patch() const { return *arrived; }
-        void up_encode(const OrderInput& in) { copy_order(order, in); save(order_bytes, order); }
+        const auto& patch() const { return arrived; }
+        void up_encode(const OrderInput& in) { copy_order(direct, order, in); save(order_bytes, order); }
         std::string_view up_wire() const { return text(order_bytes); }
-        uint64_t up_recv() { received.receive(order_bytes); return query_order(*received); }
+        uint64_t up_recv() { received.receive(order_bytes); return query_order(direct, *received); }
     };
 
     struct Store {
@@ -187,7 +187,7 @@ private:
         Bytes bytes;
 
         auto& player(int p) { return (*players)[std::size_t(p)]; }
-        template <class Fill> std::size_t modules_encode(Fill&& fill) { fill(message); save(bytes, message); return bytes.size(); }
+        template <class Fill> std::size_t modules_encode(Fill&& fill) { fill(direct, message); save(bytes, message); return bytes.size(); }
         void modules_recv() { stored.receive(bytes); }
     };
 
@@ -199,13 +199,13 @@ private:
         Bytes snapshot_bytes, change_bytes;
 
         auto& held(int c) { return clients[std::size_t(c)]; }
-        template <class Fill> void snap_encode(Fill&& fill) { fill(snapshot); save(snapshot_bytes, snapshot); }
+        template <class Fill> void snap_encode(Fill&& fill) { fill(direct, snapshot); save(snapshot_bytes, snapshot); }
         std::string_view snap_wire() const { return text(snapshot_bytes); }
         void snap_recv(int c) { held(c).receive(snapshot_bytes); }
-        template <class Fill> void delta_encode(Fill&& fill) { fill(change); save(change_bytes, change); }
+        template <class Fill> void delta_encode(Fill&& fill) { fill(direct, change); save(change_bytes, change); }
         std::string_view delta_wire() const { return text(change_bytes); }
         void delta_recv(std::string_view bytes) { arrived.receive(octets(bytes)); }
-        const cm::ViewDelta& delta() const { return *arrived; }
+        const auto& delta() const { return arrived; }
     };
 
     const Scale* sc_ = nullptr;

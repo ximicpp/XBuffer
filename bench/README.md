@@ -50,6 +50,7 @@ with an error when a cell is over its limit. It needs Python 3.11.
   whose messages stay between servers. One batch can be off by a half, so the medians of nine count; that takes three
   minutes. macOS cannot pin a process to a core: use `--cores 1 --cxx clang++` there. Players get marked messages as they lie in their buffer; the format `xbuffer_packed` packs them. `memory`
   runs the whole server as one process, which may take 1.10 of the most frugal library.
+  `--core TREE`, a checkout of `rewrite/core`, adds that version to all of it, without a limit.
 - `rich.hop` receives, changes and sends images of characters that have come through eight servers, `*.new_fill_send` starts
   with a buffer that does not know how large it gets.
 
@@ -116,3 +117,6 @@ A key is `<case>.<stage>`, timed over all messages of a cycle. The game's own lo
 dot is one client with a warm cache. Every format keeps its buffers and objects between messages. `cista_unchecked` and
 `flatbuffers_noverify` leave their checks out: these are the ones that count, because the links between servers and from a server
 to its clients are trusted.
+
+The game is written once for all formats. The memory that the containers lie in comes first and containers are reached through it,
+`in[player.items][key] += 1`. For XBuffer that is the buffer; where containers stand for themselves, `slg::direct` returns them.

@@ -1,5 +1,5 @@
-// The model of model_std.hpp in records of XBuffer. The names of the fields are the same, so generic.hpp runs unchanged. What players get is a client message, whose records have no padding: an
-// XSpare takes the bytes that would be left over.
+// The model of model_std.hpp in records of XBuffer. The names of the fields are the same, so generic.hpp runs unchanged. What
+// players get is a client message, whose records have no padding: an XSpare takes the bytes that would be left over.
 #pragma once
 #include <cstdint>
 #include <xbuffer/xbuffer.hpp>
@@ -26,7 +26,6 @@ struct Army {
     XVector<Hero> heroes;
     XVector<Troop> troops;
     XVector<Buff> buffs;
-    XSpare<4> spare;
 };
 
 struct City {
@@ -44,7 +43,6 @@ struct PlayerState {
     XVector<Hero> heroes;
     XMap<int32_t, int32_t> research;
     XMap<int32_t, int64_t> items;
-    XSpare<4> spare;
 };
 
 // Login self deltas and dirty-module saves (login.hpp).
@@ -54,6 +52,7 @@ struct PlayerPatch {
     XVector<Army> armies;
     XMap<int32_t, int64_t> items;
     int32_t city_changed{};
+    XSpare<4> spare;
     City city;
 };
 
@@ -80,6 +79,7 @@ struct March {
     int64_t march_id{}; int64_t owner{};
     int32_t from_x{}; int32_t from_y{}; int32_t to_x{}; int32_t to_y{}; int32_t eta{};
     XVector<Troop> troops;
+    XSpare<4> spare;
 };
 
 struct ShardState {
@@ -87,7 +87,6 @@ struct ShardState {
     XVector<Tile> tiles;
     XVector<City> cities;
     XVector<March> marches;
-    XSpare<4> spare;
 };
 
 // What a client sees of the map (view.hpp).
@@ -116,7 +115,6 @@ struct ViewSnapshot {
     XVector<ViewUnit> units;
     XVector<ViewMarch> marches;
     XVector<Tile> tiles;
-    XSpare<4> spare;
 };
 
 struct ViewDelta {
@@ -127,7 +125,6 @@ struct ViewDelta {
     XVector<ViewMarch> marches;
     XVector<int32_t> removed_marches;
     XVector<Tile> tiles;
-    XSpare<4> spare;
 };
 
 } // namespace slg::xn
@@ -136,25 +133,24 @@ XBUFFER_RECORD(slg::xn::Buff, id, stacks, expire_ms)
 XBUFFER_RECORD(slg::xn::Skill, id, level)
 XBUFFER_RECORD(slg::xn::Troop, type, count, wounded)
 XBUFFER_RECORD(slg::xn::Hero, id, level, star, name, skills, buffs)
-XBUFFER_RECORD(slg::xn::Army, army_id, owner_id, x, y, heroes, troops, buffs, spare)
+XBUFFER_RECORD(slg::xn::Army, army_id, owner_id, x, y, heroes, troops, buffs)
 XBUFFER_RECORD(slg::xn::City, city_id, level, buildings, resources, spare)
-XBUFFER_RECORD(slg::xn::PlayerState, player_id, city, name, armies, heroes, research, items, spare)
-XBUFFER_RECORD(slg::xn::PlayerPatch, player_id, seq, army_index, armies, items, city_changed, city)
+XBUFFER_RECORD(slg::xn::PlayerState, player_id, city, name, armies, heroes, research, items)
+XBUFFER_RECORD(slg::xn::PlayerPatch, player_id, seq, army_index, armies, items, city_changed, spare, city)
 XBUFFER_RECORD(slg::xn::Event, round, hero_id, skill_id, target, damage)
 XBUFFER_RECORD(slg::xn::Report, battle_id, summary, events)
 XBUFFER_RECORD(slg::xn::BattleMsg, battle_id, seed, attacker, defender, report, winner, spare)
 XBUFFER_RECORD(slg::xn::Tile, x, y, terrain, level, owner)
-XBUFFER_RECORD(slg::xn::March, march_id, owner, from_x, from_y, to_x, to_y, eta, troops)
-XBUFFER_RECORD(slg::xn::ShardState, tick, shard_id, width, tiles, cities, marches, spare)
+XBUFFER_RECORD(slg::xn::March, march_id, owner, from_x, from_y, to_x, to_y, eta, troops, spare)
+XBUFFER_RECORD(slg::xn::ShardState, tick, shard_id, width, tiles, cities, marches)
 XBUFFER_RECORD(slg::xn::UnitHero, id, level, star, skin)
 XBUFFER_RECORD(slg::xn::ViewUnit, id, kind, owner, alliance, x, y, hp, max_hp, state, level, faction, flags, speed,
                attack, defense, morale, load, icon, skin, banner, title, vip, rank, slots, power, state_end, shield_end,
                cooldown_end, last_update, kills, in_battle, shielded, hidden, spare, name, alliance_tag, owner_name,
                commander, heroes, troops, buffs)
 XBUFFER_RECORD(slg::xn::ViewMarch, id, owner, x0, y0, x1, y1, t0, t1)
-XBUFFER_RECORD(slg::xn::ViewSnapshot, request_id, tick, x0, y0, x1, y1, units, marches, tiles, spare)
-XBUFFER_RECORD(slg::xn::ViewDelta, request_id, tick, x0, y0, x1, y1, upserts, removed, marches, removed_marches, tiles,
-               spare)
+XBUFFER_RECORD(slg::xn::ViewSnapshot, request_id, tick, x0, y0, x1, y1, units, marches, tiles)
+XBUFFER_RECORD(slg::xn::ViewDelta, request_id, tick, x0, y0, x1, y1, upserts, removed, marches, removed_marches, tiles)
 
 XBUFFER_CLIENT_MESSAGE(slg::xn::PlayerState, "slg.PlayerState")
 XBUFFER_CLIENT_MESSAGE(slg::xn::PlayerPatch, "slg.PlayerPatch")
