@@ -223,14 +223,14 @@ XErrc inspect_content(XBytes message, const Table& table) noexcept {
 struct Reach {
     const std::byte* message;
     std::uint64_t end;
-    std::uint64_t blocks = 0;   // where the first block can be, for an IMAGE
+    std::uint64_t blocks;       // where the first block can be. In front of it lies nothing that a handle can lead to
     std::uint64_t sum = 0;      // the bytes of the blocks so far
     bool room = false;          // see Check
 };
 // Does the handle lead to a block of this size inside the message?
 XBUFFER_INLINE bool reach_block(Reach& reach, std::uint64_t word, std::uint64_t bytes) noexcept {
     const std::uint64_t at = word & 0xffff'fff8;
-    if ((word & 7) != EXACT || bytes == 0 || at + bytes > reach.end) [[unlikely]] {
+    if ((word & 7) != EXACT || bytes == 0 || at < reach.blocks || at + bytes > reach.end) [[unlikely]] {
         reach.room = (word & 7) == 0 && at < reach.end;
         return false;
     }
@@ -312,7 +312,7 @@ XBUFFER_NOINLINE bool reach_values(Reach& reach, const std::byte* value, std::ui
             }
             const std::uint64_t bytes = bytes_for(contents, room.capacity, has_room);
             reach.sum += bytes;
-            if (!reach_block(reach, word, bytes) || reach.sum > reach.end || (IMAGE && (size > room.capacity || at < reach.blocks))) {
+            if (!reach_block(reach, word, bytes) || reach.sum > reach.end || (IMAGE && size > room.capacity)) {
                 return false;
             }
             if (contents.element->slot_count + contents.element->flag_count != 0 &&
@@ -335,7 +335,7 @@ XBUFFER_NOINLINE XErrc inspect_reach(XBytes message, const Table& table) noexcep
     if (!may_be_compact(load<Header>(message.data()))) {
         return XErrc::not_compact;
     }
-    Reach reach{message.data(), message.size()};
+    Reach reach{message.data(), message.size(), root_end(table)};
     if (reach_values<false>(reach, message.data() + sizeof(Header), 1, table)) {
         return XErrc::ok;
     }
