@@ -67,8 +67,8 @@ struct Kinds {
     Point<In> point;
     typename In::String none;
     typename In::String one;
-    typename In::String ten;
-    typename In::String eleven;
+    typename In::String seven;
+    typename In::String eight;
     typename In::String fifteen;
     typename In::String odd;
     typename In::template Vector<std::uint8_t> bytes;
@@ -102,17 +102,18 @@ inline constexpr const char* PART = "{id u32, count i32, name string, marks [u16
 inline constexpr const char* KEY = "{zone u16, row i16, number u32}";
 inline constexpr const char* KINDS =
     "sample.Kinds {u64 u64, i64 i64, f64 f64, u32 u32, i32 i32, f32 f32, u16 u16, i16 i16, u8 u8, i8 i8, yes bool, no bool, "
-    "letter char, color enum_u8, number u16, level enum_i32, point {x f32, y f32}, none string, one string, ten string, "
-    "eleven string, fifteen string, odd string, bytes [u8], reals [f64], flags [bool], words [string], parts [PART], "
+    "letter char, color enum_u8, number u16, level enum_i32, point {x f32, y f32}, none string, one string, seven string, "
+    "eight string, fifteen string, odd string, bytes [u8], reals [f64], flags [bool], words [string], parts [PART], "
     "rows [[u32]], keys [KEY], nothing [u64], by_u32 <u32 i32>, by_i16 <i16 i64>, by_level <enum_i32 string>, by_key <KEY u8>, "
     "by_text <string PART>, nested <u8 <string [u16]>>, some ?u32, missing ?u32, text ?string, part ?PART, list ?[u8], "
     "real ?f64, four 4*u16, two 2*string, line 2*{x f32, y f32}, maybe 2*?u16, spare spare8}";
 
-// A message that is changed many times. The values of the first five maps have containers, so these maps can get signposts.
+// A message that is changed many times. The values of the first five maps have containers, so they stay where they are.
 template <class In>
 struct Town {
     std::uint64_t id;
     std::uint32_t tick;
+    std::uint32_t phase;
     typename In::String name;
     typename In::template Vector<std::uint32_t> log;
     typename In::template Vector<Part<In>> parts;
@@ -124,7 +125,7 @@ struct Town {
     typename In::template Map<std::uint32_t, std::int32_t> counts;
 };
 inline constexpr const char* TOWN =
-    "sample.Town {id u64, tick u32, name string, log [u32], parts [PART], by_text <string [u16]>, by_row <i16 string>, "
+    "sample.Town {id u64, tick u32, phase u32, name string, log [u32], parts [PART], by_text <string [u16]>, by_row <i16 string>, "
     "by_key <KEY string>, by_id <u64 [f64]>, in_order <u8 string>, counts <u32 i32>}";
 
 // Records with padding of their own.
@@ -231,7 +232,7 @@ GAME_FIELDS(Part, a, b, c, d, e)
 GAME_FIELDS(Kinds, a01, a02, a03, a04, a05, a06, a07, a08, a09, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22,
             a23, a24, a25, a26, a27, a28, a29, a30, a31, a32, a33, a34, a35, a36, a37, a38, a39, a40, a41, a42, a43, a44, a45, a46,
             a47, a48)
-GAME_FIELDS(Town, a, b, c, d, e, f, g, h, i, j, k)
+GAME_FIELDS(Town, a, b, c, d, e, f, g, h, i, j, k, l)
 GAME_FIELDS(Gap, a, b, c)
 GAME_FIELDS(Gaps, a, b, c)
 GAME_FIELDS(Stats1, a, b)
@@ -282,14 +283,15 @@ void fill_spare(XSpare<N>& spare, int first) {
     }
 }
 
-template <class P>
-void fill_part(P& part, std::uint32_t id, std::string_view name, std::size_t marks) {
+// `in` is the message, or game::Direct for a model.
+template <class M, class P>
+void fill_part(M&& in, P& part, std::uint32_t id, std::string_view name, std::size_t marks) {
     part.id = id;
     part.count = -static_cast<std::int32_t>(id);
-    part.name = name;
-    part.marks.clear();
+    in[part.name] = name;
+    in[part.marks].clear();
     for (std::size_t i = 0; i != marks; ++i) {
-        part.marks.push_back(static_cast<std::uint16_t>(id + i));
+        in[part.marks].push_back(static_cast<std::uint16_t>(id + i));
     }
     if (id % 2 == 0) {
         part.weight = static_cast<float>(id) / 4;
@@ -298,8 +300,8 @@ void fill_part(P& part, std::uint32_t id, std::string_view name, std::size_t mar
     }
 }
 
-template <class In>
-void fill(Kinds<In>& k) {
+template <class M, class In>
+void fill(M&& in, Kinds<In>& k) {
     k.u64 = 0x0102'0304'0506'0708;
     k.i64 = -0x0102'0304'0506'0708;
     k.f64 = -1234.5;
@@ -316,57 +318,57 @@ void fill(Kinds<In>& k) {
     k.number = 1000;
     k.level = Level::low;
     k.point = {1.5F, -2.5F};
-    k.one = "1";
-    k.ten = "0123456789";
-    k.eleven = "0123456789a";
-    k.fifteen = "0123456789abcde";
-    k.odd = std::string_view("Z\xc3\xbcrich \"\\\0\n end", 16);
+    in[k.one] = "1";
+    in[k.seven] = "0123456";
+    in[k.eight] = "01234567";
+    in[k.fifteen] = "0123456789abcde";
+    in[k.odd] = std::string_view("Z\xc3\xbcrich \"\\\0\n end", 16);
     for (int i = 0; i != 5; ++i) {
-        k.bytes.push_back(static_cast<std::uint8_t>(250 + i));
-        k.reals.push_back(i / 8.0);
-        k.flags.push_back(i % 2 == 0);
+        in[k.bytes].push_back(static_cast<std::uint8_t>(250 + i));
+        in[k.reals].push_back(i / 8.0);
+        in[k.flags].push_back(i % 2 == 0);
     }
-    k.words.emplace_back();
-    k.words.emplace_back() = "short";
-    k.words.emplace_back() = "a word that needs a block of its own";
-    fill_part(k.parts.emplace_back(), 1, "first", 3);
-    fill_part(k.parts.emplace_back(), 2, "the second part", 0);
+    in[k.words].emplace_back();
+    in[k.words].emplace_back("short");
+    in[k.words].emplace_back("a word that needs a block of its own");
+    fill_part(in, in[k.parts].emplace_back(), 1, "first", 3);
+    fill_part(in, in[k.parts].emplace_back(), 2, "the second part", 0);
     for (std::uint32_t row = 0; row != 3; ++row) {
-        auto& numbers = k.rows.emplace_back();
+        auto& numbers = in[k.rows].emplace_back();
         for (std::uint32_t i = 0; i != row; ++i) {
-            numbers.push_back(10 * row + i);
+            in[numbers].push_back(10 * row + i);
         }
     }
-    k.keys.push_back({1, -1, 1});
-    k.keys.push_back({2, -2, 2});
+    in[k.keys].push_back({1, -1, 1});
+    in[k.keys].push_back({2, -2, 2});
     for (const std::uint32_t key : {0xffff'fffeU, 3U, 0x8000'0000U, 0U}) {
-        k.by_u32[key] = static_cast<std::int32_t>(key);
+        in[k.by_u32][key] = static_cast<std::int32_t>(key);
     }
     for (const int key : {5, -5, 0, 300, -300}) {
-        k.by_i16[static_cast<std::int16_t>(key)] = key;
+        in[k.by_i16][static_cast<std::int16_t>(key)] = key;
     }
-    k.by_level[Level::high] = "high";
-    k.by_level[Level::low] = "lower than the others";
-    k.by_level[Level::normal].clear();
-    k.by_key[{1, 2, 3}] = 1;
-    k.by_key[{1, -2, 3}] = 2;
-    k.by_key[{0, 0, 0xffff'ffff}] = 3;
+    in[in[k.by_level][Level::high]] = "high";
+    in[in[k.by_level][Level::low]] = "lower than the others";
+    in[in[k.by_level][Level::normal]].clear();
+    in[k.by_key][{1, 2, 3}] = 1;
+    in[k.by_key][{1, -2, 3}] = 2;
+    in[k.by_key][{0, 0, 0xffff'ffff}] = 3;
     // Ordered by unsigned bytes, and a prefix comes first.
-    fill_part(k.by_text["\xc3\xa9t\xc3\xa9"], 3, "summer", 1);
-    fill_part(k.by_text["zone"], 4, "", 2);
-    fill_part(k.by_text["a key that needs a block"], 6, "a name that needs one too", 5);
-    fill_part(k.by_text["zon"], 5, "prefix", 0);
-    k.nested[9]["nine"].push_back(9);
-    k.nested[1]["one"].push_back(1);
-    k.nested[1]["eleven"].push_back(11);
-    k.nested[4].clear();
+    fill_part(in, in[k.by_text]["\xc3\xa9t\xc3\xa9"], 3, "summer", 1);
+    fill_part(in, in[k.by_text]["zone"], 4, "", 2);
+    fill_part(in, in[k.by_text]["a key that needs a block"], 6, "a name that needs one too", 5);
+    fill_part(in, in[k.by_text]["zon"], 5, "prefix", 0);
+    in[in[in[k.nested][9]]["nine"]].push_back(9);
+    in[in[in[k.nested][1]]["one"]].push_back(1);
+    in[in[in[k.nested][1]]["eleven"]].push_back(11);
+    in[in[k.nested][4]].clear();
     k.some = 0U;
-    k.text = "a text that may be missing";
-    fill_part(k.part.emplace(), 8, "optional", 2);
-    k.list.emplace().push_back(1);
+    in[k.text] = "a text that may be missing";
+    fill_part(in, in[k.part].emplace(), 8, "optional", 2);
+    in[in[k.list].emplace()].push_back(1);
     k.real = 0.5;
     k.four = {1, 2, 3, 0xffff};
-    k.two[1] = "the second of two";
+    in[k.two[1]] = "the second of two";
     k.line = {Point<In>{0.0F, -0.0F}, Point<In>{3.0F, 4.0F}};
     k.maybe[1] = std::uint16_t{513};
     fill_spare(k.spare, 0xa0);
@@ -374,8 +376,8 @@ void fill(Kinds<In>& k) {
 
 // What happens to a town in one step. The keys of a map come in no order, until it has all of them.
 inline constexpr std::uint32_t TOWN_STEPS = 60;
-template <class In>
-void change(Town<In>& town, std::uint32_t step) {
+template <class M, class In>
+void change(M&& in, Town<In>& town, std::uint32_t step) {
     const auto text = [&](std::uint32_t number) {
         const std::string digits = std::to_string(number * 37 % 101);
         return number % 4 == 0 ? digits + " with more characters" : digits;
@@ -383,74 +385,76 @@ void change(Town<In>& town, std::uint32_t step) {
     const auto key = [&](std::uint32_t from, std::uint32_t count) { return (step + from) * 11 % count; };
     town.id = 0x1000'0000'0000 + step;
     town.tick = step;
-    town.name = text(step);
-    town.log.push_back(step * step);
+    town.phase = step % 5;
+    in[town.name] = text(step);
+    in[town.log].push_back(step * step);
     if (step % 16 == 15) {
-        town.log.resize(town.log.size() / 2);
+        in[town.log].resize(in[town.log].size() / 2);
     }
-    fill_part(town.parts.emplace_back(), step, text(step + 1), step % 7);
-    if (step % 4 == 3 && town.parts.size() > 4) {
-        town.parts.erase(town.parts.begin() + 1);
-        town.parts.pop_back();
-        town.parts.pop_back();
+    auto&& parts = in[town.parts];
+    fill_part(in, parts.emplace_back(), step, text(step + 1), step % 7);
+    if (step % 4 == 3 && parts.size() > 4) {
+        parts.erase(parts.begin() + 1);
+        parts.pop_back();
+        parts.pop_back();
     }
-    town.by_text["key " + text(key(0, 47))].push_back(static_cast<std::uint16_t>(step));
-    town.by_row[static_cast<std::int16_t>(static_cast<int>(key(0, 53)) - 26)] = text(step + 2);
-    town.by_key[{static_cast<std::uint16_t>(key(0, 5)), static_cast<std::int16_t>(-static_cast<int>(key(0, 9))), step % 2}] =
-        text(step + 3);
+    in[in[town.by_text]["key " + text(key(0, 47))]].push_back(static_cast<std::uint16_t>(step));
+    in[in[town.by_row][static_cast<std::int16_t>(static_cast<int>(key(0, 53)) - 26)]] = text(step + 2);
+    const Key<In> cell{static_cast<std::uint16_t>(key(0, 5)), static_cast<std::int16_t>(-static_cast<int>(key(0, 9))), step % 2};
+    in[in[town.by_key][cell]] = text(step + 3);
     if (step % 6 == 5) {
-        town.by_text.erase("key " + text(key(20, 47)));
-        town.by_row.erase(static_cast<std::int16_t>(static_cast<int>(key(20, 53)) - 26));
+        in[town.by_text].erase("key " + text(key(20, 47)));
+        in[town.by_row].erase(static_cast<std::int16_t>(static_cast<int>(key(20, 53)) - 26));
     }
-    // The keys of this map come in order. It gets room for many more, and so a place for signposts that it does not need yet.
     if (step % 4 == 0) {
-        town.by_id[std::uint64_t{step} << 40].resize(step % 8 == 0 ? 2 : 0);
+        in[in[town.by_id][std::uint64_t{step} << 40]].resize(step % 8 == 0 ? 2 : 0);
     }
-    if constexpr (!std::is_same_v<In, game::Std>) {
+    if constexpr (!std::is_same_v<In, game::Std>) {   // room for many more keys than there are
         if (step % 20 == 19) {
-            town.by_id.reserve(town.by_id.size() + 22);
+            in[town.by_id].reserve(in[town.by_id].size() + 22);
         }
     }
-    town.in_order[static_cast<std::uint8_t>(step)] = text(step);
-    town.counts[key(0, 17)] += static_cast<std::int32_t>(step);
+    in[in[town.in_order][static_cast<std::uint8_t>(step)]] = text(step);
+    in[town.counts][key(0, 17)] += static_cast<std::int32_t>(step);
 }
 
-template <class In>
-void fill(Gaps<In>& gaps) {
+template <class M, class In>
+void fill(M&& in, Gaps<In>& gaps) {
     gaps.kind = 1;
     gaps.id = 2;
-    gaps.list.push_back({3, 4, 5});
-    gaps.list.push_back({6, 7, 8});
+    in[gaps.list].push_back({3, 4, 5});
+    in[gaps.list].push_back({6, 7, 8});
 }
 
-template <class In>
-void fill(Player1<In>& player) {
+template <class M, class In>
+void fill(M&& in, Player1<In>& player) {
     player.id = 1;
-    player.name = "of version 1";
-    player.stats.emplace_back().attack = 11;
-    player.stats.emplace_back().attack = -12;
+    in[player.name] = "of version 1";
+    in[player.stats].emplace_back().attack = 11;
+    in[player.stats].emplace_back().attack = -12;
 }
-template <class In>
-void fill(Player2<In>& player) {
+template <class M, class In>
+void fill(M&& in, Player2<In>& player) {
     player.id = 2;
-    player.name = "of version 2";
-    auto& stats = player.stats.emplace_back();
+    in[player.name] = "of version 2";
+    auto& stats = in[player.stats].emplace_back();
     stats.attack = 21;
     stats.defense = -22;
     stats.ready = true;
     player.guild = 23;
 }
-template <class In>
-void fill(Player3<In>& player) {
+template <class M, class In>
+void fill(M&& in, Player3<In>& player) {
     player.id = 3;
-    player.name = "of version 3";
-    player.stats.emplace_back().defense = 31;
+    in[player.name] = "of version 3";
+    in[player.stats].emplace_back().defense = 31;
     player.guild = 32;
     player.rank = 33U;
     player.online = true;
     fill_spare(player.rest, 0xb0);
 }
 
+// Fixed messages have no containers.
 template <class In>
 void fill(Hit<In>& hit) {
     hit.kind = 3;
@@ -481,9 +485,9 @@ GAME_RECORD(sample::Point, x, y)
 GAME_RECORD(sample::Key, zone, row, number)
 GAME_RECORD(sample::Part, id, count, name, marks, weight)
 GAME_RECORD(sample::Kinds, u64, i64, f64, u32, i32, f32, u16, i16, u8, i8, yes, no, letter, color, number, level, point, none, one,
-            ten, eleven, fifteen, odd, bytes, reals, flags, words, parts, rows, keys, nothing, by_u32, by_i16, by_level, by_key,
+            seven, eight, fifteen, odd, bytes, reals, flags, words, parts, rows, keys, nothing, by_u32, by_i16, by_level, by_key,
             by_text, nested, some, missing, text, part, list, real, four, two, line, maybe, spare)
-GAME_RECORD(sample::Town, id, tick, name, log, parts, by_text, by_row, by_key, by_id, in_order, counts)
+GAME_RECORD(sample::Town, id, tick, phase, name, log, parts, by_text, by_row, by_key, by_id, in_order, counts)
 GAME_RECORD(sample::Gap, kind, id, end)
 GAME_RECORD(sample::Gaps, kind, id, list)
 GAME_RECORD(sample::Stats1, attack, rest)

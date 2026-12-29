@@ -7,16 +7,13 @@
 #include "verify.hpp"
 
 #include <cstdio>
-#include <cstdlib>
-#include <memory>
-#include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace {
 
 using Message = game::Unit<game::Lib>;
-using Marked = game::Unit<game::Marked>;
 using Buffer = lib::XBuffer<Message>;
 
 bool asked_and_gives_up(std::size_t) {
@@ -26,166 +23,160 @@ bool asked_and_gives_up(std::size_t) {
 
 using test::Case;
 
+// The library must not read it, for only the first bytes are there.
+std::string_view text_of_size(std::size_t size) {
+    static const std::string TEXT(100, 't');
+    return {TEXT.data(), size};
+}
+constexpr std::size_t GIB = std::size_t{1} << 30;
+
 const Case CASES[] = {
-    // A buffer that goes away inside its own edit().
-    {"destroyed",
-     [] {
-         auto buffer = std::make_unique<Buffer>();
-         (void)buffer->edit([&](Message& unit) {
-             unit.level = 1;
-             buffer.reset();
-         });
-     }},
-    {"replaced",
-     [] {
-         Buffer buffer;
-         (void)buffer.edit([&](Message&) { buffer = Buffer(); });
-     }},
-#if TEST_WITH_TRANSACT
-    {"destroyed_in_transact",
-     [] {
-         auto buffer = std::make_unique<Buffer>();
-         (void)transact(*buffer, [&](const Message&, lib::XWriter&) {
-             buffer.reset();
-             return true;
-         });
-     }},
-    {"replaced_in_transact",
-     [] {
-         Buffer buffer;
-         (void)transact(buffer, [&](const Message&, lib::XWriter&) {
-             buffer = Buffer();
-             return false;
-         });
-     }},
-    // A value of another buffer, or of none.
-    {"write_of_another_buffer",
-     [] {
-         Buffer buffer, other;
-         (void)other.edit([&](Message& unit) {
-             (void)transact(buffer, [&](const Message&, lib::XWriter& writer) {
-                 writer.write(unit.level) = 1;
-                 return true;
-             });
-         });
-     }},
-    {"append_to_another_buffer",
-     [] {
-         Buffer buffer, other;
-         (void)other.edit([&](Message& unit) {
-             (void)transact(buffer, [&](const Message&, lib::XWriter& writer) {
-                 writer.append(unit.items).id = 1;
-                 return true;
-             });
-         });
-     }},
-    {"write_of_a_local",
-     [] {
-         Buffer buffer;
-         (void)transact(buffer, [&](const Message&, lib::XWriter& writer) {
-             const int local = 1;
-             writer.write(local) = 2;
-             return true;
-         });
-     }},
-#endif
-    // Containers that are in no buffer, however short their content is.
-    {"text_outside", [] { Message().name = "short"; }},
-    {"long_text_outside", [] { Message().name = "a text that is longer than the record"; }},
-    {"append_text_outside", [] { Message().name.append("a"); }},
-    {"push_back_outside", [] { Message().steps.push_back(1); }},
-    {"emplace_back_outside", [] { Message().items.emplace_back().id = 1; }},
-    {"resize_outside", [] { Message().steps.resize(3); }},
-    {"reserve_outside", [] { Message().steps.reserve(3); }},
-    {"key_outside", [] { Message().bag[4].id = 1; }},
-    {"text_key_outside", [] { Message().notes["key"] = 1; }},
-    {"text_in_optional_outside", [] { Message().title.emplace() = "text"; }},
-    {"marked_outside", [] { Marked().name = "short"; }},
-    {"after_edit",
-     [] {
-         Buffer buffer;
-         Message* kept = nullptr;
-         (void)buffer.edit([&](Message& unit) { kept = &unit; });
-         kept->steps.push_back(1);
-     }},
-    {"in_another_edit",
-     [] {
-         Buffer buffer, other;
-         Message* kept = nullptr;
-         (void)buffer.edit([&](Message& unit) { kept = &unit; });
-         (void)other.edit([&](Message&) { kept->name = "a text that is longer than the record"; });
-     }},
     // More than the format can hold. The handler could not help and is not asked.
     {"block_over_2_gib",
      [] {
          lib::set_memory_handler(&asked_and_gives_up);
          Buffer buffer;
-         (void)buffer.edit([](Message& unit) { unit.steps.reserve(0x60000000); });
+         buffer[buffer->steps].reserve(GIB + GIB / 2);
      }},
     {"count_over_32_bits",
      [] {
          lib::set_memory_handler(&asked_and_gives_up);
          Buffer buffer;
-         (void)buffer.edit([](Message& unit) { unit.steps.resize(~std::size_t{0} / 2 + 2); });
+         buffer[buffer->steps].resize(~std::size_t{0} / 2 + 2);
      }},
     {"records_over_32_bits",
      [] {
          lib::set_memory_handler(&asked_and_gives_up);
          Buffer buffer;
-         (void)buffer.edit([](Message& unit) { unit.items.resize(std::size_t{1} << 31); });
+         buffer[buffer->items].resize(2 * GIB);
      }},
     {"entries_over_32_bits",
      [] {
          lib::set_memory_handler(&asked_and_gives_up);
          Buffer buffer;
-         (void)buffer.edit([](Message& unit) { unit.counts.reserve(std::size_t{1} << 28); });
+         buffer[buffer->counts].reserve(std::size_t{1} << 28);
      }},
     {"blocks_over_2_gib",
      [] {
          lib::set_memory_handler(&asked_and_gives_up);
          Buffer buffer;
-         (void)buffer.edit([](Message& unit) {
-             unit.rows.resize(5);
-             for (auto& row : unit.rows) {
-                 row.reserve(std::size_t{896} << 20);
-             }
-         });
+         buffer[buffer->rows].resize(5);
+         for (auto& row : buffer[buffer->rows]) {
+             buffer[row].reserve(std::size_t{896} << 20);
+         }
+     }},
+    {"text_over_2_gib",
+     [] {
+         lib::set_memory_handler(&asked_and_gives_up);
+         Buffer buffer;
+         buffer[buffer->name] = text_of_size(2 * GIB);
+     }},
+    {"text_over_32_bits",
+     [] {
+         lib::set_memory_handler(&asked_and_gives_up);
+         Buffer buffer;
+         buffer[buffer->name] = text_of_size(4 * GIB + 3);
+     }},
+    {"longer_text_over_32_bits",
+     [] {
+         lib::set_memory_handler(&asked_and_gives_up);
+         Buffer buffer;
+         buffer[buffer->name] = "a text that is longer than its handle";
+         buffer[buffer->name].append(text_of_size(4 * GIB - 30));
+     }},
+    {"key_over_32_bits",
+     [] {
+         lib::set_memory_handler(&asked_and_gives_up);
+         Buffer buffer;
+         buffer[buffer->notes][text_of_size(4 * GIB + 3)] = 1;
+     }},
+    {"element_over_32_bits",
+     [] {
+         lib::set_memory_handler(&asked_and_gives_up);
+         Buffer buffer;
+         buffer[buffer->lines].emplace_back(text_of_size(4 * GIB + 3));
      }},
 #if TEST_HEAP
     {"no_memory",
      [] {
          Buffer buffer;
-         (void)buffer.edit([](Message& unit) {
-             test::gNoMemory = true;
-             unit.steps.resize(100000);
-         });
+         buffer->level = 1;
+         test::gNoMemory = true;
+         buffer[buffer->steps].resize(100000);
      }},
     {"no_memory_with_handler",
      [] {
          lib::set_memory_handler(&asked_and_gives_up);
          Buffer buffer;
-         (void)buffer.edit([](Message& unit) {
-             test::gNoMemory = true;
-             unit.steps.resize(100000);
-         });
+         buffer->level = 1;
+         test::gNoMemory = true;
+         buffer[buffer->steps].resize(100000);
      },
      true},
+    {"no_memory_for_an_empty_buffer",
+     [] {
+         test::gNoMemory = true;
+         Buffer first, second;
+         first->level = 1;   // in the memory that the library has from the start
+         second->level = 1;
+     }},
 #endif
-#if XBUFFER_DEBUG
-    // Only debug builds look for these.
-    {"edit_inside_read",
+    // A record that was taken out goes back in time, and once.
+    {"taken_before_borrow",
      [] {
          Buffer buffer;
-         (void)buffer.edit([](Message& unit) { unit.level = 1; });
-         buffer.read([&](const Message& unit) {
-             (void)buffer.edit([](Message& same) { same.level = 2; });
-             return unit.level;
-         });
+         buffer[buffer->items].resize(3);
+         auto taken = buffer[buffer->items].extract(buffer[buffer->items].begin());
+         (void)buffer.borrow();
+         buffer[buffer->items].push_back(std::move(taken));
      }},
+    {"taken_before_clear_into_another",
+     [] {
+         Buffer buffer, other;
+         buffer[buffer->items].resize(3);
+         auto taken = buffer[buffer->items].extract(buffer[buffer->items].begin());
+         (void)buffer.clear();
+         other[other->items].push_back(std::move(taken));
+     }},
+    {"taken_before_a_move",
+     [] {
+         Buffer buffer;
+         buffer[buffer->items].resize(3);
+         auto taken = buffer[buffer->items].extract(buffer[buffer->items].begin());
+         Buffer other = std::move(buffer);
+         other[other->items].push_back(std::move(taken));
+     }},
+    {"taken_twice",
+     [] {
+         Buffer buffer;
+         buffer[buffer->items].resize(3);
+         auto taken = buffer[buffer->items].extract(buffer[buffer->items].begin());
+         buffer[buffer->items].push_back(std::move(taken));
+         buffer[buffer->items].push_back(std::move(taken));
+     }},
+    // A place that this message does not have.
+    {"field_of_a_larger_message",
+     [] {
+         Buffer large, small;
+         large[large->steps].resize(100000);
+         large[large->name] = "a text behind all of that";
+         small->level = 1;
+         (void)std::string(small[large->name]);
+     }},
+    {"record_moved_by_hand",
+     [] {
+         Buffer large, small;
+         large[large->steps].resize(100000);
+         large[large[large->items].emplace_back().name] = "a text behind all of that";
+         small[small->items].emplace_back();
+         small[small->items][0] = std::move(large[large->items][0]);
+         (void)std::string(small[small[small->items][0].name]);
+     }},
+#if XBUFFER_DEBUG
     {"load_from_itself",
      [] {
          Buffer buffer;
-         (void)buffer.edit([](Message& unit) { unit.level = 1; });
+         buffer->level = 1;
          const lib::XWire wire = buffer.borrow();
          (void)lib::XReceiver<lib::XLink::trusted>(10000).load(buffer, wire);
      }},
@@ -203,13 +194,6 @@ int main(int argc, char** argv) {
     for (const Case& each : CASES) {
         test::gWhere = each.name;
         const auto [text, ended_well] = test::start(argv[0], each.name);
-#if XBUFFER_POISON
-        // AddressSanitizer sees the reference that was kept before the library sees where the container is.
-        if ((each.name == std::string("after_edit") || each.name == std::string("in_another_edit")) && !ended_well &&
-            text.find("ERROR: AddressSanitizer: heap-use-after-free") != std::string::npos) {
-            continue;
-        }
-#endif
         const std::size_t line = text.find("XBuffer: ");
         EXPECT_THAT(!ended_well && line != std::string::npos, text);
         EXPECT_THAT(text.find(test::AFTER) == std::string::npos, text);

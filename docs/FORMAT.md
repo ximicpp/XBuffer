@@ -4,9 +4,9 @@ This page defines every byte that programs exchange: messages, and the four smal
 messages, the hello of the handshake, the frames of deltas, and the [fingerprint](FINGERPRINT.md), which has its own page. An
 implementation in another language can be written from these two pages.
 
-The version of the message format is **1**. It is frozen when the [plan](DESIGN.md#13-the-plan) of this branch is done; until then
-the messages in `tests/format/samples` are those of `rewrite/core`. [Changes](#changes) says what may change after that without
-another version. The rules have names such as **C4**, so that a test or a report can say which one it means.
+The version of the message format is **1**. It is frozen when the [plan](DESIGN.md#13-the-plan) of this branch is done, and with
+it the messages in `tests/format/samples`. [Changes](#changes) says what may change after that without another version. The rules
+have names such as **C4**, so that a test or a report can say which one it means.
 
 - All integers have their lowest byte first, all floating-point numbers are IEEE 754 in the same byte order.
 - *Offsets* count bytes from the start of the message.
