@@ -23,12 +23,12 @@ using KeyArgument = std::conditional_t<std::is_same_v<K, XString>, std::string_v
 
 // Where a key is among the others, or where it belongs.
 struct Found {
+    bool found;   // comes first: with the index in front of it MSVC 19.5x took both together for a 64-bit index
     std::uint32_t index;
-    bool found;
 };
 // What the comparison with the last place of a search says: below 0, 0 or above 0.
 XBUFFER_INLINE Found found_at(const std::byte* place, const std::byte* keys, std::size_t stride, int order) noexcept {
-    return {static_cast<std::uint32_t>(static_cast<std::size_t>(place - keys) / stride) + (order < 0), order == 0};
+    return {order == 0, static_cast<std::uint32_t>(static_cast<std::size_t>(place - keys) / stride) + (order < 0)};
 }
 // Of at least one key. The first 8 characters decide most comparisons. The text of a key is in its handle or in an exact block,
 // which has at least 8 bytes. Behind the last handle there are more bytes of the map.
@@ -52,7 +52,7 @@ XBUFFER_NOINLINE Found search_texts(const Windows& windows, std::byte* keys, std
 template <class K>
 XBUFFER_INLINE Found search(const Windows& windows, std::byte* keys, std::uint32_t size, KeyArgument<K> key) noexcept {
     if (size == 0) {
-        return {0, false};
+        return {false, 0};
     }
     if constexpr (std::is_same_v<K, XString>) {
         return search_texts(windows, keys, size, key);

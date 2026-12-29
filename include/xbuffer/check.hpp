@@ -182,8 +182,8 @@ bool check_values(Check& check, const std::byte* value, std::uint32_t count, con
         bool fine = true;
         if constexpr (IS_KNOWN<KNOWN>) {
             fine = [&]<std::size_t... I>(std::index_sequence<I...>) XBUFFER_INLINE_LAMBDA {
-                return (check_container<KNOWN->slots[I].contents.element, KNOWN->slots[I].contents.value>(check, spot, value,
-                                                                                                         KNOWN->slots[I]) && ...);
+                constexpr const Slot* SLOTS = KNOWN->slots;   // MSVC 19.44 cannot use KNOWN in the next line
+                return (check_container<SLOTS[I].contents.element, SLOTS[I].contents.value>(check, spot, value, SLOTS[I]) && ...);
             }(std::make_index_sequence<KNOWN->slot_count>{});
         } else {
             for (const Slot *slot = table.slots, *const end = slot + table.slot_count; fine && slot != end; ++slot) {

@@ -187,7 +187,7 @@ XBUFFER_NOINLINE Found find_key(const Windows& windows, const Handle& map, const
         return with_integer(type, [&]<class I>() { return search<I>(windows, keys, size, load<I>(key.bytes)); });
     }
     if (size == 0) {
-        return {0, false};
+        return {false, 0};
     }
     const std::byte* const place = last_not_above(keys, size, type.size, [&](const std::byte* stored) {
         return compare_any_keys(type, stored, key.bytes) <= 0;
