@@ -128,6 +128,8 @@ first value to this one in bytes.
 - **P2** With places in use the first `size` of them lead to different values, each at a multiple of the size of a value. These
   values and the holes together are the first ones of the array, without a gap.
 - **P3** The keys ascend.
+- **P4** A string that is a key lies in its handle if it has up to 7 characters, and otherwise in an exact block, also in an image.
+  So a search can compare the first 8 characters at once.
 
 A block of an `XMap<std::uint16_t, XString>` with a capacity of 4, into which the keys 7, 3 and 5 came in this order:
 
@@ -155,8 +157,8 @@ them, which does not have to be all.
 ## The two forms
 
 An **image** is the memory of a buffer, as `borrow()` gives it. All rules above hold. Its blocks stand in any order, roomy or
-exact, with dead blocks between them, and a string of up to 7 characters, also an empty one, can lie in a roomy block. The same
-content has many images, and a receiver must not expect a certain one.
+exact, with dead blocks between them, and a string of up to 7 characters, also an empty one, can lie in a roomy block if it is not
+a key. The same content has many images, and a receiver must not expect a certain one.
 
 A **compact message** is what `pack()` writes. For one content there is exactly one, except for the padding in records and the
 bytes of an `XSpare`, which are copied. So compact messages without padding can be compared, hashed and signed as bytes. In
@@ -180,8 +182,8 @@ place(record):    for each field in order, elements of a std::array one by one, 
 - **C5** Every `bool` and the byte of every `XOptional` that says whether there is a value is 0 or 1. An `XOptional` without a
   value is 0 as a whole. The bytes behind that byte are 0 in every one.
 
-In images the first sentence of C5 holds too, and the value of an `XOptional` without a value has no handle but empty ones. In a
-compact message every handle has only one right value, so a receiver can check the place of a block with one comparison.
+In images the first and the last sentence of C5 hold too, and the value of an `XOptional` without a value has no handle but empty
+ones. In a compact message every handle has only one right value, so a receiver can check the place of a block with one comparison.
 
 ### What a receiver has to check
 

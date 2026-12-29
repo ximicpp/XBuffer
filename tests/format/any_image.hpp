@@ -77,8 +77,8 @@ private:
                     put(*t.element, block, at + i * t.element->size, v.parts[i]);
                 }
                 break;
-            case Kind::optional:   // the other bytes of it, and those of a value that is not there, can be anything
-                set(block, at + t.element->size, !v.parts.empty(), 1);
+            case Kind::optional:   // the bytes of a value that is not there can be anything
+                set(block, at + t.element->size, !v.parts.empty(), t.element->align);
                 if (v.parts.empty()) {
                     no_handles(*t.element, block, at);
                 } else {
@@ -115,8 +115,8 @@ private:
         std::size_t block, first, capacity;
         bool roomy;
     };
-    bool in_block(std::size_t block, std::size_t at, const Type& t, std::size_t size, Place& place) {
-        place.roomy = often();
+    bool in_block(std::size_t block, std::size_t at, const Type& t, std::size_t size, bool roomy, Place& place) {
+        place.roomy = roomy;
         if (size == 0 && !place.roomy) {
             set(block, at, 0, HANDLE);
             return false;
@@ -137,20 +137,20 @@ private:
         return true;
     }
 
-    void put_string(std::size_t block, std::size_t at, const std::string& text) {
-        if (!text.empty() && text.size() <= LENGTH_IN_PLACE && often()) {
+    void put_string(std::size_t block, std::size_t at, const std::string& text, bool key = false) {
+        if (!text.empty() && text.size() <= LENGTH_IN_PLACE && (key || often())) {
             set(block, at, 0, HANDLE);
             write_in_place(mBlocks[block].bytes, at, text);
             return;
         }
         Place place;
-        if (in_block(block, at, STRING, text.size(), place)) {
+        if (in_block(block, at, STRING, text.size(), !key && often(), place)) {
             text.copy(&mBlocks[place.block].bytes[place.first], text.size());
         }
     }
     void put_list(const Type& t, std::size_t block, std::size_t at, const std::vector<Value>& elements) {
         Place place;
-        if (in_block(block, at, t, elements.size(), place)) {
+        if (in_block(block, at, t, elements.size(), often(), place)) {
             for (std::size_t i = 0; i != elements.size(); ++i) {
                 put(*t.element, place.block, place.first + i * t.element->size, elements[i]);
             }
@@ -158,7 +158,7 @@ private:
     }
     void put_map(const Type& t, std::size_t block, std::size_t at, const std::vector<Value>& entries) {
         Place place;
-        if (!in_block(block, at, t, entries.size(), place)) {
+        if (!in_block(block, at, t, entries.size(), often(), place)) {
             return;
         }
         const Arrays arrays(t, place.capacity, place.roomy);
@@ -186,7 +186,12 @@ private:
             std::iota(slots.begin(), slots.end(), std::size_t{0});
         }
         for (std::size_t i = 0; i != entries.size(); ++i) {
-            put(*t.key, place.block, place.first + i * t.key->size, entries[i].parts[0]);
+            const std::size_t key = place.first + i * t.key->size;
+            if (t.key->kind == Kind::string) {
+                put_string(place.block, key, entries[i].parts[0].bytes, true);   // [P4]
+            } else {
+                put(*t.key, place.block, key, entries[i].parts[0]);
+            }
             put(*t.element, place.block, values + slots[i] * stride, entries[i].parts[1]);
         }
     }

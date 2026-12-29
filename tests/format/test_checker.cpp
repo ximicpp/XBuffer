@@ -315,7 +315,7 @@ void test_image_by_hand() {
     changed("[C5]", "a bool that is neither", 60, 2, 1);
     changed("", "a number in an optional without a value", 56, 7, 4, false);
     changed("a byte at 56", "the same with CLEAN", 56, 7, 4);
-    changed("", "the bytes behind has", 61, 7, 1, false);
+    changed("[C5]", "the bytes behind has", 61, 7, 1);
     changed("a byte at 98", "an old byte in the room of a list", 98, 1, 1);
     changed("a byte at 157", "an old byte in a hole", 157, 1, 1);
     changed("", "the same without CLEAN", 157, 1, 1, false);
@@ -325,6 +325,24 @@ void test_image_by_hand() {
     changed("a byte at 168", "a value in the space for one more", 168, 7, 1);
     changed("", "the place of a key that is not there", 136, 7, 4);
     changed("[B2]", "a block over the keys of the map", 32, 0x79, 4);
+}
+
+// The string of a key has the same form in every message.
+void test_keys_in_images() {
+    const Message message = parse("test.Keys {map <string u8>}");
+    const u64 type = fingerprint(message);
+    const auto fault = [&](const char* handle, const char* block) {
+        std::string image = std::string(HEADER, '\0') + bytes_of("29 00 00 00 01 00 00 00 ") + bytes_of(handle) +
+                            bytes_of("07 00 00 00 00 00 00 00") + bytes_of(block);
+        write_header(image, type, false);
+        const Image seen = check_image(message, type, image, false);
+        return seen.faults.empty() ? std::string() : seen.faults[0];
+    };
+    expect(fault("0e 61 62 63 00 00 00 00", "") == "", "a short key in its handle");
+    expect(fault("39 00 00 00 08 00 00 00", "61 62 63 64 65 66 67 68") == "", "a longer key in an exact block");
+    expect(fault("39 00 00 00 03 00 00 00", "61 62 63 00 00 00 00 00").starts_with("[P4]"), "a short key in a block");
+    expect(fault("40 00 00 00 08 00 00 00", "08 00 00 00 00 00 00 00 61 62 63 64 65 66 67 68").starts_with("[P4]"),
+           "a key in a roomy block");
 }
 
 u64 gHoles = 0, gPlaces = 0, gRooms = 0;
@@ -400,6 +418,7 @@ int main() {
     test_rules();
     test_padding();
     test_image_by_hand();
+    test_keys_in_images();
     test_with_itself(100);
     std::printf(gFailures == 0 ? "ok\n" : "%d failures\n", gFailures);
     return gFailures == 0 ? 0 : 1;

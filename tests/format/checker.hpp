@@ -576,7 +576,9 @@ private:
                 } else {
                     v.parts.push_back(element(*t.element, at));
                 }
-                zero_if_compact(has + 1, at + t.size, "[C5] the bytes behind an optional");
+                if (mForm != Form::reach) {
+                    zero(has + 1, at + t.size, "[C5] the bytes behind an optional");
+                }
                 break;
             }
             case Kind::string:
@@ -742,6 +744,9 @@ private:
         zero_if_compact(u64{values} + u64{map.size} * value, map.at + arrays.end, "[C2] the bytes behind the values");
         for (u32 i = 0; i != map.size; ++i) {
             children(*t.key, map.at + i * key, v.parts[i].parts[0]);
+            if (mForm == Form::image && t.key->kind == Kind::string) {
+                key_string(map.at + i * key);
+            }
         }
         for (u32 i = 1; mForm != Form::reach && i < map.size && !mStop; ++i) {
             if (compare_keys(*t.key, v.parts[i - 1].parts[0], v.parts[i].parts[0]) >= 0) {
@@ -750,6 +755,16 @@ private:
         }
         for (u32 i = 0; i != map.size; ++i) {
             children(*t.element, values + slots[i] * value, v.parts[i].parts[1]);
+        }
+    }
+
+    void key_string(u32 place) {
+        Handle handle;
+        const bool right = read_handle(mData + place, true, handle) &&
+                           (handle.state == State::empty || handle.state == State::in_place ||
+                            (handle.state == State::exact && handle.size > LENGTH_IN_PLACE));
+        if (!right && !mStop) {
+            fault(place, "[P4] the block of a key");
         }
     }
 
