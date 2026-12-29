@@ -1,11 +1,8 @@
 # The interface of include/xbuffer/: every header by itself, programs written against it, the fingerprints of
 # docs/FINGERPRINT.md, and what must not compile. Everything here is compiled and nothing is linked.
-set(extensions XBuffer::transact XBuffer::delta XBuffer::handshake XBuffer::evolution XBuffer::fixed XBuffer::untyped
-    XBuffer::big_endian XBuffer::csharp)
-
 function(xbuffer_api_objects name)
     add_library(${name} OBJECT ${ARGN})
-    target_link_libraries(${name} PRIVATE ${extensions})
+    target_link_libraries(${name} PRIVATE XBuffer::evolution)
     if(MSVC)
         target_compile_options(${name} PRIVATE /W3)
     else()
@@ -15,22 +12,18 @@ function(xbuffer_api_objects name)
 endfunction()
 
 set(alone "")
-file(GLOB_RECURSE headers RELATIVE ${PROJECT_SOURCE_DIR}/include CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/include/*.hpp)
-list(REMOVE_ITEM headers xbuffer/ext/reflection.hpp)
+file(GLOB headers RELATIVE ${PROJECT_SOURCE_DIR}/include CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/include/xbuffer/*.hpp)
+list(APPEND headers xbuffer/ext/evolution.hpp)
 foreach(header IN LISTS headers)
     string(MAKE_C_IDENTIFIER ${header} name)
     file(CONFIGURE OUTPUT ${name}.cpp CONTENT "#include <${header}>\n#include <${header}>\n")
     list(APPEND alone ${CMAKE_CURRENT_BINARY_DIR}/${name}.cpp)
 endforeach()
 xbuffer_api_objects(api_headers ${alone})
-set(samples samples/gameserver.cpp)
-if(NOT CMAKE_CXX_BYTE_ORDER STREQUAL "BIG_ENDIAN")
-    list(APPEND samples samples/map_server.cpp)   # with fixed messages, see `refused` below
-endif()
-xbuffer_api_objects(api_samples ${samples} names.cpp types.cpp)
+xbuffer_api_objects(api_programs calls.cpp names.cpp types.cpp)
 xbuffer_api_objects(api_fingerprints ../format/fingerprints.cpp)
 # Every header once more as many clients build, without exceptions and without RTTI.
-xbuffer_api_objects(api_bare ${alone} ${samples})
+xbuffer_api_objects(api_bare ${alone} calls.cpp)
 xbuffer_disable_exceptions(api_bare)
 target_compile_options(api_bare PRIVATE $<IF:$<BOOL:${MSVC}>,/GR-,-fno-rtti>)
 # The same types without their XBUFFER_RECORD lines, and records with a line that C++26 reflection sees the same way.
@@ -40,7 +33,7 @@ function(xbuffer_reflected target)
 endfunction()
 if(TARGET XBuffer::reflection)
     xbuffer_api_objects(api_reflected
-        ${samples} names.cpp types.cpp ../format/fingerprints.cpp)
+        calls.cpp names.cpp types.cpp ../format/fingerprints.cpp)
     xbuffer_reflected(api_reflected)
     xbuffer_api_objects(api_reflection reflection.cpp)
     target_link_libraries(api_reflection PRIVATE XBuffer::reflection)
@@ -88,37 +81,30 @@ set(refused
     "evolved_container|this new FIELD has a container"
     "evolved_padding|in or behind this FIELD of NEW there is padding"
     "evolved_padding_inside|in or behind this FIELD of NEW there is padding"
-    "fixed_container|constraints not satisfied|no matching function|constraints are not satisfied"
-    "fixed_no_message|this message has no XBUFFER_MESSAGE line"
-    "fixed_temporary|deleted"
     "copy_out|deleted"
     "copy_string|private"
+    "copy_record|deleted"
+    "push_record|no matching function|no matching member function|no overloaded function|no match"
+    "copy_list|deleted"
     "copy_buffer|deleted"
-    "copy_sender|deleted"
-    "edit_result|the function returns nothing"
-    "read_view|the result would point into the buffer"
-    "read_pointer|the result would point into the buffer"
-    "read_iterator|the result would point into the buffer"
-    "read_reference|the result would point into the buffer"
-    "read_writes|discards qualifiers|no viable overloaded operator|no operator found|cannot convert 'this' pointer"
+    "text_without_buffer|no match for|no viable overloaded|no operator found"
+    "optional_without_buffer|constraints not satisfied|no function satisfied its constraints|no matching function|no matching member function|constraints are not satisfied"
+    "const_number|read-only|a const value|const object|that is const"
+    "const_text|discards qualifiers|no viable overloaded|no operator found"
+    "const_list_assigned|discards qualifiers|no viable overloaded|no operator found|is ambiguous"
+    "const_list|has no member named|no member named|is not a member of"
+    "const_element|read-only|a const value|const object|that is const"
+    "const_map|no match for|does not provide a subscript operator|does not define this operator"
+    "const_value|read-only|with const-qualified type|const-qualified data member|const object"
     "const_borrow|deleted"
-    "const_edit|discards qualifiers|no matching member function|no matching overloaded function|cannot convert 'this' pointer"
     "temporary_view|deleted"
     "erase_index|deleted"
-    "const_key|read-only member|with const-qualified type|const-qualified data member|that is const"
-    "transact_undeclared|read-only object|with const-qualified type|const object|that is const"
-    "transact_result|the function returns bool"
-    "transact_temporary|deleted"
-    "transact_erase_index|deleted"
-    "ignored_status|nodiscard")
-if(CMAKE_CXX_BYTE_ORDER STREQUAL "BIG_ENDIAN")
-    list(APPEND refused
-        "without_big_endian|a big-endian host needs the target XBuffer::big_endian"
-        "fixed_on_big_endian|fixed messages are not converted")
-endif()
+    "const_key|read-only|with const-qualified type|const-qualified data member|const object"
+    "ignored_status|nodiscard"
+    "ignored_element|nodiscard")
 function(xbuffer_refused name case error)
     add_library(${name} OBJECT EXCLUDE_FROM_ALL refused.cpp)
-    target_link_libraries(${name} PRIVATE ${extensions})
+    target_link_libraries(${name} PRIVATE XBuffer::evolution)
     target_compile_definitions(${name} PRIVATE CASE_${case})
     set_target_properties(${name} PROPERTIES COMPILE_WARNING_AS_ERROR ON)  # or the second run finds the file compiled
     add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} --build ${PROJECT_BINARY_DIR} --target ${name} --config $<CONFIG>)
@@ -136,27 +122,3 @@ foreach(entry IN LISTS refused)
         xbuffer_reflected(refused_reflected_${case})
     endif()
 endforeach()
-
-# An extension costs a program that does not use it nothing: the programs of bench/core have the same machine code with the
-# headers of all extensions in front. The core comes first in both, because the order of the headers alone moves code in GCC.
-find_program(XBUFFER_OBJDUMP objdump)
-find_package(Python3 COMPONENTS Interpreter)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64" AND XBUFFER_OBJDUMP AND Python3_FOUND
-   AND NOT CMAKE_CXX_FLAGS MATCHES "fsanitize|coverage")
-    set(programs ../../bench/core/operations.cpp ../../bench/core/characters.cpp ../../bench/core/small.cpp)
-    file(GLOB extension_headers RELATIVE ${PROJECT_SOURCE_DIR}/include CONFIGURE_DEPENDS
-         ${PROJECT_SOURCE_DIR}/include/xbuffer/ext/*.hpp)
-    # The first describes the records in place of the lines, and the second is in no program but the one that writes C# code.
-    list(REMOVE_ITEM extension_headers xbuffer/ext/reflection.hpp xbuffer/ext/csharp.hpp)
-    foreach(name IN ITEMS api_core_alone api_core_extended)
-        add_library(${name} OBJECT ${programs})
-        target_link_libraries(${name} PRIVATE XBuffer::core)
-        target_compile_definitions(${name} PRIVATE BENCH_SUBJECT="subject_new.hpp" NDEBUG)
-        target_compile_options(${name} PRIVATE -O2 "SHELL:-include xbuffer/xbuffer.hpp")
-    endforeach()
-    foreach(header IN LISTS extension_headers)
-        target_compile_options(api_core_extended PRIVATE "SHELL:-include ${header}")
-    endforeach()
-    add_test(NAME api_same_code COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/same_code.py ${XBUFFER_OBJDUMP}
-             $<TARGET_OBJECTS:api_core_alone> $<TARGET_OBJECTS:api_core_extended> COMMAND_EXPAND_LISTS)
-endif()

@@ -1,19 +1,34 @@
 // Receiving: XReceiver reads a message where it lies, copies it into a buffer, or provides the memory it arrives in.
-// On an untrusted link load() and commit() take only what pack() writes, and view() what can be read without reaching out of the
-// message. docs/API.md, "Receiving".
+//
+//                                  XLink::trusted                XLink::untrusted
+//     takes                        images and compact messages    what pack() writes; an image is not_compact
+//     load() and commit() check    steps 2 to 5                  everything
+//     view() checks                steps 1 to 5                  that everything a program can read lies inside the message
+//
+// The first check that fails decides the result:
+//     1  only view(): the bytes start at a multiple of 8                                      misaligned
+//     2  there are at least 32 bytes, the header                                              damaged
+//     3  mark, format version and fingerprint are those of the type                           wrong_type
+//     4  `used` is the number of bytes, a multiple of 8, and has room for the root            damaged
+//     5  `used` is within the limit of the receiver                                           over_limit
+//     6  untrusted: CLEAN is the only flag, and `dead` is 0                                   not_compact
+//     7  untrusted: the content, by walking through it                                        damaged, or not_compact
+//     8  there is memory for the content                                                      no_memory
 #pragma once
 
 #include <xbuffer/buffer.hpp>
 #include <xbuffer/layout.hpp>
+#include <xbuffer/map.hpp>
+#include <xbuffer/message.hpp>
 #include <xbuffer/status.hpp>
-#include <xbuffer/storage.hpp>
-#include <xbuffer/walk.hpp>
+#include <xbuffer/string.hpp>
+#include <xbuffer/vector.hpp>
 
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <ranges>
+#include <span>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 
@@ -27,142 +42,42 @@ enum class XLink : std::uint8_t {
 template <XLink L>
 class XReceiver;
 
-// A message read where it lies. Valid as long as its bytes are.
+// A message read where it lies, like a constant buffer: view->gold, view[view->name]. Valid as long as its bytes are. A unit of
+// it goes into a buffer with buffer.copy(to, view, view[view->units][0]).
 template <class T>
 class [[nodiscard]] XView {
 public:
-    XView() noexcept : mStatus(XErrc::wrong_type) {}
+    XView() noexcept = default;
 
     explicit operator bool() const noexcept { return bool(mStatus); }
     XStatus status() const noexcept { return mStatus; }
-    const T* operator->() const noexcept { return mRoot; }
-    const T& operator*() const noexcept { return *mRoot; }
+    // Only with a message:
+    const T* operator->() const noexcept;
+    const T& operator*() const noexcept;
+    operator XConstSpace() const noexcept { return XConstSpace(mWindows); }
+    const std::string_view operator[](const XString& text) const noexcept { return XConstSpace(*this)[text]; }
+    template <class E>
+    const std::span<const E> operator[](const XVector<E>& list) const noexcept {
+        return XConstSpace(*this)[list];
+    }
+    template <class K, class V>
+    XMapView<K, V> operator[](const XMap<K, V>& map) const noexcept {
+        return XConstSpace(*this)[map];
+    }
 
 private:
     template <XLink L>
     friend class XReceiver;
 
-    const T* mRoot = nullptr;
-    XStatus mStatus;
+    image::Windows mWindows{};
+    XStatus mStatus = XErrc::wrong_type;
 };
 
 namespace image {
 
-// Steps 2 to 7 of the table in docs/API.md, "Receiving". The code that walks through a type exists only in programs
-// that take it from an untrusted link.
+// Steps 2 to 7. The code that walks through a type exists only in programs that take it from an untrusted link.
 template <XLink L, class T, bool ONLY_READ = false>
-XErrc inspect(XBytes message, std::size_t limit) noexcept {
-    constexpr const Table& TABLE = MessageLayout<T>::TABLE;
-    if (const XErrc error = inspect_header(message, TABLE, limit); error != XErrc::ok) {
-        return error;
-    }
-    if constexpr (L == XLink::trusted) {   // but not every program that writes images is finished
-        return XBUFFER_DEBUG != 0 && !is_sound(message, TABLE) ? XErrc::damaged : XErrc::ok;
-    } else if constexpr (ONLY_READ) {
-        return inspect_reach<TABLE>(message);
-    } else {
-        return inspect_content<TABLE>(message);
-    }
-}
-
-using Inspect = XErrc (*)(XBytes message, std::size_t limit) noexcept;
-
-// A view leaves the message where it arrived, often in no cache of this processor. The program then goes from one part to the
-// next and waits for each of them, longer than a copy would have taken. A small message is mostly read as a whole: the
-// processor starts to load all of it at once. The header comes first, because the program waits for it, and a processor
-// loads only 10 to 16 lines at the same time.
-XBUFFER_INLINE void start_to_load(XBytes message) noexcept {
-    constexpr std::size_t LINE = 64, SMALL = 32 * LINE;
-    if (message.size() <= SMALL) {
-        const std::byte* const end = message.data() + message.size();
-        for (const std::byte* line = message.data() - address_of(message.data()) % LINE; line < end; line += LINE) {
-            XBUFFER_PREFETCH(line);
-        }
-    }
-}
-
-// The buffer takes over an image or a compact message, whose bytes can start anywhere.
-XBUFFER_NOINLINE XStatus load(Buffer& buffer, XBytes message, std::size_t limit, Inspect inspect) noexcept {
-    if (is_busy(buffer)) {
-        return XErrc::busy;
-    }
-    if constexpr (XBUFFER_DEBUG != 0) {
-        if (is_within(message.data(), buffer.data, buffer.room)) {
-            fail("load() gets bytes that lie in the buffer that it loads them into");
-        }
-    }
-    const XErrc result = inspect(message, limit);
-    return result == XErrc::ok ? replace_with_message(buffer, message) : result;
-}
-// The usual case: a message from a trusted link, and a buffer with room that no scope can be using. Its last step is to copy
-// the bytes, so nothing has to be kept in registers for later. False: nothing has happened.
-XBUFFER_INLINE bool load_in_place(Buffer& buffer, XBytes message, const Table& table, std::size_t limit) noexcept {
-    const bool clean = table.message->to_players;
-    if (XBUFFER_DEBUG != 0 || current_scope() != nullptr || message.size() > buffer.room || buffer.pieces != nullptr ||
-        !has_numbers() || inspect_header(message, table, limit) != XErrc::ok ||
-        (clean && (flags_at(message.data()) != CLEAN || message.size() < buffer.used))) [[unlikely]] {
-        return false;
-    }
-    write_message(buffer, message, clean ? CLEAN : std::uint8_t{0}, ++last_change, clean);  // has_numbers()
-    return true;
-}
-
-// The memory of XIncoming, without the type of the message. It is a buffer whose content is not to be trusted yet.
-struct Incoming {
-    Buffer memory;
-    std::uint32_t size = 0;                                            // that the message can have
-    Inspect inspect = nullptr;
-};
-
-XBUFFER_NOINLINE XErrc prepare(Incoming& incoming, Buffer& reuse, std::size_t bytes) noexcept {
-    if (is_busy(reuse)) {
-        return XErrc::busy;
-    }
-    if (bytes > incoming.memory.limit) {
-        return XErrc::over_limit;
-    }
-    const std::uint32_t limit = incoming.memory.limit;
-    const std::uint32_t least = std::max(static_cast<std::uint32_t>(bytes), root_end(*reuse.table));
-    if (!provide(reuse, least)) {
-        return XErrc::no_memory;
-    }
-    set_written(reuse, 0);
-    incoming.memory = std::move(reuse);
-    incoming.memory.limit = limit;
-    incoming.size = static_cast<std::uint32_t>(bytes);
-    return XErrc::ok;
-}
-
-XBUFFER_NOINLINE XErrc commit(Incoming& incoming, Buffer& target, std::size_t actual) noexcept {
-    Buffer& memory = incoming.memory;
-    if (memory.data == nullptr) {
-        return XErrc::wrong_type;
-    }
-    if (is_busy(target)) {
-        return XErrc::busy;
-    }
-    if (actual > incoming.size) {
-        return XErrc::damaged;
-    }
-    const XBytes message(memory.data, actual);
-    if (const XErrc error = incoming.inspect(message, memory.limit); error != XErrc::ok) {
-        return error;
-    }
-    // The network can have written more than the message, so what lies behind it is not zeroed. An edit() does so as it needs.
-    memory.used = memory.zeroed = static_cast<std::uint32_t>(actual);
-    memory.free = free_blocks_of(memory.header());
-    if (memory.clean && (memory.header().flags & CLEAN) == 0) [[unlikely]] {
-        // From a program without the mark: it can have removed content between the blocks.
-        if (!tidy(memory, Form::growing, true)) {
-            return XErrc::no_memory;
-        }
-    }
-    set_flags(memory, memory.clean);
-    memory.change = next_change();
-    memory.limit = target.limit;
-    target = std::move(memory);
-    return XErrc::ok;
-}
+XErrc inspect(XBytes message, std::size_t limit) noexcept;
 
 }  // namespace image
 
@@ -176,22 +91,27 @@ public:
 
     explicit operator bool() const noexcept { return bool(mStatus); }
     XStatus status() const noexcept { return mStatus; }
-    std::byte* data() noexcept { return mIncoming.memory.data; }
-    std::size_t size() const noexcept { return mIncoming.size; }
+    std::byte* data() noexcept { return image::space_of(mMemory).windows.first; }
+    std::size_t size() const noexcept { return mSize; }
 
     // Checks the message and hands it to the target. If the result is not ok, the target is as before and the bytes stay
     // here. `actual` is the size of the message if it is smaller than size(); a larger one is damaged.
     XStatus commit(XBuffer<T>& target) noexcept { return commit(target, size()); }
     XStatus commit(XBuffer<T>& target, std::size_t actual) noexcept {
-        return image::commit(mIncoming, image::buffer_of(target), actual);
+        if (actual > mSize) {
+            return XErrc::damaged;
+        }
+        return image::commit(image::space_of(mMemory), image::space_of(target), actual, mMemory.limit(), mInspect);
     }
 
 private:
     template <XLink L>
     friend class XReceiver;
-    explicit XIncoming(std::size_t limit) noexcept : mIncoming{image::Buffer(image::MessageLayout<T>::TABLE, limit)} {}
+    XIncoming(std::size_t limit, image::Inspect inspect) noexcept : mMemory(limit), mInspect(inspect) {}
 
-    image::Incoming mIncoming;
+    XBuffer<T> mMemory;   // its content is not to be trusted yet, and its limit is that of the receiver
+    std::size_t mSize = 0;
+    image::Inspect mInspect;
     XStatus mStatus;
 };
 
@@ -199,12 +119,13 @@ private:
 template <XLink L>
 class XReceiver {
 public:
-    // Messages above the limit are refused; the limit of the target counts only from its next edit() on. An object may be
-    // over its own limit when it is sent, so between servers choose the limit well above that of the objects.
+    // Messages above the limit are refused; the limit of the target counts only when it is sent. Between servers choose the
+    // limit well above that of the objects, or an object that is over its own limit can be stored but not loaded again.
     explicit constexpr XReceiver(std::size_t limit) noexcept : mLimit(limit) {}
 
     constexpr std::size_t limit() const noexcept { return mLimit; }
 
+    // The buffer gets a copy of the message, whose bytes can start anywhere but not in the buffer itself.
     template <class T>
     XStatus load(XBuffer<T>& target, XBytes message) const noexcept;
     template <class T>
@@ -220,39 +141,5 @@ public:
 private:
     std::size_t mLimit;
 };
-
-template <XLink L>
-template <class T>
-XStatus XReceiver<L>::load(XBuffer<T>& target, XBytes message) const noexcept {
-    image::Buffer& buffer = image::buffer_of(target);
-    if constexpr (L == XLink::trusted) {
-        if (image::load_in_place(buffer, message, image::MessageLayout<T>::TABLE, mLimit)) [[likely]] {
-            return XErrc::ok;
-        }
-    }
-    return image::load(buffer, message, mLimit, &image::inspect<L, T>);
-}
-
-template <XLink L>
-template <class T>
-XView<T> XReceiver<L>::view(XBytes message) const noexcept {
-    image::start_to_load(message);
-    XView<T> result;
-    result.mStatus = image::address_of(message.data()) % image::BLOCK_ALIGN != 0 ? XErrc::misaligned
-                                                                                 : image::inspect<L, T, true>(message, mLimit);
-    if (result) {
-        result.mRoot = image::object_at<T>(message.data() + sizeof(image::Header));
-    }
-    return result;
-}
-
-template <XLink L>
-template <class T>
-XIncoming<T> XReceiver<L>::prepare(XBuffer<T>& reuse, std::size_t bytes) const noexcept {
-    XIncoming<T> result(mLimit);
-    result.mIncoming.inspect = &image::inspect<L, T>;
-    result.mStatus = image::prepare(result.mIncoming, image::buffer_of(reuse), bytes);
-    return result;
-}
 
 }  // namespace xbuffer

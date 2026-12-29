@@ -17,7 +17,7 @@ Numbers are written with their lowest byte first: `u8` 1 byte, `u16` 2 bytes, `u
 then its characters.
 
 ```text
-input(message)   = name of the message, fields(record)
+input(message)   = 58 4f, name of the message, fields(record)
 fields(record)   = for each field that takes part, in the order of the record:
                        name of the field, kind u8, offset u32, size u32, detail(type)
                    then 0 as u8, size of the record u32
@@ -31,7 +31,9 @@ detail(record)   = fields(record)
 detail(others)   = nothing
 ```
 
-- Offsets and sizes are those of the C++ type in bytes: 12 for a string, a vector and a map; for an optional the size of its
+- The first two bytes are the mark of this [format](FORMAT.md#the-header), `X` `O`. The version of XBuffer on `rewrite/core` begins
+  with the name, so the same record never has the same fingerprint in both.
+- Offsets and sizes are those of the C++ type in bytes: 8 for a string, a vector and a map; for an optional the size of its
   value plus its alignment.
 - A field without a name of its own, an element or a key, has neither a name nor an offset.
 - The C++ names of records do not take part: a nested record can be renamed. The name of the message, the names of the fields
@@ -87,10 +89,11 @@ XSpare<8> spare; }`. It is the third version of `struct Spare1 { std::uint64_t i
 `example.Spare`, so these are the bytes of all three:
 
 ```text
+58 4f                                           the mark
 0d 00 65 78 61 6d 70 6c 65 2e 53 70 61 72 65    name of the message, 13 characters
 02 00 69 64                                     name of the field: id
 01 00 00 00 00 08 00 00 00                      unsigned integer, offset 0, size 8
 00 18 00 00 00                                  end of the fields, size of the record: 24
 ```
 
-Fingerprint: `0x1da10e0fbaec7ebd`.
+Fingerprint: `0x0a81f2d6ffd4621e`.

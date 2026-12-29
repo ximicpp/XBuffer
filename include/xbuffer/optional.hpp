@@ -1,45 +1,54 @@
 // XOptional: a value that may be missing, stored in place. A missing value is all zeros.
-// docs/API.md, "Containers", has the rules that all four containers share.
 #pragma once
 
 #include <xbuffer/content.hpp>
-#include <xbuffer/layout.hpp>
-#include <xbuffer/type.hpp>
+#include <xbuffer/format.hpp>
+#include <xbuffer/space.hpp>
+#include <xbuffer/string.hpp>
 
 #include <cstddef>
-#include <cstring>
 #include <type_traits>
 #include <utility>
 
 namespace xbuffer {
 
+// Without containers in T it is a plain value: it can be copied, and changed directly. With containers it can only be moved, and
+// is changed through the message, which gives back what is below the value: message[hero.title].reset().
 template <class T>
 class XOptional {
 public:
     constexpr XOptional() noexcept = default;
-    XOptional& operator=(const XOptional& other);
-    XOptional& operator=(const XOptional& other) noexcept
-        requires std::is_trivially_copyable_v<T>
-    = default;
-    // The value may be a part of this very object.
-    template <class A>
-        requires(!std::is_same_v<std::remove_cvref_t<A>, XOptional> && std::is_assignable_v<T&, A>)
-    XOptional& operator=(A&& value) {
-        if (!has_value()) {
-            image::make_new<T>(mValue);
-            mHas[0] = std::byte{1};
-        }
-        image::set_value(**this, std::forward<A>(value));
-        return *this;
-    }
-
-    // Without containers in it, it can be copied out of the buffer.
     XOptional(const XOptional&) noexcept
         requires std::is_trivially_copyable_v<T>
     = default;
+    XOptional& operator=(const XOptional&) noexcept
+        requires std::is_trivially_copyable_v<T>
+    = default;
+    XOptional(XOptional&& other) noexcept   // `other` has no value then
+        requires(!std::is_trivially_copyable_v<T>);
+    XOptional& operator=(XOptional&& other) noexcept   // the two change places
+        requires(!std::is_trivially_copyable_v<T>);
 
-    T& emplace();  // T{}, in place of what was there
-    void reset() noexcept;
+    ~XOptional()
+        requires std::is_trivially_copyable_v<T>
+    = default;
+    constexpr ~XOptional()   // see ~XString()
+        requires(!std::is_trivially_copyable_v<T>)
+    {
+        if (!std::is_constant_evaluated() && has_value()) {
+            (**this).~T();
+        }
+    }
+
+    template <class A>
+        requires(std::is_trivially_copyable_v<T> && !std::is_same_v<std::remove_cvref_t<A>, XOptional> &&
+                 std::is_assignable_v<T&, A>)
+    XOptional& operator=(A&& value);
+    T& emplace() noexcept   // T{}, in place of what was there
+        requires std::is_trivially_copyable_v<T>;
+    void reset() noexcept
+        requires std::is_trivially_copyable_v<T>;
+
     bool has_value() const noexcept;
     explicit operator bool() const noexcept;
     T& operator*() noexcept;
@@ -48,63 +57,35 @@ public:
     const T* operator->() const noexcept;
 
 private:
-    XOptional(const XOptional&) noexcept = default;  // private: a container cannot leave its buffer
-
-    static constexpr const image::Table& table() { return image::Layout<image::Described<T>::type>::TABLE; }
+    XOptional(const XOptional&) noexcept = default;   // private, see XString
 
     alignas(T) std::byte mValue[sizeof(T)]{};
-    std::byte mHas[alignof(T)]{};  // byte 0 is 0 or 1, the others are 0: no padding, so a copy has none to bring along
+    std::byte mHas[alignof(T)]{};   // byte 0 is 0 or 1, the others are 0: no padding, so a copy has none to bring along
 };
 
 template <class T>
-XBUFFER_INLINE bool XOptional<T>::has_value() const noexcept {
-    return mHas[0] != std::byte{0};
-}
-template <class T>
-XBUFFER_INLINE XOptional<T>::operator bool() const noexcept {
-    return has_value();
-}
-template <class T>
-XBUFFER_INLINE T& XOptional<T>::operator*() noexcept {
-    return *image::object_at<T>(mValue);
-}
-template <class T>
-XBUFFER_INLINE const T& XOptional<T>::operator*() const noexcept {
-    return *image::object_at<T>(mValue);
-}
-template <class T>
-XBUFFER_INLINE T* XOptional<T>::operator->() noexcept {
-    return image::object_at<T>(mValue);
-}
-template <class T>
-XBUFFER_INLINE const T* XOptional<T>::operator->() const noexcept {
-    return image::object_at<T>(mValue);
-}
+class XOptionalAccess {
+public:
+    XOptionalAccess(const XOptionalAccess&) noexcept = default;
+    XOptionalAccess& operator=(const XOptionalAccess&) = delete;   // XSpace::copy() copies the value
 
-template <class T>
-void XOptional<T>::reset() noexcept {
-    if constexpr (table().slot_count != 0) {
-        if (has_value()) {
-            image::release_below(image::scope_of(this), mValue, 1, table());
-        }
-    }
-    std::memset(mValue, 0, sizeof(mValue));
-    mHas[0] = std::byte{0};
-}
-template <class T>
-T& XOptional<T>::emplace() {
-    reset();
-    mHas[0] = std::byte{1};
-    return image::make_new<T>(mValue);
-}
-template <class T>
-XOptional<T>& XOptional<T>::operator=(const XOptional& other) {
-    if (other.has_value()) {
-        *this = *other;
-    } else {
-        reset();
-    }
-    return *this;
-}
+    template <class A>
+        requires image::Takes<T, A>
+    const XOptionalAccess& operator=(A&& value) const;
+    T& emplace() const;   // T{}, in place of what was there
+    void reset() const noexcept;
+
+    bool has_value() const noexcept;
+    explicit operator bool() const noexcept;
+    T& operator*() const noexcept;
+    T* operator->() const noexcept;
+
+private:
+    friend class XSpace;
+    XOptionalAccess(image::Space& space, XOptional<T>& optional) noexcept : mSpace(&space), mOptional(&optional) {}
+
+    image::Space* mSpace;
+    XOptional<T>* mOptional;
+};
 
 }  // namespace xbuffer

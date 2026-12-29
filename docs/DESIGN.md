@@ -5,9 +5,10 @@ a C++ core, and for servers that spend most of their time on passing whole messa
 **handle**: where its content starts, counted from the beginning of the message, and how long it is. The version on
 `rewrite/core` stays as it is; the two are developed side by side and their messages are different.
 
-Until a part of the [plan](#13-the-plan) has replaced it, everything else in this branch, the library, its tests and the other
-documents, is still the version of `rewrite/core`. [explore/offsets](../explore/offsets/README.md) has the prototype that this
-design was tried with, and all measurements behind it.
+The core, [FORMAT.md](FORMAT.md) and [FINGERPRINT.md](FINGERPRINT.md) are those of this version. Until its part of the
+[plan](#13-the-plan) has replaced it, everything else in this branch, the extensions, C#, tests, examples and the other
+documents, is still what `rewrite/core` has, and is not built. [explore/offsets](../explore/offsets/README.md) has the prototype
+that this design was tried with, and all measurements behind it.
 
 ## 1. What it has to do
 
@@ -66,7 +67,8 @@ world.pack(message);                          // the compact form, for players a
 ```
 
 There is no `edit()` and no `read()`. `const XBuffer<World>&` gives constant content. A function that works on a record of any
-message takes the message as `XSpace&`, the base class of every buffer: `void rename(XSpace& in, Unit& unit)`.
+message takes the message as `XSpace&`, the base class of every buffer: `void rename(XSpace& in, Unit& unit)`. One that only reads
+takes an `XConstSpace` by value, to which buffers and views convert: `int count(XConstSpace in, const Unit& unit)`.
 
 **C#** (.NET 11). The generator writes a view for each type:
 
@@ -111,12 +113,13 @@ using var world = XBuffer<World>.Attach(game_world());
 
 ## 3. The bytes
 
-Little-endian. Offsets count from the first byte of the message. Everything that this section does not mention is as in
-[FORMAT.md](FORMAT.md): records and padding (R1), numbers, `bool`, `std::array`, `XSpare`, fixed messages, the hello. Part 1
-rewrites that document for this version.
+Little-endian. Offsets count from the first byte of the message. [FORMAT.md](FORMAT.md) defines every byte; this section has
+what is new and why. Records, numbers, `bool`, `std::array`, `XSpare`, fixed messages, the hello and the frames of deltas are as
+on `rewrite/core`, but for five special masks in a frame, which were for distances that change their sign.
 
-**Header**, 32 bytes, with the fields of `rewrite/core`. The mark is `X` `O`, the version 1, and the fingerprint starts from
-another number, so each version refuses the messages of the other one as `wrong_type`. `free` is always 0.
+**Header**, 32 bytes, with the fields of `rewrite/core`. The mark is `X` `O` and the version 1. The hash of the fingerprint
+begins with the mark, so each version refuses the messages of the other one as `wrong_type`, also fixed messages and whole
+frames, whose own marks are the same. `free` is always 0, and `dead` counts only what the sender knows of.
 
 **Handle**, 8 bytes, alignment 4: `u32 at`, `u32 size`. It is the whole of an `XString`, `XVector` or `XMap` in a record. The
 content lies in a block, which starts at a multiple of 8 and has a multiple of 8 bytes. That leaves the three lowest bits of
@@ -182,10 +185,12 @@ read, so its first fields are fixed, in this order (offsets for 64-bit hosts):
 | 36 | `stamp` | what a view compares, see [section 6](#6-c-sharp), or 0 while somebody watches |
 | 40 | `current` | the number of the views that are valid. It counts on when the object is used for another message, and is never 0 |
 | 44 | `enter` | 0, or the reason why the next one who wants to change something has to [come in](#coming-in) first |
-| 48 | `interface` | `u64`: the version of what the languages share, the size of the whole object, and whether AddressSanitizer is on |
+| 48 | `version` | `u64`: the version of what the languages share, the size of the whole object, and whether AddressSanitizer is on |
 
-`XBuffer<T>` adds no member to `XSpace`, which a `static_assert` checks, and the object has the same layout with every setting
-of a build: `interface` stands for all of it, for both sides change the ends, chains and limits behind the fields above as well.
+A 32-bit host has the same fields, with 4 bytes for each address.
+
+`XBuffer<T>` adds no member to `XSpace`, which `tests/api` checks, and the object has the same layout with every setting
+of a build: `version` stands for all of it, for both sides change the ends, chains and limits behind the fields above as well.
 
 **Pieces.** The first piece holds the message. When it is full, a new piece continues the offsets; no block is moved and no
 reference ends. A new piece is as large as twice the message so far, or as the block that needs it plus 1 KB. `borrow()` puts
@@ -223,6 +228,7 @@ their content at least, half of it at most, from 4 KB on all of it.
 | `borrow()` | more than a quarter is dead, or an eighth that is at least 1 KB; or the message is over its limit and anything is dead |
 | `next()` | more than three quarters are dead, because deltas do not want the bytes to move; or it is over its limit |
 | `tidy()` | more than three quarters are dead. It also joins the pieces. If there is nothing to do it is two comparisons |
+| each of them, in the buffer of a receiver | never. Content that came from `apply()` stays as its sender has laid it out, dense or not, until another call brings new content. Tidying gives a new `base`, so a server that receives deltas and calls `borrow()` between them would need the whole message each time: `borrow()` tidies earlier than the `next()` of the sender |
 
 `pack()` changes nothing, so a program that only packs has to call `tidy()` at the end of each round. Without it 17 KB of
 content took 15.8 MB after a million changes, because dead blocks wait by size and are not merged; with it the bound is that of
@@ -231,9 +237,12 @@ content took 15.8 MB after a million changes, because dead blocks wait by size a
 **Records that are dropped.** `unit = Unit{}` and a record that goes out of scope take their blocks with them, and nobody counts
 these as dead. So the destructor of a handle that still has a block adds one to an atomic counter of the program; whoever
 reaches a message from C++, `from()` included, puts the address of this counter into the control block, for the calls of C#.
-When `borrow()`, `next()` or `tidy()` finds the counter changed, it walks through the content once and counts what is alive. A
-buffer into which nobody has [come](#coming-in) since the last time does not look, so one dropped record does not make a server
-walk through all its objects. Measured: no false marks in filling, sorting, erasing and taking out, and no time.
+`borrow()`, `next()` and `tidy()` walk through the content and count what is alive if the counter, or its address, has changed
+and one of these holds: the bytes in use, `end - dead`, are more than 1 KB above 5/4 of the last count; the message is over its
+limit; it is for players. The last count is made when a message arrives or is tidied. Without the second condition one dropped
+record made every message of the program count itself, and `rich.hop` took 2.2 times as long; with it nothing, and a message
+with 552 bytes of content, whose record is dropped in every round, stays at 680 bytes instead of growing to 2.4 MB. Filling,
+sorting, erasing and taking out make no false marks.
 
 **Room for a round.** New memory for an arriving message is an eighth larger than the message, at least 256 bytes, so that small
 changes stay in the first piece. Without it renaming a tenth of 1,000 units cost a second piece and a copy of all. Measured: no
@@ -265,14 +274,15 @@ All of them were measured, and none is obvious from the source:
 `buffer[field]` returns an *access*: two addresses, that of the space and that of the field. It is meant for one expression or
 one loop. Accesses have the member functions that the containers have on `rewrite/core`, with the same names and the same
 meaning ([API.md](API.md#containers)), also when an argument is an element or a part of the container itself: the old block is
-given back after the last read. `buffer[text]` of a constant one is a `std::string_view`, `buffer[list]` a `std::span`.
+given back after the last read. `buffer[text]` of a constant one is a `std::string_view`, `buffer[list]` a `std::span`, and
+`buffer[map]` an `XMapView`. These results are `const`, or `constant[text] = "Ada"` would compile and change nothing.
 
 | Instead of | |
 | --- | --- |
 | `buffer.edit(f)`, `buffer.read(f)` | nothing: write `buffer->...` and `buffer[...]` |
 | what the end of `edit()` did | `borrow()` and `next()` do it; a program that only calls `pack()` calls `tidy()` at the end of a round |
 | `over_limit` of `edit()` | `borrow()`, `pack()` and `next()` return it, after tidying, and the bytes are there all the same: whoever stores an object can store one that is over its limit |
-| `to = from` for records with containers | `buffer.copy(to, source, from)`; the same buffer or another one |
+| `to = from` for records with containers | `buffer.copy(to, source, from)`; the same buffer, another one or a view |
 | `XString` with methods in a record | a handle, 8 bytes, that can only be moved |
 | `text.c_str()` | `std::string(buffer[text])`: no zero stands behind a text |
 
@@ -287,12 +297,15 @@ given back after the last read. `buffer[text]` of a constant one is a `std::stri
 ### Records outside of a message
 
 A record of a message can be sorted, swapped and moved within its message: its handles stay right, because offsets count from
-the message. `extract()` returns an `XTaken<T>`, which holds the record and knows the message it came from:
+the message. `extract()` of a record with containers returns an `XTaken<T>`, which holds the record and knows the message it
+came from:
 
-- `push_back()`, `insert()` and `emplace()` of the same message move it in, those of another message copy its content and give
-  the blocks back where they came from. So `bob[bob->units].push_back(alice[alice->units].extract(it))` is a trade between two
-  players.
+- `push_back()` and `insert()` of the same message move it in, those of another message copy its content and give the blocks
+  back where they came from. So `bob[bob->units].push_back(alice[alice->units].extract(it))` is a trade between two players.
 - If it is dropped, its blocks go back to its message.
+- A call of rule 1 ends it like a reference. It remembers `current`: if that has changed, putting it into a list ends the
+  program, and dropping it only counts one dropped record and does not touch its blocks, which can be in other hands by then.
+- It must not live longer than its buffer, because its destructor looks at it.
 - There is no `push_back(T&&)` for records with containers: `emplace_back()` makes one in its place.
 
 ### When references end
@@ -309,25 +322,39 @@ This is the whole rule, for C++, C# and Python:
 
 ### Coming in
 
-Whoever wants to change something starts at the root: `buffer->`, `buffer.root()`, in C# `Root`. References do not outlive a
-call of rule 1, so this is the one place where a change can be noticed before it happens. The way to a root that is not constant
-looks at `enter`, one comparison, and if it is not 0 a function runs first:
+Whoever wants to change something starts at the root: `buffer->`, `*buffer`, in C# `Root`. References do not outlive a call of
+rule 1, so this is the one place where a change can be noticed before it happens. The way to a root that is not constant looks
+at `enter`, one comparison, and if it is not 0 a function runs first:
 
 | Reason | What it does |
 | --- | --- |
 | The buffer is empty | takes memory and starts from `T{}`. Until then `first` leads to a constant message `T{}` of the program, so that reading an empty buffer needs no check and no memory |
 | Nobody has come in since `next()` or `apply()` | takes this note away. It is one atomic store of 0, so threads of C# that only read may all take `Root` |
-| A transaction is open | saves the whole message, once. C++ writes numbers with plain stores that nobody sees; after this they may do so |
+| A transaction is open | saves the whole message, once, and takes the reason away. C++ writes numbers with plain stores that nobody sees; after this they may do so. `Root` of C# saves nothing here, because each access of a view is [seen](#watching) |
 
 Measured, against the same without it: at most 0.2 ns, in `one.numbers_1k` and `small.edit_scalar`; nothing in whole messages.
 Constant access does not look and stays free for any number of threads.
 
-So **change numbers** mean what they mean on [`rewrite/core`](API.md#change-numbers): the same number, the same bytes. While the
-note is there, the number of the buffer stands for its bytes, because `next()` and `apply()` have ended all references. Without
-the note the next `next()` gives a new number, and `copy_from()` gives the copy one of its own; a copy of a buffer that has the
-note gets number and note. Calls that lay the content out again or join pieces give a new number too. `next()` of an object that
-nobody has touched takes 20 ns and not the microsecond of comparing 6.5 KB. Taking a root that is not constant counts as a
-change, whether something is written or not.
+`enter` is read and written as a relaxed atomic.
+
+**Two change numbers.** A buffer has two, both unique in the process, for two questions:
+
+| | Whose question | A new one comes from |
+| --- | --- | --- |
+| `change` | a sender: are these the bytes that I have sent? | `next()`, if somebody has come in since the last one; and everything in the next row, but see `copy_from()` below |
+| `base` | a receiver: is this still the image that my frames change? | every call that writes the content or lays it out anew: `load()`, `commit()`, `clear()`, `copy_from()`, `apply()`, a tidying, a transaction that is committed. Not joining pieces, which changes no byte of the image |
+
+- `change` means what the number of [`rewrite/core`](API.md#change-numbers) means, the same number, the same bytes, as long as
+  the note "nobody has come in" is there. `copy_from()` copies the number and the note if there is one. Otherwise the copy gets
+  a number of its own. It copies `base` and that the content is a receiver's whenever it copies the image as it is, so an
+  `XDeltaReceiver` can be copied together with its buffer. Moving a buffer takes everything along.
+- `next()` of an object that nobody has touched takes 20 ns and not the microsecond of comparing 6.5 KB. Taking a root that is
+  not constant counts, whether something is written or not, so what only reads should do it through a constant buffer.
+- Coming in is no reason for `apply()` to ask for the whole message, or a client in C# that reads between two frames would never
+  get a delta. So **a program that writes into the buffer of a receiver makes a mistake that a release build does not notice**.
+  Debug builds and `XChecks` compare a hash of the image and end the program.
+- A transaction that is refused puts back both numbers and `enter`. One that is committed gives new ones; the note is there
+  afterwards if it was there before and nobody has come in from C++.
 
 ### States
 
@@ -408,8 +435,8 @@ units[0].hp -= damage;
 This is the price of `ref`, and the guide says it next to the first example. `XChecks` finds it by the pattern in dead memory,
 as in section 5.
 
-Taking `Root` counts as a change, because a `ref` can be written to. An object that C# only reads between two frames is compared
-as a whole by `next()`.
+Taking `Root` counts as coming in, because a `ref` can be written to. An object that C# only reads between two frames is
+compared as a whole by `next()`; a receiver goes on taking [deltas](#coming-in).
 
 ### Watching
 
@@ -419,9 +446,9 @@ does what is asked for and then the access. In all other times this costs nothin
 measured, also with place and length. What gives back or shortens a block, or writes a text into the block it has, looks at
 `stamp` itself; none of it is in the way of a push or a read.
 
-While a transaction is open, the slow way saves the lines of 64 bytes that the asked bytes lie in, each the first time: the
-field, the whole element for a `ref T`, all elements for a `Span`. So **C# has transactions without declaring anything**, which
-`rewrite/core` does not have:
+While a transaction is open, the slow way saves the lines of 64 bytes that the asked bytes lie in, each the first time and no
+further than its piece of memory: the field, the whole element for a `ref T`, all elements for a `Span`. So **C# has
+transactions without declaring anything**, which `rewrite/core` does not have:
 
 ```csharp
 bool bought = player.Transact(p => {
@@ -438,7 +465,7 @@ something saves the whole message once; its changes are undone with those of C#.
 ## 7. C++ and C#: one message
 
 `XShared<T>` is an `XBuffer<T>` whose object lies in memory that is never given back to the system; `address()` is that of its
-control block. `XBuffer<T>.Attach(address)` compares `interface` and the fingerprint and throws if they differ. The other way
+control block. `XBuffer<T>.Attach(address)` compares `version` and the fingerprint and throws if they differ. The other way
 round, `XBuffer<World>::from(control)` reaches in C++ a message that C# owns, or returns null.
 
 There is no copy, no message between the two and nothing to synchronize: both use the same object, and no state is kept twice.
@@ -493,8 +520,8 @@ What a server does with a message that it receives, changes a little and sends o
 | --- | --- |
 | Handshake, evolution, fixed messages, reflection | taken over; they work on types and not on content |
 | `transact(buffer, f)` | the function gets `const T&` and an `XWriter`. Numbers are named first, as on `rewrite/core`: `w.write(p.gold) -= price`. `w[...]` saves by itself what it changes, and an element before it gives a reference to it: `w[p.items][item] += 1`; a walk gives constants |
-| How it puts back | It saves old bytes with their addresses. While it is open no old block dies for good, none is extended where it is, dead blocks are not taken, and the end does not come back below where it was. So putting back is: the saved bytes in reverse order, the old end, the new pieces gone. The change number is the old one again |
-| `XDeltaSender<T>`, `XDeltaReceiver<T>` | as on `rewrite/core`, with the same frames, because [change numbers](#coming-in) work as there: `next()` skips an object that nobody has touched, compares only the named places after `XDeltaSender::transact()`, and the whole message after any other change; `apply()` returns `need_whole` if somebody else has changed the buffer |
+| How it puts back | It saves old bytes with their addresses. While it is open no old block dies for good, none is extended where it is, dead blocks are not taken, and the end does not come back below where it was. So putting back is: the saved bytes in reverse order, the old end, the new pieces gone. The [change numbers](#coming-in) are the old ones again |
+| `XDeltaSender<T>`, `XDeltaReceiver<T>` | as on `rewrite/core`, with [nearly the same frames](#3-the-bytes), by the two [change numbers](#coming-in): `next()` skips an object that nobody has touched; compares only the named places after `XDeltaSender::transact()`, if nobody has come in before, meanwhile or since; and the whole message after any other change. `apply()` returns `need_whole` if `base` is another one |
 
 ## 11. Speed
 
@@ -533,7 +560,7 @@ takes 1.3 times as long. Public numbers come from an Apple M4 only.
 | Damaged messages | every bit of a message turned, random bytes, all under AddressSanitizer and UndefinedBehaviorSanitizer |
 | Every call in every state | the table in section 5, for C++ and C# |
 | Mistakes of a program | each one that section 5 names ends a debug build; with AddressSanitizer at its line |
-| What the review found | its small programs, now as tests: dropped records, a server that only packs, a trade between two messages, moved buffers, a write after its list grew, a transaction over a field behind the first 64 bytes, C++ called inside a transaction of C# |
+| What the review found | its small programs, now as tests: dropped records, a server that only packs, a trade between two messages, moved buffers, a write after its list grew, a transaction over a field behind the first 64 bytes, C++ called inside a transaction of C#, a receiver whose content is read between two frames, one that borrows between two frames, an `XTaken` that outlives a tidying |
 | Transactions | a random one that is refused leaves every byte as it was; with content, pieces and chains in every state |
 | C# and Python | the random changes of the C++ tests with the same numbers give the same compact message |
 | One message, two languages | C# and C++ take turns at random changes, also in the middle of each other's, against one model. The tests of `feature/csharp-shared-memory` (`test_share.cpp`, `Shared.cs`) are the start |
@@ -565,6 +592,9 @@ containers on this branch (`type`, `config`, `status`, `memory`, `layout`, `keys
   of section 11. It moves the tests that it needs itself.
 - Done: `tests/public` for buffers, containers, maps, receiving and damaged messages passes; every cell within its limit or
   decided; at most 7,000 lines, 800 in a file (5,000 should do). The prototype is removed.
+- Built so far: the first pull request. `space.hpp` has the control block, `content.hpp` and `message.hpp` what C# and Python
+  will call too, `string`, `vector`, `map`, `optional`, `buffer` and `receiver.hpp` the interface;
+  [calls.cpp](../tests/api/calls.cpp) uses all of it.
 
 **Part 2, tests and benchmarks.** Section 12 without C#, Python and platforms; `bench/core` and its limits; the reader of the
 format and its samples. Starts after the declarations and writes against them; what cannot run yet waits for part 1.

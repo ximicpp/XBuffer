@@ -1,5 +1,8 @@
 # The targets of the headers in include/xbuffer/: XBuffer::core for a program that uses the core alone, and one target for
-# each extension in include/xbuffer/ext/, which brings the core along. docs/API.md lists them.
+# each extension in include/xbuffer/ext/, which brings the core along.
+#
+# On this branch most extensions are still those of rewrite/core: they have no target, and are not installed, until their part
+# of the plan in docs/DESIGN.md has replaced them.
 set(XBUFFER_TARGETS "")
 function(xbuffer_header_target name)
     string(TOUPPER ${name} suffix)
@@ -23,15 +26,8 @@ elseif(CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")
     target_compile_options(XBuffer_CORE INTERFACE /Zc:__cplusplus /permissive-)
 endif()
 
-xbuffer_header_target(transact core)
-xbuffer_header_target(delta transact)
-xbuffer_header_target(handshake core)
 xbuffer_header_target(evolution core)
-xbuffer_header_target(fixed core)
-xbuffer_header_target(untyped core)
-xbuffer_header_target(csharp core)
-xbuffer_header_target(big_endian core)
-target_compile_definitions(XBuffer_BIG_ENDIAN INTERFACE XBUFFER_BIG_ENDIAN=1)
+set(XBUFFER_EXTENSIONS evolution reflection PARENT_SCOPE)   # those that work
 if(XBUFFER_HAS_REFLECTION)   # cmake/XBufferToolchain.cmake
     xbuffer_header_target(reflection core)
     target_compile_features(XBuffer_REFLECTION INTERFACE cxx_std_26)
