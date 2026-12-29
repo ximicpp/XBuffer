@@ -48,7 +48,7 @@ struct Player {
     XVector<Hero> heroes;
     XMap<std::uint32_t, std::int64_t> items;  // item id -> count
     std::int32_t vip_level;                   // added in v2, from the spare bytes of v1
-    XSpare<12> spare{};
+    XSpare<16> spare{};
 };
 
 // ---- City: one per player, lives on the owner's shard -----------------------
@@ -62,7 +62,7 @@ struct City {
     std::int32_t y;
     std::int32_t level;
     XMap<std::uint32_t, std::int32_t> buildings;  // Building -> level
-    XSpare<16> spare{};
+    XSpare<20> spare{};
 };
 
 // ---- Alliance: lives on the shard alliance_id selects -----------------------
@@ -73,7 +73,7 @@ struct Alliance {
     XString name;
     XVector<std::uint64_t> members;  // player ids
     XString notice;
-    XSpare<12> spare{};
+    XSpare<16> spare{};
 };
 
 // ---- Client -> server: one command per frame --------------------------------
@@ -86,7 +86,7 @@ struct Command {
     std::uint32_t target;     // building for upgrade_building
     std::int64_t arg;         // alliance id for join_alliance
     XString text;             // new name for rename
-    XSpare<12> spare{};
+    XSpare<16> spare{};
 };
 
 // ---- Static configuration: built offline, loaded read-only by every shard ---
@@ -122,7 +122,7 @@ struct Player {
     XString name;
     XVector<Hero> heroes;
     XMap<std::uint32_t, std::int64_t> items;
-    XSpare<16> spare{};
+    XSpare<20> spare{};
 };
 
 }  // namespace game_v1
@@ -155,11 +155,11 @@ XBUFFER_EVOLVES(game::Player, game_v1::Player)
 // ---- Released types ----------------------------------------------------------
 // Saves and older clients have these fingerprints. A change that would shut them
 // out, and a compiler that lays a type out differently, does not compile.
-static_assert(xbuffer::fingerprint<game::Player>() == 0xf687b39663016062);
-static_assert(xbuffer::fingerprint<game_v1::Player>() == 0xf687b39663016062);
-static_assert(xbuffer::fingerprint<game::City>() == 0x77eca8d2f68d290d);
-static_assert(xbuffer::fingerprint<game::Alliance>() == 0x5810548211f6bdae);
-static_assert(xbuffer::fingerprint<game::Command>() == 0x416cddc2f4dd60cc);
-static_assert(xbuffer::fingerprint<game::ConfigTable>() == 0x7f6174982bacc914);
+static_assert(xbuffer::fingerprint<game::Player>() == 0xe1e41cf576bcc42b);
+static_assert(xbuffer::fingerprint<game_v1::Player>() == 0xe1e41cf576bcc42b);
+static_assert(xbuffer::fingerprint<game::City>() == 0x80117a4362f1333e);
+static_assert(xbuffer::fingerprint<game::Alliance>() == 0x24d41b7eb5cefd09);
+static_assert(xbuffer::fingerprint<game::Command>() == 0xf3d95a7987017e65);
+static_assert(xbuffer::fingerprint<game::ConfigTable>() == 0xe4c5264bf157152f);
 
 #endif

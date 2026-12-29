@@ -744,11 +744,12 @@ void Shard::alliance_claimed(std::uint64_t aid, const std::string& token, LoadRe
                          loaded.message());
     }
     if (!saved || (!loaded && loaded.code() != XErrc::no_memory)) {
-        loaded = a.edit([&](game::Alliance& v) {
-            v.alliance_id = aid;
-            v.name = "Alliance " + std::to_string(aid);
-            v.notice = "Welcome!";
-        });
+        loaded = a.reserve(256);
+        if (loaded) {
+            a->alliance_id = aid;
+            a[a->name] = "Alliance " + std::to_string(aid);
+            a[a->notice] = "Welcome!";
+        }
         dirty_alliances_.insert(aid);
     }
     if (!loaded) {  // no memory: again in 1 s
@@ -762,33 +763,34 @@ void Shard::alliance_claimed(std::uint64_t aid, const std::string& token, LoadRe
 }
 
 XStatus Shard::create(OwnedPlayer& e, std::uint64_t player_id) {
-    XStatus status = e.player.edit([&](PlayerRecord& p) {
-        p.player_id = player_id;
-        p.city_id = player_id;
-        p.level = 1;
-        p.gold = 300;
-        p.food = 500;
-        p.name = "p" + std::to_string(player_id);
-        for (std::uint32_t hero = 1; hero <= 3; ++hero) {
-            game::Hero& h = p.heroes.emplace_back();
-            h.id = hero;
-            h.level = 1;
-            h.star = 1;
-        }
-        p.items[100u] = 5;
-    });
-    if (status && node_.options().profile == NewPlayerProfile::slg) status = add_slg_profile(e.player);
-    if (status)
-        status = e.city.edit([&](game::City& c) {
-            c.city_id = player_id;
-            c.owner_id = player_id;
-            c.x = std::int32_t(player_id % 1000);
-            c.y = std::int32_t((player_id / 1000) % 1000);
-            c.level = 1;
-            c.buildings[std::uint32_t(game::Building::town_hall)] = 1;
-            c.buildings[std::uint32_t(game::Building::farm)] = 1;
-        });
+    // Only the memory can be missing, so it is asked for first.
+    const bool slg = node_.options().profile == NewPlayerProfile::slg;
+    XStatus status = e.player.reserve(slg ? 4608 : 384);
+    if (status) status = e.city.reserve(192);
     if (!status) return status;
+    PlayerRecord& p = *e.player;
+    p.player_id = player_id;
+    p.city_id = player_id;
+    p.level = 1;
+    p.gold = 300;
+    p.food = 500;
+    e.player[p.name] = "p" + std::to_string(player_id);
+    for (std::uint32_t hero = 1; hero <= 3; ++hero) {
+        game::Hero& h = e.player[p.heroes].emplace_back();
+        h.id = hero;
+        h.level = 1;
+        h.star = 1;
+    }
+    e.player[p.items][100u] = 5;
+    if (slg) add_slg_profile(e.player);
+    game::City& c = *e.city;
+    c.city_id = player_id;
+    c.owner_id = player_id;
+    c.x = std::int32_t(player_id % 1000);
+    c.y = std::int32_t((player_id / 1000) % 1000);
+    c.level = 1;
+    e.city[c.buildings][std::uint32_t(game::Building::town_hall)] = 1;
+    e.city[c.buildings][std::uint32_t(game::Building::farm)] = 1;
     e.dirty = true;
     node_.creates.add();
     return status;
@@ -1042,7 +1044,7 @@ void Shard::resync(std::uint64_t player_id, std::uint32_t gateway) {
 bool Shard::save(OwnedPlayer& e, bool release) {
     SaveItem item;
     item.images.resize(2);
-    item.id = e.player.read([](const PlayerRecord& p) { return p.player_id; });
+    item.id = std::as_const(e.player)->player_id;
     if (!e.player.pack(item.images[0]) || !e.city.pack(item.images[1])) {
         node_.save_failures.add();
         std::fprintf(stderr, "node %u: save of %llu failed\n", node_.id(), ull(item.id));
@@ -1174,34 +1176,31 @@ bool Shard::refuse(const char*) {
 }
 
 std::int32_t Shard::building_level(const OwnedPlayer& e, game::Building b) {
-    return e.city.read([&](const game::City& c) {
-        auto it = c.buildings.find(std::uint32_t(b));
-        return it == c.buildings.end() ? 0 : it->second;
-    });
+    const auto buildings = e.city[e.city->buildings];
+    const auto it = buildings.find(std::uint32_t(b));
+    return it == buildings.end() ? 0 : it->second;
 }
 
 bool Shard::upgrade(OwnedPlayer& e, std::uint32_t building) {
     std::int32_t max_level = 0;
     std::int64_t per_level = 0;
-    config_.read([&](const game::ConfigTable& t) {
-        for (const game::BuildingConfig& b : t.buildings)
-            if (b.building == building) {
-                max_level = b.max_level;
-                per_level = b.gold_per_level;
-            }
-    });
+    for (const game::BuildingConfig& b : std::as_const(config_)[std::as_const(config_)->buildings])
+        if (b.building == building) {
+            max_level = b.max_level;
+            per_level = b.gold_per_level;
+        }
     if (max_level == 0) return refuse("unknown building");
     const std::int32_t level = building_level(e, game::Building(building));
     if (level >= max_level) return refuse("max level");
     const std::int64_t cost = std::int64_t(level + 1) * per_level;
-    if (e.player.read([](const PlayerRecord& p) { return p.gold; }) < cost) return refuse("gold");
+    if (std::as_const(e.player)->gold < cost) return refuse("gold");
     // Both or none. The building can fail (no room), so its transaction is the
     // last thing the other one does: without the building the gold comes back,
     // and after it nothing can fail (a changed number takes no room).
     const XStatus status = e.player_sender.transact(e.player, [&](const PlayerRecord& p, XWriter& w) {
         w.write(p.gold) -= cost;
         return bool(e.city_sender.transact(e.city, [&](const game::City& c, XWriter& cw) {
-            cw.entry(c.buildings, building) = level + 1;
+            cw[c.buildings][building] = level + 1;
             if (game::Building(building) == game::Building::town_hall) cw.write(c.level) = level + 1;
             return true;
         }));
@@ -1229,7 +1228,7 @@ bool Shard::rename(OwnedPlayer& e, std::string_view name) {
     for (char ch : name)
         if (ch < 0x20 || ch > 0x7E) return refuse("name characters");
     const XStatus status = e.player_sender.transact(e.player, [&](const PlayerRecord& p, XWriter& w) {
-        w.write(p.name) = name;
+        w[p.name] = name;
         return true;
     });
     return status || refuse("no room");
@@ -1302,12 +1301,12 @@ void Shard::command(std::uint64_t player_id, std::uint32_t gateway, std::uint32_
             changed = ran ? kBoth : 0;
             break;
         case game::CommandKind::rename:
-            ran = rename(*e, c.text.view());
+            ran = rename(*e, view[c.text]);
             changed = ran ? kPlayer : 0;
             break;
         case game::CommandKind::join_alliance: {
             const auto aid = std::uint64_t(c.arg);
-            const std::uint64_t now_in = e->player.read([](const PlayerRecord& p) { return p.alliance_id; });
+            const std::uint64_t now_in = std::as_const(e->player)->alliance_id;
             if (aid == 0 || aid > kAllianceCount || (now_in != 0 && now_in != aid)) {
                 ran = refuse("alliance");
                 break;
@@ -1357,15 +1356,15 @@ void Shard::add_member(std::uint64_t alliance_id, std::uint64_t player_id, std::
     std::uint64_t result = kJoinUnavailable;  // not loaded now (its claim is in flight or failed)
     if (auto it = alliances_.find(alliance_id); it != alliances_.end()) {
         enum JoinState { full, member, room };
-        const JoinState state = it->second.read([&](const game::Alliance& a) {
-            for (std::uint64_t m : a.members)
-                if (m == player_id) return member;
-            return a.members.size() >= 1000 ? full : room;
-        });
+        const XBuffer<game::Alliance>& alliance = it->second;
+        const std::span<const std::uint64_t> members = alliance[alliance->members];
+        const JoinState state = std::ranges::find(members, player_id) != members.end() ? member
+                                : members.size() >= 1000                               ? full
+                                                                                       : room;
         admitted = state != full;
         if (state == room) {
             admitted = bool(transact(it->second, [&](const game::Alliance& a, XWriter& w) {
-                w.append(a.members) = player_id;
+                w[a.members].push_back(player_id);
                 return true;
             }));
             if (admitted) dirty_alliances_.insert(alliance_id);
@@ -1396,7 +1395,7 @@ void Shard::joined(std::uint64_t player_id, std::uint64_t alliance_id) {
         return;
     }
     bool changed = false;
-    if (alliance_id != 0 && e->player.read([](const PlayerRecord& p) { return p.alliance_id; }) == 0) {
+    if (alliance_id != 0 && std::as_const(e->player)->alliance_id == 0) {
         const XStatus status = e->player_sender.transact(e->player, [&](const PlayerRecord& p, XWriter& w) {
             w.write(p.alliance_id) = alliance_id;
             return true;
@@ -1709,7 +1708,7 @@ void Shard::transferred(std::uint64_t player_id, const std::string& token, LoadR
 bool Shard::reload_config(const std::string& wire) {
     const Clock::time_point start = Clock::now();
     if (!peer_rx_.load(config_, wire)) return false;  // the table is as before
-    config_version.set(std::int64_t(config_.read([](const game::ConfigTable& c) { return c.version; })));
+    config_version.set(std::int64_t(std::as_const(config_)->version));
     config_reload_ns.set(std::int64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count()));
     return true;
 }
@@ -2069,7 +2068,7 @@ AdminResponse Node::admin_reload_config() {
     // The file comes from the operator's tool: checked in full before a shard sees it.
     if (const XStatus status = XReceiver<XLink::untrusted>(kConfigLimit).load(table, wire); !status)
         return AdminResponse{400, std::string("the table is refused: ") + status.message() + "\n"};
-    const std::uint32_t version = table.read([](const game::ConfigTable& c) { return c.version; });
+    const std::uint32_t version = std::as_const(table)->version;
     for (std::size_t i = 0; i < shards_.size(); ++i) {
         auto done = std::make_shared<std::promise<bool>>();
         auto answer = done->get_future();

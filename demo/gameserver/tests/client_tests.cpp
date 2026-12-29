@@ -67,20 +67,16 @@ std::string frame(std::uint8_t type, std::string_view body) {
 // The server side of one player: its state and what the client holds.
 struct FakeServer {
     FakeServer() {
-        CHECK(player.edit([](game::Player& v) {
-            v.player_id = kPlayer;
-            v.city_id = kPlayer;
-            v.gold = 500;
-            v.level = 1;
-            v.name = "p";
-            v.heroes.emplace_back().id = 1;
-            v.items[7] = 3;
-        }));
-        CHECK(city.edit([](game::City& v) {
-            v.city_id = kPlayer;
-            v.owner_id = kPlayer;
-            v.buildings[std::uint32_t(game::Building::farm)] = 2;
-        }));
+        player->player_id = kPlayer;
+        player->city_id = kPlayer;
+        player->gold = 500;
+        player->level = 1;
+        player[player->name] = "p";
+        player[player->heroes].emplace_back().id = 1;
+        player[player->items][7] = 3;
+        city->city_id = kPlayer;
+        city->owner_id = kPlayer;
+        city[city->buildings][std::uint32_t(game::Building::farm)] = 2;
     }
     static constexpr std::uint64_t kPlayer = 100123;
 
@@ -132,9 +128,7 @@ struct FakeServer {
         reply = frame(g_ack, handshake_hello<game::Player, game::City, game::Command>());
         return bool(handshake_check<game::Player, game::City, game::Command>(r.rest()));
     }
-    void add_gold(std::int64_t n) {
-        CHECK(player.edit([&](game::Player& v) { v.gold += n; }));
-    }
+    void add_gold(std::int64_t n) { player->gold += n; }
 
     // The next player delta is written and never arrives.
     void lose_player_delta() {
@@ -195,9 +189,7 @@ void test_session() {
     ReplicaSummary r = c.summary();
     CHECK(r.gold == 500 && r.farm == 2 && r.name == "p" && r.vip == 0);
     CHECK(counters.key_deltas == 2);
-    CHECK(s.player.read([&](const game::Player& p) {
-        return s.city.read([&](const game::City& v) { return c.same_as(p, v); });
-    }));
+    CHECK(c.same_as(s.player, s.city));
 
     // Applied: the small delta carries the ack.
     CommandWriter w;
@@ -374,19 +366,15 @@ void test_previous_release() {
     CHECK(c.previous_release());
     c.set_ticket(sign_login_ticket("0123456789abcdef", FakeServer::kPlayer, 2'000'000'000));
     FakeServer s;
-    CHECK(s.player.edit([](game::Player& p) { p.vip_level = 3; }));
+    s.player->vip_level = 3;
     log_in(c, s, 1'000'000, 0, 0);
     ReplicaSummary r = c.summary();
     CHECK(r.gold == 500 && r.vip == -1);
-    CHECK(s.player.edit([](game::Player& p) {
-        p.vip_level = 4;
-        p.gold = 777;
-    }));
+    s.player->vip_level = 4;
+    s.player->gold = 777;
     CHECK(c.receive(s.player_delta(), 1'000'000));
     CHECK(c.summary().gold == 777 && counters.apply_failures == 0);
-    CHECK(s.player.read([&](const game::Player& p) {
-        return s.city.read([&](const game::City& v) { return c.same_as(p, v); });
-    }));
+    CHECK(c.same_as(s.player, s.city));
     std::string pw, cw;
     CHECK(bool(c.save_replicas(pw, cw)) && !pw.empty() && !cw.empty());
 }
@@ -443,19 +431,15 @@ void test_writer_and_compare() {
     const XReceiver<XLink::untrusted> rx(kCommandLimit);
     XBuffer<game::Command> cmd;
     CHECK(bool(rx.load(cmd, wire)));
-    CHECK(cmd.read([](const game::Command& c) {
-        return c.player_id == 42 && c.kind == std::uint32_t(game::CommandKind::rename) && c.text == "a new name";
-    }));
+    CHECK(cmd->player_id == 42 && cmd->kind == std::uint32_t(game::CommandKind::rename) && cmd[cmd->text] == "a new name");
     CHECK(bool(w.write(42, game::CommandKind::collect, 0, 0, {}, wire)));  // the buffer is reused
     CHECK(bool(rx.load(cmd, wire)));
-    CHECK(cmd.read([](const game::Command& c) { return c.text.empty(); }));
+    CHECK(cmd[cmd->text].empty());
 
     FakeServer s, t;
-    CHECK(t.player.edit([](game::Player& p) { p.items[7] = 4; }));
-    CHECK(s.player.read([&](const game::Player& a) {
-        return t.player.read([&](const game::Player& b) { return !same_player(a, b); });
-    }));
-    CHECK(s.city.read([&](const game::City& a) { return same_city(a, a); }));
+    t.player[t.player->items][7] = 4;
+    CHECK(!same_player(s.player, t.player));
+    CHECK(same_city(s.city, s.city));
 }
 
 }  // namespace
