@@ -382,11 +382,18 @@ In C# `busy` is an `XError` or, where a call returns none, an exception; and so 
 `other[hero.name]` compiles, and so does moving a record by hand from one message into another. With `XBUFFER_DEBUG`, on in
 debug builds, the program ends at that line:
 
-- Every buffer registers its memory and its blocks in a *ledger*, and every way from a handle to its content asks for both.
-- A record outside of every message is remembered with the message it came from, and may only go back there.
-- All calls of rule 1 move the memory. What dies, a block or a whole memory, is filled with a pattern and kept for a while; when
-  it is used again, given back, and in `borrow()`, the pattern is looked at. So a write through a reference that had ended is
-  reported, without AddressSanitizer. With it, the exact line is.
+- Every buffer has a *ledger*, which knows its memory and its blocks. Whoever names a field with `message[...]` goes by there: a
+  field that lies in the memory of another buffer is a mistake, and so is a container whose block this message does not know.
+- A record outside of every message, one that a program has moved to its stack, is known by its blocks: it can go back into its
+  own message, and into no other.
+- All calls of rule 1 move the memory, and look whether each container has a block of its own. What dies, a block or a whole
+  memory, is filled with a pattern and kept for a while; when it is given back, blocks at the next call of rule 1, the pattern is
+  looked at. So a write through a reference that had ended is reported, without AddressSanitizer. With it, the exact line is.
+- An image from a trusted link in which a block, a flag or the order of the keys is wrong is `damaged`.
+
+Up to 256 KB of blocks are kept between two calls of rule 1, and of each buffer the last two memories. Inside a transaction
+nothing is kept, because the old bytes can be needed again. So the blocks of a message can lie elsewhere than in a release build;
+the compact form is the same.
 
 The ledger lies outside of the object, behind one pointer to a table of functions. Every build of the library calls it when it
 takes or gives back a block and the pointer is not null, release builds too. So a debug build of the C++ program works on one
@@ -600,11 +607,11 @@ containers on this branch (`type`, `config`, `status`, `memory`, `layout`, `keys
   of section 11. It moves the tests that it needs itself.
 - Done: `tests/public` for buffers, containers, maps, receiving and damaged messages passes; every cell within its limit or
   decided; at most 7,000 lines, 800 in a file (5,000 should do). The prototype is removed.
-- Built so far: everything but the debug checks and the speed of section 11. `space.hpp` has the control block, `blocks.hpp`
-  the pieces and the chains. `content.hpp`, `entries.hpp` and `message.hpp` are what C# and Python call too, with `walk.hpp` for
-  the walks along the tables, `search.hpp` for keys and `check.hpp` for messages that are not trusted. `pack.hpp` is the same
-  walk made for each type. `string`, `vector`, `map`, `optional`, `buffer` and `receiver.hpp` are the interface;
-  [calls.cpp](../tests/api/calls.cpp) uses all of it.
+- Built so far: everything but the speed of section 11. `space.hpp` has the control block, `blocks.hpp` the pieces and the
+  chains. `content.hpp`, `entries.hpp` and `message.hpp` are what C# and Python call too, with `walk.hpp` for the walks along the
+  tables, `search.hpp` for keys and `check.hpp` for messages that are not trusted. `pack.hpp` is the same walk made for each type.
+  `debug.hpp` is the ledger: only debug builds of the C++ interface start one, and every build works with it. `string`, `vector`,
+  `map`, `optional`, `buffer` and `receiver.hpp` are the interface; [calls.cpp](../tests/api/calls.cpp) uses all of it.
 
 **Part 2, tests and benchmarks.** Section 12 without C#, Python and platforms; `bench/core` and its limits; the reader of the
 format and its samples. Starts after the declarations and writes against them; what cannot run yet waits for part 1.

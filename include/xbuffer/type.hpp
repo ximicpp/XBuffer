@@ -268,9 +268,16 @@ struct FieldsOf {
     }
 };
 
-// What a new record has: the default values in its declaration, which have to be constants.
+// What a new record has: the default values in its declaration, which have to be constants. It is never destroyed: GCC with
+// -fsanitize=undefined does not take the destructor of an std::array of containers for a constant one.
 template <class T>
-inline constexpr T START{};
+union Constant {
+    constexpr Constant() noexcept : value{} {}
+    constexpr ~Constant() {}
+    T value;
+};
+template <class T>
+inline constexpr Constant<T> START{};
 
 template <class T>
 struct Described {
@@ -286,7 +293,7 @@ struct Described {
                           "bit-fields, no packing and no alignas");
             result.count = static_cast<std::uint32_t>(Fields::value.size());
             result.fields = Fields::value.data();
-            result.start = &START<T>;
+            result.start = &START<T>.value;
             if constexpr (!std::is_void_v<VersionBefore<T>>) {
                 result.evolves = true;
                 result.evolves_from = &Described<VersionBefore<T>>::type;
@@ -301,7 +308,7 @@ struct Described {
         if constexpr (kind == Kind::array) {
             static_assert(Container<T>::count > 0, "XBuffer: a std::array in a record has at least one element");
             result.count = Container<T>::count;
-            result.start = &START<T>;
+            result.start = &START<T>.value;
         }
         return result;
     }

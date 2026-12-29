@@ -155,9 +155,18 @@ void set_text(XCtl* c, xbuffer::XString& text, std::string_view value) { xc_set_
 
 // ---------------------------------------------------------------- the same changes on both sides
 
+// In a debug build an XBuffer keeps for a while what nobody uses any more. So that both have the same blocks, this one does too.
+XCtl* new_twin() {
+    XCtl* const made = xc_new(world_message(), xbuffer::image::MAX_USED);
+#if XBUFFER_DEBUG
+    xbuffer::image::start_ledger(*reinterpret_cast<xbuffer::image::Space*>(made));
+#endif
+    return made;
+}
+
 class Twins {
 public:
-    Twins() : mOther(xc_new(world_message(), xbuffer::image::MAX_USED)) { REQUIRE(mOther != nullptr); }
+    Twins() : mOther(new_twin()) { REQUIRE(mOther != nullptr); }
     ~Twins() {
         xc_free(mOther);
         xc_free(mIncoming);
@@ -372,7 +381,7 @@ public:
             break;
         }
         case 4: {
-            XCtl* const copy = xc_new(world_message(), xbuffer::image::MAX_USED);
+            XCtl* const copy = new_twin();
             REQUIRE(xc_copy(copy, mOther) == OK);
             std::swap(mOther, const_cast<XCtl*&>(copy));
             REQUIRE(xc_free(copy) == OK);

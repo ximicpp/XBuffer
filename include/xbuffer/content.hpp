@@ -526,7 +526,9 @@ XBUFFER_NOINLINE void set_text(Space& space, Handle& handle, std::string_view te
             const std::uint32_t size = static_cast<std::uint32_t>(text.size());
             will_write(space, &handle, sizeof(Handle));
             will_write(space, content, capacity);
-            std::memmove(content, text.data(), size);   // it can be a part of this text
+            if (size != 0) {   // else its address can be null
+                std::memmove(content, text.data(), size);   // it can be a part of this text
+            }
             if (size < before) {
                 set_smaller_size(space, handle, TEXT, content, size);
             } else {
@@ -544,6 +546,9 @@ XBUFFER_NOINLINE void set_text(Space& space, Handle& handle, std::string_view te
     }
 }
 XBUFFER_NOINLINE void append_text(Space& space, Handle& handle, std::string_view text) {
+    if (text.empty()) {
+        return;
+    }
     const std::string_view before = text_of(space.windows, handle);
     const std::uint64_t size = std::uint64_t{before.size()} + text.size();
     if (before.empty() && !handle.in_block()) {

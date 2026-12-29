@@ -124,8 +124,12 @@ XBUFFER_INLINE const XStringAccess& XStringAccess::operator=(const XStringAccess
 inline void XStringAccess::append(std::string_view text) const { image::append_text(*mSpace, *mHandle, text); }
 inline void XStringAccess::clear() const noexcept { image::clear(*mSpace, *mHandle, image::TEXT); }
 
-XBUFFER_INLINE XStringAccess XSpace::operator[](XString& text) noexcept { return {mSpace, image::handle_of(text)}; }
+XBUFFER_INLINE XStringAccess XSpace::operator[](XString& text) noexcept {
+    image::look_at(&mSpace, &text, &image::TEXT);
+    return {mSpace, image::handle_of(text)};
+}
 XBUFFER_INLINE const std::string_view XConstSpace::operator[](const XString& text) const noexcept {
+    image::look_at(mSpace, &text, &image::TEXT);
     return image::text_of(*mWindows, image::handle_of(text));
 }
 

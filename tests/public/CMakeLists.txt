@@ -48,3 +48,5 @@ endfunction()
 
 find_package(Threads REQUIRED)
 xbuffer_public_test(test_model)
+xbuffer_public_test(test_debug)
+target_compile_definitions(test_debug PRIVATE XBUFFER_DEBUG=1)

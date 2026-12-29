@@ -323,17 +323,43 @@ XBUFFER_INLINE void will_end(Space& space, void* place, std::size_t bytes) noexc
 // What a debug build knows about the blocks of a message, to find the mistakes that docs/DESIGN.md names. Every build calls it, also
 // a release build, so that both can work on one message. While there is one, nothing else is slower.
 struct LedgerCalls {
-    // A block that has grown is taken again, with its new size.
+    // A block that has another size now is taken again.
     void (*takes)(Ledger& self, const Space& space, std::uint32_t offset, std::uint32_t bytes) noexcept;
     // True: the ledger keeps the block for a while, as a watcher does.
     bool (*gives)(Ledger& self, Space& space, std::uint32_t offset, std::uint32_t bytes) noexcept;
+    // Somebody goes from a container to its content, or, with null, only names a field.
+    void (*looks)(Ledger& self, const Space& space, const void* field, const Contents* contents) noexcept;
+    // All references end: the first step of a call that says so.
+    void (*settles)(Ledger& self, Space& space) noexcept;
     // The blocks have moved, or the buffer has another content. The next one who looks something up walks through it.
     void (*forgets)(Ledger& self) noexcept;
+    // The message lies in other pieces now.
+    void (*moves)(Ledger& self, const Space& space) noexcept;
+    // Memory that the buffer does not need any more, which the ledger gives back later.
+    void (*keeps)(Ledger& self, const MemoryFunctions& functions, void* memory, std::size_t bytes) noexcept;
     void (*ends)(Ledger& self) noexcept;   // with the buffer
 };
 struct Ledger {
     const LedgerCalls* calls;
 };
+void start_ledger(Space& space) noexcept;   // debug.hpp
+
+// What the C++ interface calls in a debug build, and in others not at all.
+XBUFFER_INLINE void start_checks([[maybe_unused]] Space& space) noexcept {
+    if constexpr (XBUFFER_DEBUG != 0) {
+        if (space.ledger == nullptr) {
+            start_ledger(space);
+        }
+    }
+}
+XBUFFER_INLINE void look_at([[maybe_unused]] const Space* space, [[maybe_unused]] const void* field,
+                            [[maybe_unused]] const Contents* contents = nullptr) noexcept {
+    if constexpr (XBUFFER_DEBUG != 0) {
+        if (space != nullptr && space->ledger != nullptr) {
+            space->ledger->calls->looks(*space->ledger, *space, field, contents);
+        }
+    }
+}
 
 struct Inside;
 struct HandleOf;
@@ -419,6 +445,7 @@ struct Inside {
     XBUFFER_INLINE static Space& of(XSpace& space) noexcept { return space.mSpace; }
     XBUFFER_INLINE static const Space& of(const XSpace& space) noexcept { return space.mSpace; }
     XBUFFER_INLINE static const Windows& windows_of(XConstSpace space) noexcept { return *space.mWindows; }
+    XBUFFER_INLINE static const Space* space_of(XConstSpace space) noexcept { return space.mSpace; }
 };
 XBUFFER_INLINE Space& space_of(XSpace& space) noexcept { return Inside::of(space); }
 XBUFFER_INLINE const Space& space_of(const XSpace& space) noexcept { return Inside::of(space); }
