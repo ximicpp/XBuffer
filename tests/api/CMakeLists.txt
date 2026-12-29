@@ -2,7 +2,7 @@
 # docs/FINGERPRINT.md, and what must not compile. Everything here is compiled and nothing is linked.
 function(xbuffer_api_objects name)
     add_library(${name} OBJECT ${ARGN})
-    target_link_libraries(${name} PRIVATE XBuffer::evolution)
+    target_link_libraries(${name} PRIVATE XBuffer::evolution XBuffer::fixed XBuffer::handshake)
     if(MSVC)
         target_compile_options(${name} PRIVATE /W3)
     else()
@@ -13,7 +13,7 @@ endfunction()
 
 set(alone "")
 file(GLOB headers RELATIVE ${PROJECT_SOURCE_DIR}/include CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/include/xbuffer/*.hpp)
-list(APPEND headers xbuffer/ext/evolution.hpp)
+list(APPEND headers xbuffer/ext/evolution.hpp xbuffer/ext/fixed.hpp xbuffer/ext/handshake.hpp)
 foreach(header IN LISTS headers)
     string(MAKE_C_IDENTIFIER ${header} name)
     file(CONFIGURE OUTPUT ${name}.cpp CONTENT "#include <${header}>\n#include <${header}>\n")

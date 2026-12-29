@@ -40,4 +40,6 @@ if(XBUFFER_BUILD_TESTS)
     # the build with its part of the plan in docs/DESIGN.md.
     add_subdirectory(tests/api)
     add_subdirectory(tests/format)
+    add_subdirectory(tests/public)
+    add_subdirectory(tests/extensions)
 endif()
