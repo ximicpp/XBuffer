@@ -123,10 +123,16 @@ XBUFFER_NOINLINE std::byte* insert_in_front(std::byte* at_key, std::byte* value,
 XBUFFER_NOINLINE std::byte* insert_entry(Space& space, Handle& map, const Contents& contents, std::uint32_t index, NewKey key) {
     const MapShape& shape = contents.map;
     const std::uint32_t size = map.size;
-    if (size >= MIN_MORE_ENTRIES && map.has_room() && is_usual(space) && !shape.stays && contents.key->kind != Kind::string) {
-        std::byte* content = content_of(space.windows, map);
-        if (size == room_at(content).capacity) {
-            content = grow_last_map(space, map, contents, 2 * size, key.bytes);
+    if (is_usual(space) && !shape.stays && contents.key->kind != Kind::string) {
+        std::byte* content = nullptr;
+        if (map.has_room()) {
+            content = content_of(space.windows, map);
+            if (size == room_at(content).capacity) {
+                content = size >= MIN_MORE_ENTRIES ? grow_last_map(space, map, contents, 2 * size, key.bytes) : nullptr;
+            }
+        } else if (!map.in_block()) {
+            const std::uint64_t bytes = shape.bytes(MIN_MORE_ENTRIES, true);
+            content = first_block(space, map, static_cast<std::uint32_t>(bytes / MIN_MORE_ENTRIES), MIN_MORE_ENTRIES, 0);
         }
         if (content != nullptr) {
             std::byte* const at_key = content + std::size_t{index} * shape.key;
