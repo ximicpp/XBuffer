@@ -20,7 +20,7 @@ using Model = game::Unit<game::Std>;
 using Random = test::Random;
 
 // The hash of all packed messages. It changes with the format and with random_change.hpp.
-constexpr std::uint64_t PACKED = 0x2e049c5ff8865c09;
+constexpr std::uint64_t PACKED = 0x220fc758162a2e2d;
 constexpr int MESSAGES = 60;   // of each of the two types
 constexpr int CHANGES = 40;    // from one message to the next
 
@@ -56,32 +56,28 @@ void run(std::uint64_t& packed, std::string& written, std::string_view* theirs) 
     Random random(7);
     for (int i = 0; i != MESSAGES; ++i) {
         test::gWhere = "message " + std::to_string(i) + (test::IS_MARKED<Message> ? ", marked" : "");
-        EXPECT(buffer.edit([&](Message& unit) {
-            for (int change = 0; change != CHANGES; ++change) {
-                const Random same(random());
-                test::change(unit, same);
-                test::change(model, same);
-            }
-        }));
+        for (int change = 0; change != CHANGES; ++change) {
+            const Random same(random());
+            test::change(buffer, *buffer, same);
+            test::change(game::Direct{}, model, same);
+        }
         test::verify(buffer, model);
-        const std::string message = test::to_wire<Message>(test::packed(buffer));
+        const std::string message = test::packed(buffer);
         packed = hash_of(message, packed);
         append(written, message);
-        append(written, test::to_wire<Message>(std::string(test::text_of(buffer.borrow()))));
+        append(written, test::borrowed(buffer));
         if (theirs != nullptr) {
-            std::string their_message(take(*theirs)), their_image(take(*theirs));
+            const std::string_view their_message = take(*theirs), their_image = take(*theirs);
             EXPECT(their_message == message);
             lib::XBuffer<Message> other(test::LARGE_LIMIT);
-            for (std::string* const each : {&their_message, &their_image}) {
-                const lib::XReceiver<lib::XLink::trusted> receiver(test::LARGE_LIMIT);
-                EXPECT(test::from_wire<Message>(receiver, *each));
-                EXPECT(receiver.load(other, *each));
+            for (const std::string_view each : {their_message, their_image}) {
+                EXPECT(test::Trusted(test::LARGE_LIMIT).load(other, each));
                 test::verify(other, model);
-                EXPECT(test::to_wire<Message>(test::packed(other)) == message);
+                EXPECT(test::packed(other) == message);
             }
-            EXPECT(lib::XReceiver<lib::XLink::untrusted>(test::LARGE_LIMIT).load(i % 2 == 0 ? buffer : other, their_message));
+            EXPECT(test::Untrusted(test::LARGE_LIMIT).load(i % 2 == 0 ? buffer : other, their_message));
             if (i % 2 != 0) {
-                EXPECT(lib::XReceiver<lib::XLink::trusted>(test::LARGE_LIMIT).load(buffer, their_image));
+                EXPECT(test::Trusted(test::LARGE_LIMIT).load(buffer, their_image));
             }
             test::verify(buffer, model);
         }
@@ -111,7 +107,6 @@ int main(int argc, char** argv) {
         file.write(written.data(), static_cast<std::streamsize>(written.size()));
         EXPECT(file.good());
     }
-    std::printf("%zu bytes, hash of the packed messages 0x%016llx, with the images 0x%016llx\n", written.size(),
-                static_cast<unsigned long long>(packed), static_cast<unsigned long long>(hash_of(written, START)));
+    std::printf("%zu bytes, hash of the packed messages 0x%016llx\n", written.size(), static_cast<unsigned long long>(packed));
     return test::finish("test_same_bytes");
 }

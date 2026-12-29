@@ -12,55 +12,36 @@
 namespace side {
 
 using Message = game::Unit<game::Lib>;
+using Marked = game::Unit<game::Marked>;
 using Buffer = lib::XBuffer<Message>;
-#if TEST_WITH_DELTA
-using Sender = lib::XDeltaSender<Message>;
-using Receiver = lib::XDeltaReceiver<Message>;
-#endif
+using MarkedBuffer = lib::XBuffer<Marked>;
 
 struct Functions {
     Buffer* (*create)();
     void (*destroy)(Buffer*);
-    bool (*change)(Buffer&, std::uint32_t items);           // an edit() that needs memory
-    void (*grow)(Message&, std::uint32_t items);            // inside an edit() that is open already
+    void (*change)(Buffer&, std::uint32_t items);                    // which needs memory
+    void (*grow)(lib::XSpace&, Message&, std::uint32_t items);       // the root comes from somebody else
     bool (*load)(Buffer&, const std::string& message);
+    bool (*receive)(Buffer& reuse, Buffer& target, const std::string& message);
     bool (*borrow)(Buffer&);
     void (*move)(Buffer& from, Buffer& to);
-    void (*set_heap)(bool empty);                           // of this library only
-#if TEST_WITH_DELTA
-    Sender* (*create_sender)();
-    void (*destroy_sender)(Sender*);
-    lib::XErrc (*transact)(Sender&, Buffer&, std::uint32_t items, bool keep);
-    bool (*next)(Sender&, Buffer&, std::string& frame);
-    bool (*apply)(Receiver&, Buffer&, const std::string& frame);
-#endif
+    void (*drop)(Buffer&, std::uint32_t item);                       // a record with all that is below it
+    void (*drop_marked)(MarkedBuffer&, std::uint32_t item);
+    void (*set_heap)(bool empty);                                    // of this library only
 };
 
-template <class U>
-void fill(U& u, std::uint32_t items) {
+template <class In, class U>
+void fill(In&& in, U& u, std::uint32_t items) {
     u.level += 1;
-    u.items.clear();
+    in[u.items].clear();
     for (std::uint32_t i = 0; i != items; ++i) {
-        auto& item = u.items.emplace_back();
+        const std::string name = "item number " + std::to_string(i);
+        auto& item = in[u.items].emplace_back();
         item.id = i;
-        item.name = "item number " + std::to_string(i);
-        u.notes[item.name] += 1;
+        in[item.name] = name;
+        in[u.notes][name] += 1;
     }
 }
-
-#if TEST_WITH_DELTA
-// The same with a writer, which saves the old list and more.
-inline void fill(const Message& u, lib::XWriter& writer, std::uint32_t items) {
-    writer.write(u.level) += 1;
-    writer.write(u.items).clear();
-    for (std::uint32_t i = 0; i != items; ++i) {
-        auto& item = writer.append(u.items);
-        item.id = i;
-        item.name = "item number " + std::to_string(i);
-        writer.entry(u.notes, item.name) += 1;
-    }
-}
-#endif
 
 inline bool gEmptyHeap = false;
 
@@ -77,28 +58,23 @@ inline Functions functions() {
     return {
         [] { return new Buffer; },
         [](Buffer* buffer) { delete buffer; },
-        [](Buffer& buffer, std::uint32_t items) { return bool(buffer.edit([&](Message& unit) { fill(unit, items); })); },
-        [](Message& unit, std::uint32_t items) { fill(unit, items); },
+        [](Buffer& buffer, std::uint32_t items) { fill(buffer, *buffer, items); },
+        [](lib::XSpace& space, Message& unit, std::uint32_t items) { fill(space, unit, items); },
         [](Buffer& buffer, const std::string& message) {
             return bool(lib::XReceiver<lib::XLink::untrusted>(std::size_t{1} << 26).load(buffer, message));
         },
+        [](Buffer& reuse, Buffer& target, const std::string& message) {
+            auto incoming = lib::XReceiver<lib::XLink::untrusted>(std::size_t{1} << 26).prepare(reuse, message.size());
+            if (incoming) {
+                message.copy(reinterpret_cast<char*>(incoming.data()), message.size());
+            }
+            return incoming && incoming.commit(target);
+        },
         [](Buffer& buffer) { return bool(buffer.borrow()); },
         [](Buffer& from, Buffer& to) { to = std::move(from); },
+        [](Buffer& buffer, std::uint32_t item) { buffer[buffer->items][item] = {}; },
+        [](MarkedBuffer& buffer, std::uint32_t item) { buffer[buffer->items][item] = {}; },
         [](bool empty) { gEmptyHeap = empty; },
-#if TEST_WITH_DELTA
-        [] { return new Sender; },
-        [](Sender* sender) { delete sender; },
-        [](Sender& sender, Buffer& buffer, std::uint32_t items, bool keep) {
-            return sender.transact(buffer, [&](const Message& unit, lib::XWriter& writer) {
-                fill(unit, writer, items);
-                return keep;
-            }).code();
-        },
-        [](Sender& sender, Buffer& buffer, std::string& frame) { return bool(sender.next(buffer, frame)); },
-        [](Receiver& receiver, Buffer& buffer, const std::string& frame) {
-            return bool(receiver.apply(buffer, frame, std::size_t{1} << 26));
-        },
-#endif
     };
 }
 

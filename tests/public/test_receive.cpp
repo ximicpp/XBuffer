@@ -49,40 +49,41 @@ GAME_RECORD(game::Older, id, rank)
 GAME_RECORD(game::Newer, id, level)
 XBUFFER_RECORD(game::Gaps<game::Lib>, small, large, last)
 XBUFFER_RECORD(game::Loose<game::Lib>, list, map, one)
-TEST_MESSAGE(game::Older<game::Lib>, "test.Versions")
-TEST_MESSAGE(game::Newer<game::Lib>, "test.Versions")
-TEST_MESSAGE(game::Loose<game::Lib>, "test.Loose")
+XBUFFER_MESSAGE(game::Older<game::Lib>, "test.Versions")
+XBUFFER_MESSAGE(game::Newer<game::Lib>, "test.Versions")
+XBUFFER_MESSAGE(game::Loose<game::Lib>, "test.Loose")
 
 namespace {
 
+using game::Direct;
 using lib::XErrc;
 using lib::XLink;
 using Model = game::Unit<game::Std>;
 using Unmarked = game::Unit<game::Lib>;
 using Marked = game::Unit<game::Marked>;
 
-template <class U>
-void fill(U& u, std::uint32_t items) {
-    u.name = "a name that is longer than the record";
+template <class In, class U>
+void fill(In&& in, U& u, std::uint32_t items) {
+    in[u.name] = "a name that is longer than its handle";
     for (std::uint32_t i = 0; i != items; ++i) {
-        auto& item = u.items.emplace_back();
+        const std::string name = "item number " + std::to_string(i);
+        auto& item = in[u.items].emplace_back();
         item.id = i;
-        item.name = "item number " + std::to_string(i);
-        u.notes[item.name] = 7;
+        in[item.name] = name;
+        in[u.notes][name] = 7;
     }
-    u.title.emplace() = "title";
-    u.steps.resize(items);
+    in[u.title] = "title";
+    in[u.steps].resize(items);
 }
-
+// The same change to the buffer and to the model.
+template <class Message, class F>
+void change(lib::XBuffer<Message>& buffer, Model& model, F&& f) {
+    f(buffer, *buffer);
+    f(Direct{}, model);
+}
 template <class Message>
 void set(lib::XBuffer<Message>& buffer, Model& model, std::uint32_t items) {
-    EXPECT(buffer.edit([&](Message& unit) { fill(unit, items); }));
-    fill(model, items);
-}
-
-template <class Message>
-std::string image_of(lib::XBuffer<Message>& buffer) {
-    return std::string(test::text_of(buffer.borrow()));
+    change(buffer, model, [&](auto&& in, auto& unit) { fill(in, unit, items); });
 }
 
 // The three ways to receive, with the same result for a whole message. The view of an untrusted link takes some that load()
@@ -103,8 +104,8 @@ XErrc receive(std::string_view message, std::size_t limit, const Model& expected
     EXPECT(view.status().code() == loaded.code());
     EXPECT(bool(view) == bool(loaded));
     if (view) {
-        EXPECT(test::content_of(*view) == test::content_of(expected));
-        EXPECT(view->name.size() == expected.name.size());
+        EXPECT(test::content_in(view) == test::content_of(expected));
+        EXPECT(view[view->name].size() == expected.name.size());
     }
 
     lib::XBuffer<Message> reuse(test::LARGE_LIMIT);
@@ -142,19 +143,15 @@ void both_links() {
     EXPECT(receive<XLink::untrusted, Message>(compact, compact.size() - 1, model) == XErrc::over_limit);
 
     // An image, with room in its blocks and with removed content.
-    const auto change = [](auto& unit) {
-        unit.items.erase(unit.items.begin() + 2);
-        unit.steps.push_back(3);
-        unit.notes.erase("item number 4");
-        unit.name = "a name that is longer than the one before, so that it needs another block";
-    };
-    EXPECT(buffer.edit(change));
-    change(model);
-    const std::string image = image_of(buffer);
+    change(buffer, model, [](auto&& in, auto& unit) {
+        test::erase_at(in[unit.items], 2);
+        in[unit.steps].push_back(3);
+        in[unit.notes].erase("item number 4");
+        in[unit.name] = "a name that is longer than the one before, so that it needs another block";
+    });
+    const std::string image = test::borrowed(buffer);
     EXPECT(receive<XLink::trusted, Message>(image, image.size(), model) == XErrc::ok);
-#if !TEST_ON_2X
     EXPECT(receive<XLink::untrusted, Message>(image, image.size(), model) == XErrc::not_compact);
-#endif
 
     // load() takes its bytes from any address, and reads none behind them (AddressSanitizer).
     for (std::size_t offset = 0; offset != 8; ++offset) {
@@ -172,22 +169,14 @@ void both_links() {
     }
 }
 
-#if !TEST_ON_2X
-// A message from the network.
-template <XLink L, class Message>
-XErrc arrive(std::string message, std::size_t limit, const Model& expected) {
-    const lib::XStatus status = test::from_wire<Message>(lib::XReceiver<L>(limit), message);
-    return status ? receive<L, Message>(message, limit, expected) : status.code();
-}
-
 // Several things are wrong with a message; the first check of the table in API.md that fails decides.
 template <class Message>
 void order_of_checks() {
     lib::XBuffer<Message> buffer;
     Model model{};
     set(buffer, model, 10);
-    const std::string good = test::to_wire<Message>(test::packed(buffer));
-    enum : std::size_t { MARK = 0, VERSION = 2, FLAGS = 3, USED = 4, TYPE = 8, DEAD = 16, FREE = 20 };
+    const std::string good = test::packed(buffer);
+    enum : std::size_t { MARK = 0, VERSION = 2, FLAGS = 3, USED = 4, TYPE = 8, DEAD = 16, FREE = 20, RESERVED = 24 };
     const auto with = [&](std::initializer_list<std::pair<std::size_t, int>> changes, int more = 0) {
         std::string message = good;
         message.resize(static_cast<std::size_t>(static_cast<int>(message.size()) + more));
@@ -198,8 +187,8 @@ void order_of_checks() {
     };
     const std::size_t enough = good.size() + 100;
     const auto check = [&](const std::string& message, std::size_t limit, XErrc untrusted, XErrc trusted) {
-        EXPECT((arrive<XLink::untrusted, Message>(message, limit, model) == untrusted));
-        EXPECT((arrive<XLink::trusted, Message>(message, limit, model) == trusted));
+        EXPECT((receive<XLink::untrusted, Message>(message, limit, model) == untrusted));
+        EXPECT((receive<XLink::trusted, Message>(message, limit, model) == trusted));
     };
     // 2: the header is there.
     for (const std::size_t size : std::initializer_list<std::size_t>{0, 1, 8, 31}) {
@@ -229,17 +218,16 @@ void order_of_checks() {
     check(with({{FLAGS, 0}, {DEAD, 8}, {FREE, 1}}), good.size() - 1, XErrc::over_limit, XErrc::over_limit);
     // 6: it is no image. A trusted link takes one without the bit CLEAN.
     check(with({{FLAGS, 0}}), enough, XErrc::not_compact, XErrc::ok);
-    for (const std::size_t field : std::initializer_list<std::size_t>{DEAD, FREE}) {
-        std::string message = with({{field, 8}});
-        const lib::XReceiver<XLink::untrusted> receiver(enough);
-        EXPECT(test::from_wire<Message>(receiver, message));
-        EXPECT(receiver.load(buffer, message).code() == XErrc::not_compact);
+    EXPECT(test::Untrusted(enough).load(buffer, with({{DEAD, 8}})).code() == XErrc::not_compact);
+    // 7: neither form has these.
+    for (const std::size_t field : std::initializer_list<std::size_t>{FLAGS, FREE, RESERVED, RESERVED + 7}) {
+        EXPECT(test::Untrusted(enough).load(buffer, with({{field, 9}})).code() == XErrc::damaged);
     }
     // Bits that mean nothing are not sent on, also when the target has the room already.
     lib::XBuffer<Message> target;
     for (const int flags : {1, 1, 0, 2, 3, 0x81, 0xfe, 1}) {
-        EXPECT(lib::XReceiver<XLink::trusted>(enough).load(target, test::from_wire<Message>(with({{FLAGS, flags}}))));
-        EXPECT(image_of(target)[FLAGS] == (test::IS_MARKED<Message> ? 1 : 0));
+        EXPECT(lib::XReceiver<XLink::trusted>(enough).load(target, with({{FLAGS, flags}})));
+        EXPECT(test::borrowed(target)[FLAGS] == (test::IS_MARKED<Message> ? 1 : 0));
         test::verify(target, model);
     }
     // 1: before all of them, for view() only.
@@ -255,26 +243,20 @@ void order_of_checks() {
 // send it on.
 void rolling_upgrade() {
     const std::string secrets[] = {"a secret name, longer than the record", "another secret in the list", "SECRET-KEY-0123456789"};
-    const auto start = [&](auto& unit) {
-        fill(unit, 12);
-        unit.steps.resize(1000);  // much that stays, so that the image is not laid out again
-        unit.name = secrets[0];
-        unit.lines.emplace_back() = secrets[1];
-        unit.lines.emplace_back() = "stays";
-        unit.notes[secrets[2]] = 1;
-    };
-    const auto remove = [&](auto& unit) {
-        unit.name = "public";
-        unit.lines.erase(unit.lines.begin());
-        unit.notes.erase(secrets[2]);
-    };
     lib::XBuffer<Unmarked> old;
     Model model{};
-    EXPECT(old.edit(start));
-    EXPECT(old.edit(remove));
-    start(model);
-    remove(model);
-    const std::string image = image_of(old);
+    change(old, model, [&](auto&& in, auto& unit) {
+        fill(in, unit, 12);
+        in[unit.steps].resize(1000);  // much that stays, so that the image is not laid out again
+        in[unit.name] = secrets[0];
+        in[unit.lines].emplace_back(secrets[1]);
+        in[unit.lines].emplace_back("stays");
+        in[unit.notes][secrets[2]] = 1;
+        in[unit.name] = "public";
+        test::erase_at(in[unit.lines], 0);
+        in[unit.notes].erase(secrets[2]);
+    });
+    const std::string image = test::borrowed(old);
     std::size_t found = 0;
     for (const std::string& secret : secrets) {
         found += image.find(secret.substr(8)) != std::string::npos;
@@ -282,19 +264,17 @@ void rolling_upgrade() {
     EXPECT_THAT(found != 0, "the image has no removed content, so this tests nothing");
 
     const auto clean = [&](lib::XBuffer<Marked>& buffer) {
-        const std::string sent = image_of(buffer);
+        const std::string sent = test::borrowed(buffer);
         for (const std::string& secret : secrets) {
             EXPECT(sent.find(secret.substr(8)) == std::string::npos);
         }
         EXPECT(sent.size() <= image.size());
         test::verify(buffer, model);  // and no other byte that is not content
-        const auto more = [](auto& unit) {
-            unit.steps.resize(100);
-            unit.items.emplace_back().name = "new, in the room behind the message";
-        };
         Model grown = model;
-        EXPECT(buffer.edit(more));
-        more(grown);
+        change(buffer, grown, [](auto&& in, auto& unit) {
+            in[unit.steps].resize(100);
+            in[in[unit.items].emplace_back().name] = "new, in the room behind the message";
+        });
         test::verify(buffer, grown);
     };
     const lib::XReceiver<XLink::trusted> receiver(test::LARGE_LIMIT);
@@ -310,14 +290,14 @@ void rolling_upgrade() {
     clean(committed);
     const test::Aligned aligned(image);
     const auto view = receiver.view<Marked>(aligned.bytes());
-    EXPECT(view && test::content_of(*view) == test::content_of(model));
+    EXPECT(view && test::content_in(view) == test::content_of(model));
 
     // The other way round there is nothing to do.
     lib::XBuffer<Unmarked> back;
-    EXPECT(receiver.load(back, image_of(loaded)));
+    EXPECT(receiver.load(back, test::borrowed(loaded)));
     EXPECT(lib::XReceiver<XLink::untrusted>(test::LARGE_LIMIT).load(back, test::packed(loaded)));
 
-#if TEST_HEAP && !TEST_ON_2X
+#if TEST_HEAP
     // Without memory to lay it out again the message is refused and the target stays.
     lib::XBuffer<Marked> target;
     Model target_model{};
@@ -329,7 +309,6 @@ void rolling_upgrade() {
     test::verify(target, target_model);
 #endif
 }
-#endif
 
 template <class Message>
 void prepared_memory() {
@@ -357,27 +336,23 @@ void prepared_memory() {
     waiting.push_back(std::move(incoming));
     std::byte* const last = waiting[0].data() + message.size() - 1;
     *last ^= std::byte{1};
-#if !TEST_ON_2X  // does not look at the bytes behind a text
     EXPECT(waiting[0].commit(target, message.size()).code() == XErrc::damaged);
-#endif
     *last ^= std::byte{1};
     EXPECT(waiting[0].commit(target, message.size()));
     test::verify(target, model);
     EXPECT(target.limit() == 5000);
     EXPECT(waiting[0].commit(target, message.size()).code() == XErrc::wrong_type);
     target.set_limit(test::LARGE_LIMIT);
-    const auto grow = [](auto& unit) {
-        unit.steps.resize(500);
-        unit.lines.resize(50);
-        unit.name = std::string(300, 'n');
-    };
-    EXPECT(target.edit(grow));
     Model grown = model;
-    grow(grown);
+    change(target, grown, [](auto&& in, auto& unit) {
+        in[unit.steps].resize(500);
+        in[unit.lines].resize(50);
+        in[unit.name] = std::string(300, 'n');
+    });
     test::verify(target, grown);
     const lib::XWire image = target.borrow();
     REQUIRE(image);
-    EXPECT(std::string_view(reinterpret_cast<const char*>(image.data()), image.size()).find(std::string(8, 0x5a)) == std::string_view::npos);
+    EXPECT(test::text_of(image).find(std::string(8, 0x5a)) == std::string_view::npos);
 
     // Dropped without a commit(): the buffer it came from is empty.
     {
@@ -391,7 +366,7 @@ void prepared_memory() {
     const lib::XReceiver<XLink::untrusted> strict(1000);
     EXPECT(strict.prepare(target, 1001).status().code() == XErrc::over_limit);
     test::verify(target, model);
-#if TEST_HEAP && !TEST_ON_2X
+#if TEST_HEAP
     {
         const test::NoMemory no_memory;
         EXPECT(receiver.prepare(target, 1 << 20).status().code() == XErrc::no_memory);
@@ -416,14 +391,11 @@ void prepared_memory() {
 void not_checked() {
     lib::XBuffer<Unmarked> buffer;
     Model model{};
-    const auto fill_oddly = [](auto& unit) {
-        auto& item = unit.items.emplace_back();
+    change(buffer, model, [](auto&& in, auto& unit) {
+        auto& item = in[unit.items].emplace_back();
         item.rank = static_cast<game::Rank>(4711);
-        item.reserved = 9;
-        item.name = std::string("a zero \0 and no text \xff\xfe", 23);
-    };
-    EXPECT(buffer.edit(fill_oddly));
-    fill_oddly(model);
+        in[item.name] = std::string("a zero \0 and no text \xff\xfe", 23);
+    });
     const std::string message = test::packed(buffer);
     EXPECT((receive<XLink::untrusted, Unmarked>(message, message.size(), model) == XErrc::ok));
 }
@@ -432,19 +404,17 @@ void not_checked() {
 void padding() {
     using Loose = game::Loose<game::Lib>;
     lib::XBuffer<Loose> buffer;
-    EXPECT(buffer.edit([](Loose& root) {
-        const auto set = [](auto& gaps, std::uint8_t number) {
-            std::memset(static_cast<void*>(&gaps), 0x5a, sizeof gaps);
-            gaps.small = number;
-            gaps.large = number + 1u;
-            gaps.last = static_cast<std::uint16_t>(number + 2);
-        };
-        for (std::uint8_t n = 0; n != 20; ++n) {
-            set(root.list.emplace_back(), n);
-            set(root.map[n], n);
-        }
-        set(root.one, 7);
-    }));
+    const auto set = [](auto& gaps, std::uint8_t number) {
+        std::memset(static_cast<void*>(&gaps), 0x5a, sizeof gaps);
+        gaps.small = number;
+        gaps.large = number + 1u;
+        gaps.last = static_cast<std::uint16_t>(number + 2);
+    };
+    for (std::uint8_t n = 0; n != 20; ++n) {
+        set(buffer[buffer->list].emplace_back(), n);
+        set(buffer[buffer->map][n], n);
+    }
+    set(buffer->one, 7);
     const auto content = test::content_in(buffer);
     const std::string message = test::packed(buffer);
     lib::XBuffer<Loose> trusting, strict, image;
@@ -455,37 +425,32 @@ void padding() {
         EXPECT(test::content_in(*received) == content);
         EXPECT(test::packed(*received).size() == message.size());
     }
-#if !TEST_ON_2X
     const std::string gaps = "{small u8, large u64, last u16}";
     const auto type = checker::parse("test.Loose {list [" + gaps + "], map <u16 " + gaps + ">, one " + gaps + "}");
     const checker::u64 fingerprint = lib::fingerprint<Loose>();
-    const std::string sent = test::to_wire<Loose>(message);
-    const checker::Result seen = checker::check_compact(type, fingerprint, sent);
+    const checker::Result seen = checker::check_compact(type, fingerprint, message);
     EXPECT_THAT(seen.verdict == checker::Verdict::ok, seen.reason);
     EXPECT(seen.content == content);
-    EXPECT(checker::without_padding(seen, sent) == checker::pack(type, fingerprint, content));
-    std::string filled = sent;
+    EXPECT(checker::without_padding(seen, message) == checker::pack(type, fingerprint, content));
+    std::string filled = message;
     for (const checker::Spot& gap : seen.padding) {
         std::fill_n(filled.begin() + gap.at, gap.bytes, 'x');
     }
-    EXPECT(filled != checker::without_padding(seen, sent));
-    EXPECT(lib::XReceiver<XLink::untrusted>(4000).load(strict, test::from_wire<Loose>(filled)));
+    EXPECT(filled != checker::without_padding(seen, message));
+    EXPECT(lib::XReceiver<XLink::untrusted>(4000).load(strict, filled));
     EXPECT(test::content_in(strict) == content);
-#endif
 }
 
 void other_types() {
     using Older = game::Older<game::Lib>;
     using Newer = game::Newer<game::Lib>;
     lib::XBuffer<Older> older;
-    EXPECT(older.edit([](Older& message) { message.id = 4; }));
+    older->id = 4;
     const std::string message = test::packed(older);
     lib::XBuffer<Newer> newer;
     lib::XBuffer<Unmarked> unit;
-#if !TEST_ON_2X  // does not compare the names of fields
     EXPECT(lib::XReceiver<XLink::trusted>(1000).load(newer, message).code() == XErrc::wrong_type);
     EXPECT(lib::XReceiver<XLink::untrusted>(1000).load(newer, message).code() == XErrc::wrong_type);
-#endif
     EXPECT(lib::XReceiver<XLink::untrusted>(1000).load(unit, message).code() == XErrc::wrong_type);
     EXPECT(lib::XReceiver<XLink::untrusted>(1000).load(older, message));
     EXPECT(lib::XReceiver<XLink::trusted>(1000).limit() == 1000);
@@ -500,11 +465,9 @@ int main() {
     both_links<Marked>();
     prepared_memory<Unmarked>();
     prepared_memory<Marked>();
-#if !TEST_ON_2X
     order_of_checks<Unmarked>();
     order_of_checks<Marked>();
     rolling_upgrade();
-#endif
     not_checked();
     padding();
     other_types();

@@ -1,35 +1,37 @@
-// What every call does in every state of a buffer: the table "States" of docs/API.md, one case for each cell. Then the
-// limits, moving, and the sizes a buffer tells. What ends the program is in test_ends_program.cpp.
-// The row and the column about transact() are there with TEST_WITH_TRANSACT; without it the program needs only the core.
+// What every call does in every state of a buffer: the table "States" of docs/DESIGN.md, one case for each cell. Then the
+// limits, moving, when references end, and the sizes a buffer tells. What ends the program is in test_ends_program.cpp, and what
+// happens inside transact() in tests/extensions.
 #include "heap.hpp"
 #include "verify.hpp"
 
+#include <algorithm>
 #include <functional>
 #include <optional>
 #include <string>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
 namespace {
 
+using game::Direct;
 using lib::XErrc;
+using test::LARGE_LIMIT;
+using test::Trusted;
+using test::Untrusted;
 using Model = game::Unit<game::Std>;
-using Trusted = lib::XReceiver<lib::XLink::trusted>;
-using Untrusted = lib::XReceiver<lib::XLink::untrusted>;
 
-template <class U>
-void fill(U& u, std::uint32_t items) {
+template <class In, class U>
+void fill(In&& in, U& u, std::uint32_t items) {
     u.id = 1000 + items;
-    u.name = "a name that is longer than the record";
+    in[u.name] = "a name that is longer than its handle";
     for (std::uint32_t i = 0; i != items; ++i) {
-        auto& item = u.items.emplace_back();
+        auto& item = in[u.items].emplace_back();
         item.id = i;
-        item.name = "item number " + std::to_string(i);
-        item.marks.resize(i % 7);
-        u.counts[static_cast<std::int16_t>(static_cast<int>(i) - 5)] = i;
+        in[item.name] = "item number " + std::to_string(i);
+        in[item.marks].resize(i % 7);
+        in[u.counts][static_cast<std::int16_t>(static_cast<int>(i) - 5)] = i;
     }
-    u.title.emplace() = "title";
+    in[u.title] = "title";
 }
 
 // What borrow() or pack() gave has the content of the model. The check itself gets memory.
@@ -39,77 +41,67 @@ void check_message(lib::XBytes message, const Model& model) {
         bool before = std::exchange(test::gNoMemory, false);
         ~Memory() { test::gNoMemory = before; }
     } memory;
-    lib::XBuffer<Message> other(test::LARGE_LIMIT);
-    EXPECT(Trusted(test::LARGE_LIMIT).load(other, message));
+    lib::XBuffer<Message> other(LARGE_LIMIT);
+    EXPECT(Trusted(LARGE_LIMIT).load(other, message));
     test::verify(other, model);
 }
 
-enum class State { empty, moved_from, with_content, in_edit, in_transact, in_pieces, without_memory, over_limit };
+enum class State { empty, moved_from, cleared, with_content, in_pieces, without_memory, over_limit };
 
 struct Row {
     const char* name;
     State state;
-    XErrc edit, borrow, pack, transact;
+    XErrc borrow, tidy, pack;
     std::optional<XErrc> target;  // load(), commit(), prepare(), copy_from(), clear(), reserve(). None: ok or no_memory
 };
 
-constexpr XErrc ok = XErrc::ok, busy = XErrc::busy;
-constexpr bool ON_2X = test::ON_2X;  // where edit() joins an open transact(), and refuses what is too large when it is made
+constexpr XErrc ok = XErrc::ok, over = XErrc::over_limit;
 constexpr Row TABLE[] = {
-    //                                             edit               borrow            pack  transact          as a target
-    {"empty", State::empty, ok, ok, ok, ok, ok},
-    {"moved from", State::moved_from, ok, ok, ok, ok, ok},
-    {"with content", State::with_content, ok, ok, ok, ok, ok},
-    {"inside edit()", State::in_edit, ok, busy, busy, busy, busy},
-#if TEST_WITH_TRANSACT
-    {"inside transact()", State::in_transact, ON_2X ? ok : busy, busy, busy, busy, busy},
+    //                                      borrow  tidy  pack   as a target
+    {"empty", State::empty, ok, ok, ok, ok},
+    {"moved from", State::moved_from, ok, ok, ok, ok},
+    {"cleared", State::cleared, ok, ok, ok, ok},
+    {"with content", State::with_content, ok, ok, ok, ok},
+#if TEST_HEAP
+    {"in pieces", State::in_pieces, ok, ok, ok, ok},
+    {"in pieces, no memory", State::without_memory, XErrc::no_memory, XErrc::no_memory, ok, std::nullopt},
 #endif
-#if TEST_HEAP && !TEST_ON_2X
-    {"in pieces", State::in_pieces, ok, ok, ok, ok, ok},
-    {"in pieces, no memory", State::without_memory, ok, XErrc::no_memory, ok, XErrc::no_memory, std::nullopt},
-#endif
-    {"over its limit", State::over_limit, ON_2X ? ok : XErrc::over_limit, ok, ok, ok, ok},
+    {"over its limit", State::over_limit, over, over, over, ok},
 };
 
 template <class Message>
 struct Subject {
-    lib::XBuffer<Message> buffer{test::LARGE_LIMIT};
+    lib::XBuffer<Message> buffer{LARGE_LIMIT};
     Model model{};  // the content of `buffer`
 
     // Another message, made before the buffer comes into its state.
-    lib::XBuffer<Message> other{test::LARGE_LIMIT};
+    lib::XBuffer<Message> other{LARGE_LIMIT};
     Model other_model{};
-    std::string compact;
-    std::vector<std::uint64_t> image;
+    std::string compact, image;
     lib::XIncoming<Message> incoming = incoming_message();
 
 private:
     lib::XIncoming<Message> incoming_message() {
-        EXPECT(other.edit([](Message& unit) { fill(unit, 4); }));
-        fill(other_model, 4);
+        fill(other, *other, 4);
+        fill(Direct{}, other_model, 4);
         compact = test::packed(other);
-        const lib::XWire wire = other.borrow();
-        image.resize(wire.size() / 8);
-        std::copy_n(wire.data(), wire.size(), reinterpret_cast<std::byte*>(image.data()));
-        lib::XBuffer<Message> reuse(test::LARGE_LIMIT);
-        auto result = Untrusted(test::LARGE_LIMIT).prepare(reuse, compact.size());
+        image = test::borrowed(other);
+        lib::XBuffer<Message> reuse(LARGE_LIMIT);
+        auto result = Untrusted(LARGE_LIMIT).prepare(reuse, compact.size());
         REQUIRE(result);
         std::copy_n(reinterpret_cast<const std::byte*>(compact.data()), compact.size(), result.data());
         return result;
     }
 };
 
-// Brings the buffer into the state and calls f(): inside the function of edit() or transact(), or afterwards.
+// Brings the buffer into the state and calls f().
 template <class Message>
 void in_state(State state, Subject<Message>& subject, const std::function<void()>& f) {
     auto& buffer = subject.buffer;
-    if (state == State::empty) {
-        return f();
+    if (state != State::empty) {
+        fill(buffer, *buffer, 20);
+        fill(Direct{}, subject.model, 20);
     }
-    const auto start = [](auto& unit) { fill(unit, 20); };
-    EXPECT(buffer.edit(start));
-    start(subject.model);
-    const auto first = [](auto& unit) { unit.name = "changed before the call"; };
     switch (state) {
         case State::moved_from: {
             const lib::XBuffer<Message> taken(std::move(buffer));
@@ -117,43 +109,20 @@ void in_state(State state, Subject<Message>& subject, const std::function<void()
             subject.model = {};
             return f();
         }
-        case State::in_edit:
-            EXPECT(buffer.edit([&](Message& unit) {
-                first(unit);
-                first(subject.model);
-                f();
-                unit.level += 5;  // the scope is still open
-                subject.model.level += 5;
-            }));
-            return;
-        case State::in_transact:
-#if TEST_WITH_TRANSACT
-            EXPECT(transact(buffer, [&](const Message& unit, lib::XWriter& writer) {
-                writer.write(unit.name) = "changed before the call";
-                first(subject.model);
-                f();
-                writer.write(unit.level) += 5;
-                subject.model.level += 5;
-                return true;
-            }));
-#endif
-            return;
+        case State::cleared:
+            EXPECT(buffer.clear());
+            subject.model = {};
+            return f();
         case State::in_pieces:
         case State::without_memory: {
-            const auto grow = [](auto& unit) { unit.title.emplace() = std::string(400000, 'g'); };
-            grow(subject.model);
-            EXPECT(buffer.edit([&](Message& unit) {
-                grow(unit);
-                test::gNoMemory = true;  // the pieces cannot be joined
-            }));
-            if (state == State::without_memory) {
-                f();
-                test::gNoMemory = false;
-            } else {
-                EXPECT_THAT(buffer.borrow().status().code() == XErrc::no_memory, "the content is not in pieces");
-                test::gNoMemory = false;
-                f();
-            }
+            const std::string text(400000, 'g');
+            subject.model.title = text;
+            buffer[buffer->title] = text;
+            test::gNoMemory = true;  // the pieces cannot be joined
+            EXPECT_THAT(buffer.borrow().status().code() == XErrc::no_memory, "the content is not in pieces");
+            test::gNoMemory = state == State::without_memory;
+            f();
+            test::gNoMemory = false;
             return;
         }
         case State::over_limit:
@@ -165,7 +134,6 @@ void in_state(State state, Subject<Message>& subject, const std::function<void()
 }
 
 bool expected(lib::XStatus status, std::optional<XErrc> code) {
-    EXPECT(status.applied() == (status.code() == ok));
     return EXPECT(code ? status.code() == *code : status.code() == ok || status.code() == XErrc::no_memory) &&
            status.code() == ok;
 }
@@ -185,92 +153,77 @@ void row(const Row& row) {
         test::verify(subject.other, subject.other_model);
         test::gWhere.clear();
     };
-    const bool open = row.state == State::in_edit || row.state == State::in_transact;
 
-    cell("read", [](auto&) {});
-    cell("edit", [&](auto& subject) {
-        const auto change = [](auto& unit) {
-            unit.name = "a name from the call that is tested, and longer";
-            unit.items.emplace_back().id = 77;
+    cell("a root to change", [&](auto& subject) {
+        const auto change = [](auto&& in, auto& unit) {
+            unit.level += 5;
+            in[unit.name] = "a name from the call that is tested, and longer";
+            in[unit.items].emplace_back().id = 77;
         };
-        bool ran = false;
-        const lib::XStatus status = subject.buffer.edit([&](Message& unit) {
-            ran = true;
-            change(unit);
-        });
-        EXPECT(status.code() == row.edit);
-        EXPECT(ran == status.applied());
-        EXPECT(status.applied() == (row.edit == ok || row.edit == XErrc::over_limit));
-        if (ran) {
-            change(subject.model);
-        }
+        change(subject.buffer, *subject.buffer);
+        change(Direct{}, subject.model);
+    });
+    cell("a constant root", [&](auto& subject) {
+        const std::size_t memory = subject.buffer.memory_bytes(), size = subject.buffer.size_bytes();
+        const lib::XBuffer<Message>& constant = subject.buffer;
+        EXPECT(constant->level == subject.model.level && constant[constant->name] == subject.model.name);
+        EXPECT(constant[constant->items].size() == subject.model.items.size());
+        const lib::XConstSpace part = constant;
+        EXPECT(part[constant->notes].empty());
+        EXPECT(subject.buffer.memory_bytes() == memory && subject.buffer.size_bytes() == size);
     });
     cell("borrow", [&](auto& subject) {
         const lib::XWire wire = subject.buffer.borrow();
         EXPECT(wire.status().code() == row.borrow);
-        EXPECT(bool(wire) == (wire.data() != nullptr));
-        if (wire) {
+        EXPECT(bool(wire) == (row.borrow == ok));
+        EXPECT(test::has_bytes(wire.status()) == (wire.data() != nullptr));
+        if (wire.data() != nullptr) {
+            EXPECT(wire.size() == subject.buffer.size_bytes());
             check_message<Message>(wire, subject.model);
         }
     });
+    cell("tidy", [&](auto& subject) { EXPECT(subject.buffer.tidy().code() == row.tidy); });
     cell("pack", [&](auto& subject) {
+        const std::size_t size = subject.buffer.size_bytes();
         std::string text = "earlier content";
-        if (expected(subject.buffer.pack(text), row.pack)) {
-            check_message<Message>(text, subject.model);
-        }
+        EXPECT(subject.buffer.pack(text).code() == row.pack);
+        check_message<Message>(text, subject.model);
         std::vector<std::byte> bytes(3);
-        if (expected(subject.buffer.pack(bytes), row.pack)) {
-            EXPECT(test::text_of(bytes) == text);
-        }
+        EXPECT(subject.buffer.pack(bytes).code() == row.pack);
+        EXPECT(test::text_of(bytes) == text);
+        EXPECT(subject.buffer.size_bytes() == size);
     });
     cell("pack_into", [&](auto& subject) {
         std::vector<std::byte> room(subject.buffer.pack_room());
         const lib::XWire wire = subject.buffer.pack_into(room);
         EXPECT(wire.status().code() == row.pack);
+        EXPECT(wire.data() == room.data() && wire.size() <= room.size());
+        check_message<Message>(wire, subject.model);
         const lib::XWire none = subject.buffer.pack_into({});
-        EXPECT(none.status().code() == (row.pack == ok ? XErrc::no_space : row.pack));
+        EXPECT(none.status().code() == XErrc::no_space);
         EXPECT(none.data() == nullptr && lib::XBytes(none).empty());
-        if (wire) {
-            EXPECT(wire.data() == room.data() && wire.size() <= room.size());
-            check_message<Message>(wire, subject.model);
-            // size() says how much is enough.
-            std::vector<std::byte> exact(none.size());
-            const lib::XWire again = subject.buffer.pack_into(exact);
-            EXPECT(again && test::text_of(again) == test::text_of(wire));
-        }
+        // size() says how much is enough, and one byte less is not.
+        EXPECT(none.size() == wire.size());
+        std::vector<std::byte> exact(none.size());
+        const lib::XWire again = subject.buffer.pack_into(exact);
+        EXPECT(again.status().code() == row.pack && test::text_of(again) == test::text_of(wire));
+        const lib::XWire less = subject.buffer.pack_into(std::span(exact).first(exact.size() - 1));
+        EXPECT(less.status().code() == XErrc::no_space && less.size() == exact.size());
     });
-#if TEST_WITH_TRANSACT
-    for (const bool keep : {true, false}) {
-        cell(keep ? "transact" : "transact that is refused", [&](auto& subject) {
-            bool ran = false;
-            const lib::XStatus status = transact(subject.buffer, [&](const Message& unit, lib::XWriter& writer) {
-                ran = true;
-                writer.write(unit.name) = "short";
-                writer.write(unit.team) = 3;
-                return keep;
-            });
-            EXPECT(ran == (row.transact == ok));
-            if (expected(status, row.transact == ok && !keep ? XErrc::refused : row.transact)) {
-                subject.model.name = "short";
-                subject.model.team = 3;
-            }
-        });
-    }
-#endif
     const auto becomes_other = [&](auto& subject, lib::XStatus status) {
         if (expected(status, row.target)) {
             subject.model = subject.other_model;
         }
     };
     cell("load, trusted", [&](auto& subject) {
-        becomes_other(subject, Trusted(test::LARGE_LIMIT).load(subject.buffer, std::as_bytes(std::span(subject.image))));
+        becomes_other(subject, Trusted(LARGE_LIMIT).load(subject.buffer, subject.image));
     });
     cell("load, untrusted", [&](auto& subject) {
-        becomes_other(subject, Untrusted(test::LARGE_LIMIT).load(subject.buffer, subject.compact));
+        becomes_other(subject, Untrusted(LARGE_LIMIT).load(subject.buffer, subject.compact));
     });
     cell("commit", [&](auto& subject) { becomes_other(subject, subject.incoming.commit(subject.buffer)); });
     cell("prepare", [&](auto& subject) {
-        auto incoming = Trusted(test::LARGE_LIMIT).prepare(subject.buffer, subject.compact.size());
+        auto incoming = Trusted(LARGE_LIMIT).prepare(subject.buffer, subject.compact.size());
         EXPECT(bool(incoming) == bool(incoming.status()));
         if (expected(incoming.status(), row.target)) {
             subject.model = {};  // no call sees what is arriving
@@ -281,12 +234,17 @@ void row(const Row& row) {
         }
     });
     cell("copy_from", [&](auto& subject) { becomes_other(subject, subject.buffer.copy_from(subject.other)); });
-    cell("copy_from itself", [&](auto& subject) { EXPECT(subject.buffer.copy_from(subject.buffer).code() == (open ? busy : ok)); });
+    cell("copy_from itself", [&](auto& subject) { EXPECT(subject.buffer.copy_from(subject.buffer)); });
     cell("copied from", [&](auto& subject) {
-        const lib::XStatus status = subject.other.copy_from(subject.buffer);
-        if (expected(status, open ? busy : row.target)) {
+        if (expected(subject.other.copy_from(subject.buffer), row.target)) {
             subject.other_model = subject.model;
         }
+    });
+    cell("copy() of a record into it, and out of it", [&](auto& subject) {
+        subject.buffer.copy(subject.buffer->items, subject.other, subject.other->items);
+        subject.model.items = subject.other_model.items;
+        subject.other.copy(subject.other->counts, subject.buffer, subject.buffer->counts);
+        subject.other_model.counts = subject.model.counts;
     });
     cell("clear", [&](auto& subject) {
         if (expected(subject.buffer.clear(), row.target)) {
@@ -297,25 +255,20 @@ void row(const Row& row) {
     cell("sizes", [&](auto& subject) {
         const std::size_t size = subject.buffer.size_bytes();
         EXPECT(subject.buffer.pack_room() >= size);
-        EXPECT(subject.buffer.limit() == (row.state == State::over_limit ? 500 : test::LARGE_LIMIT));
-#if !TEST_ON_2X
-        EXPECT(subject.buffer.pack_room() == size + 32);
+        EXPECT(subject.buffer.limit() == (row.state == State::over_limit ? 500 : LARGE_LIMIT));
         const bool empty = row.state == State::empty || row.state == State::moved_from;
-        EXPECT(empty ? subject.buffer.memory_bytes() == 0 : subject.buffer.memory_bytes() >= size || open);
-#endif
-        std::string compact;
-        if (subject.buffer.pack(compact)) {
-            EXPECT(size >= compact.size());
-        }
+        EXPECT(empty ? subject.buffer.memory_bytes() == 0 : subject.buffer.memory_bytes() >= size);
+        EXPECT(size >= test::packed(subject.buffer).size());
     });
-#if !TEST_ON_2X
-    // The open edit() or transact() goes along, and the buffer it was taken from is an empty one.
+    // The buffer it was taken from is an empty one, which can be used again.
     cell("move constructor", [&](auto& subject) {
         static lib::XBuffer<Message> last;
         lib::XBuffer<Message> second(std::move(subject.buffer));
         EXPECT(test::content_in(second) == test::content_of(subject.model));
         EXPECT(subject.buffer.memory_bytes() == 0);
         EXPECT(test::content_in(subject.buffer) == test::content_of(test::EMPTY<Model>));
+        subject.buffer->level = 3;
+        EXPECT(second->level == subject.model.level);
         last = std::move(second);
         EXPECT(test::content_in(last) == test::content_of(subject.model));
         subject.buffer = std::move(last);
@@ -325,170 +278,83 @@ void row(const Row& row) {
         EXPECT(test::content_in(subject.other) == test::content_of(subject.model));
         EXPECT(test::content_in(subject.buffer) == test::content_of(subject.other_model));
         std::swap(subject.model, subject.other_model);
-        if (open) {  // what follows in the open function belongs to the content
-            std::swap(subject.buffer, subject.other);
-            std::swap(subject.model, subject.other_model);
-        }
     });
-#endif
-}
-
-#if !TEST_ON_2X
-// A server keeps its objects in a vector, and handling one of them creates another.
-template <class Message>
-void vector_grows_inside_edit() {
-    for (const bool in_transact : {false, true}) {
-        if (in_transact && !test::WITH_TRANSACT) {
-            continue;
-        }
-        std::vector<lib::XBuffer<Message>> objects(1);
-        std::vector<Model> models(1);
-        const auto grow = [&] {
-            for (std::uint32_t i = 1; i != 20; ++i) {
-                objects.emplace_back();
-                EXPECT(objects.back().edit([&](Message& unit) { fill(unit, i); }));
-                fill(models.emplace_back(), i);
-            }
-        };
-        const auto after = [](auto& unit) { fill(unit, 30); };
-        if (in_transact) {
-#if TEST_WITH_TRANSACT
-            EXPECT(transact(objects[0], [&](const Message& unit, lib::XWriter& writer) {
-                grow();
-                after(writer.write(unit));
-                return true;
-            }));
-#endif
-        } else {
-            EXPECT(objects[0].edit([&](Message& unit) {
-                unit.level = 1;
-                grow();
-                after(unit);
-                unit.level = 0;
-            }));
-        }
-        after(models[0]);
-        for (std::size_t i = 0; i != objects.size(); ++i) {
-            test::verify(objects[i], models[i]);
-        }
-    }
-}
-#endif
-
-template <class Message>
-[[maybe_unused]] std::string image_of(lib::XBuffer<Message>& buffer) {
-    return std::string(test::text_of(buffer.borrow()));
+    cell("destroyed, and replaced by assignment", [&](auto& subject) {
+        { const lib::XBuffer<Message> gone(std::move(subject.buffer)); }
+        subject.buffer = std::move(subject.other);
+        subject.model = subject.other_model;
+        subject.other_model = {};
+    });
 }
 
 template <class Message>
 void limits() {
     Model model{};
     lib::XBuffer<Message> buffer(4096);
-    // edit() keeps a change that is too large and says so.
-    const auto large = [](auto& unit) { fill(unit, 100); };
-#if !TEST_ON_2X
-    const lib::XStatus status = buffer.edit(large);
-    EXPECT(status.code() == XErrc::over_limit && status.applied());
-#else
-    buffer.set_limit(test::LARGE_LIMIT);
-    EXPECT(buffer.edit(large));
-    buffer.set_limit(4096);
-#endif
-    large(model);
-    test::verify(buffer, model);
+    // A change that is too large is made. What sends it says so, and gives the bytes.
+    fill(buffer, *buffer, 100);
+    fill(Direct{}, model, 100);
     EXPECT(buffer.size_bytes() > buffer.limit());
+    EXPECT(buffer.borrow().status().code() == over && buffer.tidy().code() == over);
+    test::verify(buffer, model);
 
-    // It is sent as usual. The limit of the receiver decides, and one that refuses keeps what it has.
+    // The limit of the receiver decides whether it arrives, and one that refuses keeps what it has.
     lib::XBuffer<Message> other(4096);
     Model other_model{};
-    EXPECT(other.edit([](Message& unit) { fill(unit, 3); }));
-    fill(other_model, 3);
+    fill(other, *other, 3);
+    fill(Direct{}, other_model, 3);
     const std::string message = test::packed(buffer);
-    EXPECT(Untrusted(message.size() - 1).load(other, message).code() == XErrc::over_limit);
-    EXPECT(Trusted(message.size() - 1).load(other, message).code() == XErrc::over_limit);
+    EXPECT(Untrusted(message.size() - 1).load(other, message).code() == over);
+    EXPECT(Trusted(message.size() - 1).load(other, message).code() == over);
     test::verify(other, other_model);
     EXPECT(Untrusted(message.size()).load(other, message));
     test::verify(other, model);
     EXPECT(other.limit() == 4096);
-#if !TEST_ON_2X
-    EXPECT(other.edit([](Message&) {}).code() == XErrc::over_limit);
-#endif
+    EXPECT(other.borrow().status().code() == over);
 
-    // transact() refuses to make it larger, and commits what makes it smaller, although it is still over the limit.
-#if TEST_WITH_TRANSACT && !TEST_ON_2X
-    const std::string before = image_of(buffer);
-    EXPECT(transact(buffer, [](const Message& unit, lib::XWriter& writer) {
-               writer.append(unit.lines) = "one more line, longer than the record";
-               return true;
-           }).code() == XErrc::over_limit);
-    EXPECT(image_of(buffer) == before);
-#endif
-#if TEST_WITH_TRANSACT
-    EXPECT(transact(buffer, [](const Message& unit, lib::XWriter& writer) {
-        writer.erase(unit.items, unit.items.begin());
-        return true;
-    }));
-#else
-    EXPECT(buffer.edit([](Message& unit) { unit.items.erase(unit.items.begin()); }).applied());
-#endif
-    model.items.erase(model.items.begin());
-    test::verify(buffer, model);
-    EXPECT(test::packed(buffer).size() > buffer.limit());
-#if !TEST_ON_2X
-    EXPECT(buffer.edit([](Message& unit) { unit.level = 1; }).code() == XErrc::over_limit);
-    model.level = 1;
-
-    // Inside an open edit() the new limit counts at its end.
-    EXPECT(buffer.edit([&](Message& unit) {
-        unit.level = 2;
-        buffer.set_limit(1 << 20);
-    }));
-    EXPECT(buffer.edit([&](Message& unit) {
-                     unit.level = 3;
-                     buffer.set_limit(1000);
-                 }).code() == XErrc::over_limit);
-    model.level = 3;
-    test::verify(buffer, model);
-#endif
-
-    // With a limit of exactly the compact size, removing never reports it.
+    // With a limit of exactly the compact size, removing never reports it: over the limit borrow() lays out anew whatever is dead.
     test::Random random(5);
     const std::string compact = test::packed(buffer);
     buffer.set_limit(compact.size());
     EXPECT(Untrusted(compact.size()).load(buffer, compact));
     while (!model.items.empty()) {
         const std::size_t at = random() % model.items.size();
-        const auto shrink = [&](auto& unit) {
-            switch (at % 3) {
+        const auto shrink = [&](auto&& in, auto& unit) {
+            switch (at % 4) {
                 case 0:
-                    unit.items.erase(unit.items.begin() + static_cast<std::ptrdiff_t>(at));
+                    test::erase_at(in[unit.items], at);
                     break;
                 case 1:
-                    unit.items[at].name = "x";
-                    unit.counts.erase(static_cast<std::int16_t>(at));
+                    in[in[unit.items][at].name] = "x";
+                    in[unit.counts].erase(static_cast<std::int16_t>(at));
+                    break;
+                case 2:
+                    in[unit.items][at] = {};   // nobody counts what is below it
                     break;
                 default:
-                    unit.items[at].marks.clear();
-                    unit.items.pop_back();
+                    in[in[unit.items][at].marks].clear();
+                    in[unit.items].pop_back();
             }
         };
-        EXPECT(buffer.edit(shrink));
-        shrink(model);
+        shrink(buffer, *buffer);
+        shrink(Direct{}, model);
+        EXPECT(buffer.borrow());
         test::verify(buffer, model);
     }
 
     // The content as large as the limit fits, in either form, and one byte less does not.
     Model small{};
-    fill(small, 9);
-    lib::XBuffer<Message> exact(test::LARGE_LIMIT);
-    EXPECT(exact.edit([](Message& unit) { fill(unit, 9); }));
+    fill(Direct{}, small, 9);
+    lib::XBuffer<Message> exact(LARGE_LIMIT);
+    fill(exact, *exact, 9);
     const std::size_t size = test::packed(exact).size();
+    std::string text;
     exact.set_limit(size);
-    EXPECT(exact.edit([](Message& unit) { unit.level = 0; }));
-#if !TEST_ON_2X
+    EXPECT(exact.borrow() && exact.tidy() && exact.pack(text));
     exact.set_limit(size - 1);
-    EXPECT(exact.edit([](Message& unit) { unit.level = 0; }).code() == XErrc::over_limit);
-#endif
+    EXPECT(exact.borrow().status().code() == over && exact.tidy().code() == over && exact.pack(text).code() == over);
+    std::vector<std::byte> room(size);
+    EXPECT(exact.pack_into(room).status().code() == over && test::text_of(room) == text);
     test::verify(exact, small);
 }
 
@@ -496,23 +362,24 @@ template <class Message>
 void limits_that_move() {
     constexpr std::size_t MOST = 0x7ffffff8;
     lib::XBuffer<Message> first(5000), second(7000);
-    EXPECT(first.edit([](Message& unit) { fill(unit, 2); }));
+    fill(first, *first, 2);
     EXPECT(second.copy_from(first));
     EXPECT(second.limit() == 7000);  // that of the target
     second = std::move(first);
     EXPECT(second.limit() == 5000);  // it belongs to the content
     EXPECT(first.limit() == 5000);
     first.set_limit(6000);
-    EXPECT(Trusted(test::LARGE_LIMIT).load(first, test::packed(second)));
+    EXPECT(Trusted(LARGE_LIMIT).load(first, test::packed(second)));
     EXPECT(first.limit() == 6000);
     EXPECT(first.clear());
     EXPECT(first.limit() == 6000);
-    EXPECT(first.reserve(6001).code() == XErrc::over_limit);
+    EXPECT(first.reserve(6001).code() == over);
     EXPECT(first.reserve(6000));
-#if !TEST_ON_2X
+    auto incoming = Trusted(LARGE_LIMIT).prepare(first, 100);
+    EXPECT(incoming && first.limit() == 6000);
     EXPECT(lib::XBuffer<Message>().limit() == MOST);
     EXPECT(lib::XBuffer<Message>(~std::size_t{0}).limit() == MOST);
-    EXPECT(lib::XBuffer<Message>().reserve(MOST + 1).code() == XErrc::over_limit);
+    EXPECT(lib::XBuffer<Message>().reserve(MOST + 1).code() == over);
     first.set_limit(MOST + 8);
     EXPECT(first.limit() == MOST);
 
@@ -522,15 +389,81 @@ void limits_that_move() {
     const std::size_t memory = reserved.memory_bytes();
     EXPECT(memory >= 20000);
     for (int i = 0; i != 3; ++i) {
-        EXPECT(reserved.edit([](Message& unit) { fill(unit, 100); }));
+        fill(reserved, *reserved, 100);
         EXPECT(reserved.size_bytes() > 8000 && reserved.size_bytes() < 20000);
         EXPECT(reserved.memory_bytes() == memory);
         EXPECT(reserved.clear());
         EXPECT(reserved.memory_bytes() == memory);
     }
-#else
-    (void)MOST;
-#endif
+}
+
+// Rules 2 and 3 of "When references end": what stays where it is while other things change. Rule 1 is in test_debug.cpp.
+template <class Message>
+void references() {
+    lib::XBuffer<Message> buffer(LARGE_LIMIT);
+    Model model{};
+    fill(buffer, *buffer, 10);
+    fill(Direct{}, model, 10);
+    Message& root = *buffer;
+    auto& item = buffer[root.items][3];
+    auto& mark = buffer[item.marks][1];
+    buffer[root.bag].reserve(100);
+    auto& value = buffer[root.bag][5];
+    const std::string_view name = buffer[item.name];
+    // New pieces, other lists, other elements behind it, and what is below other elements.
+    for (std::uint32_t i = 0; i != 60; ++i) {
+        buffer[root.lines].emplace_back(std::string(100 * i, 'x'));
+        model.lines.emplace_back(std::string(100 * i, 'x'));
+        buffer[root.bag][100 - i].id = i;
+        model.bag[100 - i].id = i;
+        if (i % 7 == 6) {
+            EXPECT(buffer[root.bag].erase(100 - i + 3));
+            model.bag.erase(100 - i + 3);
+        }
+        buffer[buffer[root.items][4].name].append("a longer name");
+        model.items[4].name.append("a longer name");
+    }
+    buffer[root.items].pop_back();
+    model.items.pop_back();
+    root.level = 4;
+    item.id = 1000;
+    mark = 2000;
+    value.id = 3000;
+    buffer[value.name] = "still there";
+    model.level = 4;
+    model.items[3].id = 1000;
+    model.items[3].marks[1] = 2000;
+    model.bag[5].id = 3000;
+    model.bag[5].name = "still there";
+    EXPECT(name == "item number 3");
+    test::verify(buffer, model);
+}
+
+// What a function gets that works on a part of any message.
+void rename(lib::XSpace& in, lib::XString& name, std::string_view to) { in[name] = to; }
+std::size_t letters(lib::XConstSpace in, const lib::XVector<lib::XString>& lines) {
+    std::size_t result = 0;
+    for (const lib::XString& line : in[lines]) {
+        result += in[line].size();
+    }
+    return result;
+}
+template <class Message>
+void parts_of_any_message() {
+    lib::XBuffer<Message> buffer(LARGE_LIMIT);
+    rename(buffer, buffer->name, "a name that a function has given");
+    rename(buffer, buffer[buffer->lines].emplace_back(), "12345678");
+    rename(buffer, buffer[buffer->lines].emplace_back(), "123");
+    EXPECT(letters(buffer, buffer->lines) == 11);
+    const test::Aligned aligned(test::packed(buffer));
+    const auto view = Untrusted(LARGE_LIMIT).template view<Message>(aligned.bytes());
+    REQUIRE(view);
+    EXPECT(letters(view, view->lines) == 11);
+    EXPECT(view[view->name] == "a name that a function has given" && view[view->items].empty() && view[view->bag].size() == 0);
+    // From a view into a message.
+    buffer.copy(buffer->lines, view, view->lines);
+    buffer.copy(buffer[buffer->lines][0], view, view->name);
+    EXPECT(letters(buffer, buffer->lines) == view[view->name].size() + 3);
 }
 
 void results() {
@@ -541,13 +474,12 @@ void results() {
     const std::string text = "12345678";
     const lib::XWire wire{lib::XBytes(text)};
     EXPECT(wire && wire.size() == 8 && test::text_of(wire) == text);
-    EXPECT(lib::XStatus().applied() && !lib::XStatus(XErrc::busy).applied());
-#if !TEST_ON_2X
+    const lib::XWire large(lib::XBytes(text), over);
+    EXPECT(!large && large.data() != nullptr && test::text_of(large) == text);
     for (int code = 0; code <= static_cast<int>(XErrc::need_whole); ++code) {
         const char* const message = lib::XStatus(static_cast<XErrc>(code)).message();
         EXPECT(message != nullptr && std::string(message).size() > 1);
     }
-#endif
 }
 
 template <class Message>
@@ -557,9 +489,8 @@ void all() {
     }
     limits<Message>();
     limits_that_move<Message>();
-#if !TEST_ON_2X
-    vector_grows_inside_edit<Message>();
-#endif
+    references<Message>();
+    parts_of_any_message<Message>();
 }
 
 }  // namespace

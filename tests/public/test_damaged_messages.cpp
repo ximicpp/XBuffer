@@ -5,13 +5,12 @@
 //
 //   test_damaged_messages [SEED [MESSAGES]]     best with the address and undefined behaviour sanitizers
 #include "../format/random_messages.hpp"
-#include "byte_order.hpp"
-#include "game.hpp"
-#include "support.hpp"
+#include "verify.hpp"
 
 #include <algorithm>
 #include <map>
 #include <memory>
+#include <string>
 
 namespace {
 
@@ -54,19 +53,12 @@ bool same(lib::XErrc code, Verdict verdict) {
 }
 
 template <class Message>
-std::string packed(const lib::XBuffer<Message>& buffer) {
-    std::string out;
-    EXPECT(buffer.pack(out));
-    return test::to_wire<Message>(out);
-}
-
-template <class Message>
 class Test {
 public:
     explicit Test(std::uint64_t seed) : mRandom(seed) {
         EXPECT(checker::fingerprint(TYPE) == FINGERPRINT);
-        EXPECT(mTarget.edit([](Message& unit) { unit.name = "what was there before"; }));
-        mBefore = packed(mTarget);
+        mTarget[mTarget->name] = "what was there before";
+        mBefore = test::packed(mTarget);
     }
 
     void run(int messages) {
@@ -96,19 +88,19 @@ public:
 
 private:
     void taken(const std::string& message, const checker::Value& content) {
-        const Bytes bytes(test::from_wire<Message>(message));
+        const Bytes bytes(message);
         lib::XBuffer<Message> buffer;
         EXPECT(UNTRUSTED.load(buffer, bytes));
-        EXPECT(buffer.read([](const Message& unit) { return test::content_of(unit); }) == content);
-        EXPECT(packed(buffer) == message);
+        EXPECT(test::content_in(buffer) == content);
+        EXPECT(test::packed(buffer) == message);
         const auto view = UNTRUSTED.template view<Message>(bytes);
-        EXPECT(view && test::content_of(*view) == content);
+        EXPECT(view && test::content_in(view) == content);
         EXPECT(TRUSTED.load(buffer, bytes));
-        EXPECT(packed(buffer) == message);
+        EXPECT(test::packed(buffer) == message);
         EXPECT(lib::XReceiver<lib::XLink::untrusted>(message.size()).load(buffer, bytes));
         EXPECT(lib::XReceiver<lib::XLink::untrusted>(message.size() - 1).load(buffer, bytes).code() ==
                lib::XErrc::over_limit);
-        EXPECT(packed(buffer) == message);
+        EXPECT(test::packed(buffer) == message);
     }
 
     void compare(const std::string& damaged) {
@@ -120,38 +112,29 @@ private:
             EXPECT_THAT(same(code, expected.verdict), more);
         };
         // The trusted link looks at the header alone.
-        std::string received = damaged;
-        const lib::XStatus trusted = test::from_wire<Message>(TRUSTED, received);
+        const Bytes bytes(damaged);
         if (const Verdict header = checker::check_header(TYPE, FINGERPRINT, damaged); header != Verdict::ok) {
-            const Bytes bytes(received);
-            EXPECT(same(trusted ? TRUSTED.load(mTarget, bytes).code() : trusted.code(), header));
-            EXPECT(same(trusted ? TRUSTED.template view<Message>(bytes).status().code() : trusted.code(), header));
-            EXPECT(packed(mTarget) == mBefore);
+            EXPECT(same(TRUSTED.load(mTarget, bytes).code(), header));
+            EXPECT(same(TRUSTED.template view<Message>(bytes).status().code(), header));
+            EXPECT(test::packed(mTarget) == mBefore);
         }
-        received = damaged;
-        if (const lib::XStatus status = test::from_wire<Message>(UNTRUSTED, received); !status) {
-            EXPECT(expected.verdict != Verdict::ok);
-            check("the first step", status.code());
-            return;
-        }
-        const Bytes bytes(received);
         look_at(bytes, expected);
         check("load", UNTRUSTED.load(mTarget, bytes).code());
         lib::XBuffer<Message> arrived;
         {
             lib::XBuffer<Message> reused;
-            auto incoming = UNTRUSTED.prepare(reused, received.size());
+            auto incoming = UNTRUSTED.prepare(reused, damaged.size());
             REQUIRE(incoming);
-            std::copy_n(reinterpret_cast<const std::byte*>(received.data()), received.size(), incoming.data());
+            std::copy_n(reinterpret_cast<const std::byte*>(damaged.data()), damaged.size(), incoming.data());
             check("commit", incoming.commit(arrived).code());
         }
         if (expected.verdict == Verdict::ok) {
-            EXPECT(packed(mTarget) == damaged);
-            EXPECT(packed(arrived) == damaged);
+            EXPECT(test::packed(mTarget) == damaged);
+            EXPECT(test::packed(arrived) == damaged);
             mBefore = damaged;
         } else {
-            EXPECT(packed(mTarget) == mBefore);
-            EXPECT(packed(arrived) == packed(lib::XBuffer<Message>()));
+            EXPECT(test::packed(mTarget) == mBefore);
+            EXPECT(test::packed(arrived) == test::packed(lib::XBuffer<Message>()));
         }
     }
 
@@ -167,19 +150,20 @@ private:
         }
         EXPECT(expected.verdict != Verdict::wrong_type && expected.verdict != Verdict::over_limit);
         ++mViews[expected.verdict == Verdict::ok];
-        const checker::Value content = test::content_of(*view);
+        const checker::Value content = test::content_in(view);
         if (expected.verdict == Verdict::ok) {
             EXPECT(content == expected.content);
         }
         // Keys in the wrong order may not be found, but nobody looks for them outside the message.
-        for (const auto& item : view->bag) {
-            EXPECT(view->bag.contains(item.first) || expected.verdict != Verdict::ok);
+        for (const auto& item : view[view->bag]) {
+            EXPECT(view[view->bag].contains(item.first) || expected.verdict != Verdict::ok);
         }
         std::size_t found = 0;
-        for (const auto& note : view->notes) {
-            found += view->notes.contains(note.first);
+        for (const auto& note : view[view->notes]) {
+            found += view[view->notes].contains(note.first);
         }
-        EXPECT(found <= view->notes.size() && (found == view->notes.size() || expected.verdict != Verdict::ok));
+        const std::size_t notes = view[view->notes].size();
+        EXPECT(found <= notes && (found == notes || expected.verdict != Verdict::ok));
     }
 
     static constexpr std::uint64_t FINGERPRINT = lib::fingerprint<Message>();
@@ -192,28 +176,25 @@ private:
     int mViews[2] = {};  // taken by view(): damaged ones, and those without a fault
 };
 
-// Many heads that name the block of one long string would turn a short message into a very large content. view() does not
+// Many handles that name the block of one long string would turn a short message into a very large content. view() does not
 // look for blocks that share bytes, but takes no more of them than the message is long.
 template <class Message>
 void one_block_for_many_strings() {
     const std::string text(5000, 'n');
-    const auto line = [](int i) { return "line " + std::to_string(100 + i); };
+    const auto line = [](int i) { return "row " + std::to_string(100 + i); };
     lib::XBuffer<Message> buffer;
-    EXPECT(buffer.edit([&](Message& unit) {
-        unit.name = text;
-        for (int i = 0; i != 100; ++i) {
-            unit.lines.emplace_back() = line(i);
-        }
-    }));
-    std::string message = packed(buffer);
+    buffer[buffer->name] = text;
+    for (int i = 0; i != 100; ++i) {
+        buffer[buffer->lines].emplace_back(line(i));
+    }
+    std::string message = test::packed(buffer);
     const std::size_t block = message.find(text);
     for (int i = 0; i != 100; ++i) {
-        const std::size_t head = message.find(line(i)) - 1;  // these lie in their heads
-        checker::write_exact_head(message, head, block, static_cast<std::uint32_t>(text.size()));
+        const std::size_t handle = message.find(line(i)) - 1;  // these lie in their handles
+        checker::write_handle(message, handle, checker::State::exact, block, text.size());
     }
-    const lib::XStatus status = test::from_wire<Message>(UNTRUSTED, message);
-    EXPECT((status ? UNTRUSTED.load(buffer, Bytes(message)).code() : status.code()) == lib::XErrc::damaged);
-    EXPECT((status ? UNTRUSTED.template view<Message>(Bytes(message)).status().code() : status.code()) == lib::XErrc::damaged);
+    EXPECT(UNTRUSTED.load(buffer, Bytes(message)).code() == lib::XErrc::damaged);
+    EXPECT(UNTRUSTED.template view<Message>(Bytes(message)).status().code() == lib::XErrc::damaged);
 }
 
 }  // namespace
