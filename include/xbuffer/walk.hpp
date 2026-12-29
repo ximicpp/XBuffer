@@ -233,9 +233,7 @@ std::byte* lay_out_block(const Windows& windows, const Handle& theirs, std::byte
 // The records at `to` have the bytes of those at `from`. Gives each container in them a block of its own, in the order of the
 // fields, each one followed by what is below its elements.
 template <Form FORM>
-XBUFFER_INLINE bool gets_no_room(const Handle& text) noexcept {
-    return FORM == Form::compact || !text.has_room();
-}
+XBUFFER_INLINE bool gets_no_room(const Handle& text) noexcept { return FORM == Form::compact || !text.has_room(); }
 template <Form FORM>
 XBUFFER_NOINLINE std::byte* lay_out(const Windows& windows, const std::byte* from, std::byte* to, std::size_t count, const Table& table,
                                     std::byte* out, const Fresh& fresh) noexcept {

@@ -143,9 +143,7 @@ XBUFFER_INLINE std::byte* at(const Windows& windows, std::uint32_t offset) noexc
     return IN_WINDOWS ? nullptr : place_between(windows, offset);
 }
 // What a handle leads to if it is not a text in the handle itself. Of an empty container any place, without a content.
-XBUFFER_INLINE std::byte* content_of(const Windows& windows, const Handle& handle) noexcept {
-    return at(windows, handle.at);
-}
+XBUFFER_INLINE std::byte* content_of(const Windows& windows, const Handle& handle) noexcept { return at(windows, handle.at); }
 XBUFFER_INLINE std::string_view text_of(const Windows& windows, const Handle& text) noexcept {
     if (text.in_place()) {
 #if defined(__GNUC__) && !defined(__clang__)
@@ -495,13 +493,9 @@ public:
 
     const std::string_view operator[](const XString& text) const noexcept { return XConstSpace(*this)[text]; }
     template <class T>
-    const std::span<const T> operator[](const XVector<T>& list) const noexcept {
-        return XConstSpace(*this)[list];
-    }
+    const std::span<const T> operator[](const XVector<T>& list) const noexcept { return XConstSpace(*this)[list]; }
     template <class K, class V>
-    XMapView<K, V> operator[](const XMap<K, V>& map) const noexcept {
-        return XConstSpace(*this)[map];
-    }
+    XMapView<K, V> operator[](const XMap<K, V>& map) const noexcept { return XConstSpace(*this)[map]; }
 
     // Gives `to` the content of `from`: a record, or a field of any type. `from` belongs to `source`, which can be this message,
     // another buffer or a view, and can be a part of what `to` has now.

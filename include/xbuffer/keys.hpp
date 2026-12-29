@@ -83,9 +83,7 @@ using IntegerOf = std::conditional_t<
         SIZE == 1, std::uint8_t,
         std::conditional_t<SIZE == 2, std::uint16_t, std::conditional_t<SIZE == 4, std::uint32_t, std::uint64_t>>>>;
 
-constexpr bool is_signed(const Type& number) {
-    return number.kind == Kind::signed_int || number.kind == Kind::signed_enum;
-}
+constexpr bool is_signed(const Type& number) { return number.kind == Kind::signed_int || number.kind == Kind::signed_enum; }
 
 template <class I>
 XBUFFER_INLINE int compare_numbers(const std::byte* a, const std::byte* b) noexcept {

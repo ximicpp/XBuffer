@@ -27,19 +27,13 @@ XBUFFER_INLINE T load(const std::byte* from) noexcept {
     return value;
 }
 template <class T>
-XBUFFER_INLINE void store(std::byte* to, T value) noexcept {
-    std::memcpy(to, &value, sizeof(T));
-}
+XBUFFER_INLINE void store(std::byte* to, T value) noexcept { std::memcpy(to, &value, sizeof(T)); }
 
 // The only place where bytes of a message become objects. All of them are implicit-lifetime types.
 template <class T>
-XBUFFER_INLINE T* object_at(std::byte* at) noexcept {
-    return reinterpret_cast<T*>(at);
-}
+XBUFFER_INLINE T* object_at(std::byte* at) noexcept { return reinterpret_cast<T*>(at); }
 template <class T>
-XBUFFER_INLINE const T* object_at(const std::byte* at) noexcept {
-    return reinterpret_cast<const T*>(at);
-}
+XBUFFER_INLINE const T* object_at(const std::byte* at) noexcept { return reinterpret_cast<const T*>(at); }
 XBUFFER_INLINE std::uintptr_t address_of(const void* place) noexcept { return reinterpret_cast<std::uintptr_t>(place); }
 XBUFFER_INLINE std::byte* bytes_at(void* object) noexcept { return static_cast<std::byte*>(object); }
 XBUFFER_INLINE const std::byte* bytes_at(const void* object) noexcept { return static_cast<const std::byte*>(object); }

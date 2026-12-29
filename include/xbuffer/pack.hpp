@@ -230,9 +230,7 @@ XBUFFER_INLINE void look_at_pack([[maybe_unused]] const Space& space, [[maybe_un
 
 // Into a string or a vector of the program, which can throw when it takes memory.
 template <class Bytes>
-XBUFFER_NOINLINE void make_size(Bytes& out, std::size_t bytes) {
-    out.resize(bytes);
-}
+XBUFFER_NOINLINE void make_size(Bytes& out, std::size_t bytes) { out.resize(bytes); }
 template <const Table& TABLE, class Bytes>
 XErrc pack_to(const Space& space, Bytes& out) {
     if (is_held(space)) [[unlikely]] {

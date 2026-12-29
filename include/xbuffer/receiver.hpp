@@ -62,13 +62,9 @@ public:
     operator XConstSpace() const noexcept { return XConstSpace(mWindows); }
     const std::string_view operator[](const XString& text) const noexcept { return XConstSpace(*this)[text]; }
     template <class E>
-    const std::span<const E> operator[](const XVector<E>& list) const noexcept {
-        return XConstSpace(*this)[list];
-    }
+    const std::span<const E> operator[](const XVector<E>& list) const noexcept { return XConstSpace(*this)[list]; }
     template <class K, class V>
-    XMapView<K, V> operator[](const XMap<K, V>& map) const noexcept {
-        return XConstSpace(*this)[map];
-    }
+    XMapView<K, V> operator[](const XMap<K, V>& map) const noexcept { return XConstSpace(*this)[map]; }
 
 private:
     template <XLink L>

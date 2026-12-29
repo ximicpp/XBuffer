@@ -246,10 +246,6 @@ XBUFFER_INLINE std::uint32_t block_for(const Contents& contents, std::uint64_t n
     return static_cast<std::uint32_t>(bytes);
 }
 
-// How many elements there is room for in a block for this many: a text finds more at its end.
-XBUFFER_INLINE std::uint32_t capacity_in(std::uint32_t bytes, std::uint32_t stride, std::uint64_t count) noexcept {
-    return stride == 1 ? bytes - std::uint32_t{sizeof(Room)} : static_cast<std::uint32_t>(count);
-}
 XBUFFER_INLINE std::byte* begin_list(Handle& list, NewBlock block, std::uint32_t capacity, std::uint32_t size) noexcept {
     ::new (block.place) Room{capacity, 0};
     list = Handle{block.offset + std::uint32_t{sizeof(Room)}, size};
@@ -282,7 +278,7 @@ XBUFFER_NOINLINE std::byte* grow(Space& space, Handle& list, const Contents& con
                                  const void* from, Outgrown& old) {
     const std::uint32_t stride = contents.stride;
     const std::uint32_t bytes = block_for(contents, needed, wanted);
-    const std::uint32_t capacity = capacity_in(bytes, stride, wanted);
+    const std::uint32_t capacity = stride == 1 ? bytes - std::uint32_t{sizeof(Room)} : static_cast<std::uint32_t>(wanted);
     const bool had = list.in_block();
     if (list.has_room()) {
         const Extent before = extent_of(space.windows, list, contents);

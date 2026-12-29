@@ -108,8 +108,7 @@ public:
     template <class A>
         requires image::Takes<T, A>
     T& emplace_back(A&& value) const;
-    void push_back(const T& value) const
-        requires std::is_trivially_copyable_v<T>;
+    XBUFFER_INLINE void push_back(const T& value) const requires std::is_trivially_copyable_v<T> { static_cast<void>(push(value)); }
     void push_back(XTaken<T>&& record) const { static_cast<void>(insert(end(), std::move(record))); }
     void pop_back() const noexcept;
     T* emplace(const T* at) const { return ::new (open_gap(index_of(at))) T{}; }   // T{}
@@ -121,7 +120,12 @@ public:
         requires image::Takes<T, std::iter_reference_t<I>>
     T* insert(const T* at, I first, S last) const;
     T* erase(const T* at) const noexcept { return erase(at, at + 1); }
-    T* erase(const T* first, const T* last) const noexcept;
+    T* erase(const T* first, const T* last) const noexcept {
+        const std::uint32_t index = index_of(first);
+        image::expects(first <= last, "erase() gets the end in front of the beginning");
+        image::erase(mSpace, *mHandle, contents(), index, index_of(last) - index);
+        return data() + index;
+    }
     // Takes an element out and returns it: a T without containers, otherwise an XTaken<T>.
     using taken_type = std::conditional_t<std::is_trivially_copyable_v<T>, T, XTaken<T>>;
     [[nodiscard]] taken_type extract(const T* at) const noexcept;
@@ -145,14 +149,24 @@ public:
     void clear() const noexcept { image::clear(mSpace, *mHandle, contents()); }
     // For a count that came from outside. False, and nothing done, if it cannot fit under the limit of the buffer or there is no
     // memory.
-    [[nodiscard]] bool try_resize(std::size_t count) const;
+    [[nodiscard]] bool try_resize(std::size_t count) const {
+        if (count > mHandle->size && (count > mSpace.limit / sizeof(T) || !image::try_reserve(mSpace, *mHandle, contents(), count))) {
+            return false;
+        }
+        resize(count);
+        return true;
+    }
 
 private:
     friend class XSpace;
     XVectorAccess(image::Space& space, image::Handle& handle) noexcept : mSpace(space), mHandle(&handle) {}
 
     static constexpr const image::Contents& contents() noexcept { return image::CONTENTS_OF<XVector<T>>; }
-    std::uint32_t index_of(const T* at) const noexcept;
+    XBUFFER_INLINE std::uint32_t index_of(const T* at) const noexcept {
+        const std::size_t index = static_cast<std::size_t>(at - data());
+        image::expects(index <= mHandle->size, "a position belongs to another list, or its list has changed since");
+        return static_cast<std::uint32_t>(index);
+    }
     T& push(const T& value) const;
     XBUFFER_INLINE void* open_gap(std::uint32_t index) const {
         return image::open_gap(mSpace, *mHandle, contents(), index) - sizeof(T);
@@ -176,13 +190,6 @@ XBUFFER_INLINE const std::span<const T> XConstSpace::operator[](const XVector<T>
     image::look_at(mSpace, &list, &image::CONTENTS_OF<XVector<T>>);
     const image::Handle& handle = image::handle_of(list);
     return {image::object_at<T>(static_cast<const std::byte*>(image::content_of(*mWindows, handle))), handle.size};
-}
-
-template <class T>
-XBUFFER_INLINE std::uint32_t XVectorAccess<T>::index_of(const T* at) const noexcept {
-    const std::size_t index = static_cast<std::size_t>(at - data());
-    image::expects(index <= mHandle->size, "a position belongs to another list, or its list has changed since");
-    return static_cast<std::uint32_t>(index);
 }
 
 // ---------------------------------------------------------------- one element
@@ -228,12 +235,6 @@ XBUFFER_INLINE T& XVectorAccess<T>::emplace_back(A&& value) const {
     } else {
         return push(image::made_from<T>(std::forward<A>(value)));
     }
-}
-template <class T>
-XBUFFER_INLINE void XVectorAccess<T>::push_back(const T& value) const
-    requires std::is_trivially_copyable_v<T>
-{
-    static_cast<void>(push(value));
 }
 template <class T>
 XBUFFER_INLINE void XVectorAccess<T>::pop_back() const noexcept {
@@ -299,13 +300,6 @@ XTaken<T>::~XTaken() {
 
 // ---------------------------------------------------------------- several elements
 
-template <class T>
-inline T* XVectorAccess<T>::erase(const T* first, const T* last) const noexcept {
-    const std::uint32_t index = index_of(first);
-    image::expects(first <= last, "erase() gets the end in front of the beginning");
-    image::erase(mSpace, *mHandle, contents(), index, index_of(last) - index);
-    return data() + index;
-}
 // A walk that can be repeated is made twice: so the list grows once, and what it leaves behind stays until the end, because the
 // elements can come from there.
 template <class T>
@@ -363,15 +357,6 @@ void XVectorAccess<T>::append(R&& elements) const {
     }
 }
 
-template <class T>
-inline bool XVectorAccess<T>::try_resize(std::size_t count) const {
-    if (count > mHandle->size &&
-        (count > mSpace.limit / sizeof(T) || !image::try_reserve(mSpace, *mHandle, contents(), count))) {
-        return false;
-    }
-    resize(count);
-    return true;
-}
 template <class T>
 inline void XVectorAccess<T>::reserve(std::size_t count) const {
     if (mHandle->at == 0 && count != 0) {

@@ -199,9 +199,7 @@ struct AnyValue {
     operator V() const noexcept;
 };
 template <class T, std::size_t... I>
-consteval bool takes_values(std::index_sequence<I...>) {
-    return requires { T{(static_cast<void>(I), AnyValue{})...}; };
-}
+consteval bool takes_values(std::index_sequence<I...>) { return requires { T{(static_cast<void>(I), AnyValue{})...}; }; }
 // A record without a base class and with this number of fields.
 template <class T, std::size_t COUNT>
 inline constexpr bool HAS_FIELDS = std::is_aggregate_v<T> && takes_values<T>(std::make_index_sequence<COUNT>{}) &&
@@ -414,9 +412,7 @@ struct DescribedMessage {
 };
 
 template <class T>
-constexpr const Type& type_of() {
-    return Described<T>::type;
-}
+constexpr const Type& type_of() { return Described<T>::type; }
 template <class T>
 constexpr const Message& message_of() {
     static_assert(DescribedMessage<T>::valid);

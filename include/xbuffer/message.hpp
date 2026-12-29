@@ -134,27 +134,15 @@ XBUFFER_NOINLINE void take_over(Space& to, Space& from) noexcept {
     end_references(from);
     end_references(to);
     give_back_all(to);
-    if (from.chains != Chains{0}) {
-        std::memcpy(to.heads, from.heads, sizeof(to.heads));
-    }
-    to.windows = from.windows;
-    to.end = from.end;
-    to.room = from.room;
-    to.dead = from.dead;
-    to.lowest = from.lowest;
-    to.limit = from.limit;
-    to.careful = (from.careful & ~IS_TOLD) | (to.careful & IS_TOLD);
-    to.drops_seen = from.drops_seen;
-    to.counted = from.counted;
-    to.chains = from.chains;
-    to.change = from.change;
-    to.base = from.base;
-    to.table = from.table;
-    to.memory = from.memory;
-    to.pieces = from.pieces;
-    to.owned = from.owned;
-    to.drops = from.drops;
-    set_enter(to, enter_of(from));
+    const Stamp stamp = to.current;   // these four stay
+    const std::uint32_t told = to.careful & IS_TOLD;
+    Watcher* const watchers = to.watchers;
+    Ledger* const ledger = to.ledger;
+    std::memcpy(static_cast<void*>(&to), &from, from.chains != Chains{0} ? sizeof(Space) : offsetof(Space, heads));
+    to.stamp = to.current = stamp;
+    to.careful = (from.careful & ~IS_TOLD) | told;
+    to.watchers = watchers;
+    to.ledger = ledger;
     show_empty(from);
     forget_blocks_of(to);
     show_windows(to);
