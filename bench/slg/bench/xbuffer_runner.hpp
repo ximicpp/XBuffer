@@ -60,6 +60,8 @@ template <ToPlayers Form> class XBufferRunner final : public Runner {
     template <class T> static void make_room(XBuffer<T>& message) {
         need(bool(message.reserve(MESSAGE_ROOM)), "reserve");
     }
+    // An object that was filled for the first time and stays: then it lies in one piece.
+    template <class T> static void finish(XBuffer<T>& object) { need(bool(object.tidy()), "tidy"); }
     template <class T> static void receive(XBuffer<T>& target, std::string_view bytes) {
         need(bool(TRUSTED.load(target, bytes)), "load");
     }
@@ -74,9 +76,11 @@ public:
             const stdm::PlayerState src = make_player(seed, i + 1);
             XBuffer<PlayerState>& player = players_[std::size_t(i)];
             copy_player(player, *player, direct, src);
+            finish(player);
             armies_.push_back(int(src.armies.size()));
         }
         copy_shard(shard_, *shard_, direct, make_shard(seed, sc));
+        finish(shard_);
         const ViewScale& vs = *find_view_scale(sc.name);
         for (int k = 0; k < ViewCases::count; ++k) {
             sessions_[k].setup(seed, vs, k);
@@ -178,8 +182,10 @@ private:
             warm = std::vector<XBuffer<PlayerState>>(std::size_t(kWarmDevices));
             make_room(message);
             make_room(order);
-            for (int i = 0; i < sc.migrants; ++i)
+            for (int i = 0; i < sc.migrants; ++i) {
                 copy_player(servers[std::size_t(i)], *servers[std::size_t(i)], direct, make_player(mix_seed(seed, 0x1061), i + 1));
+                finish(servers[std::size_t(i)]);
+            }
         }
         int online() const { return int(servers.size()); }
         auto& server(int p) { return servers[std::size_t(p)]; }
