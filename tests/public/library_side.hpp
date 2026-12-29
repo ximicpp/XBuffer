@@ -101,6 +101,9 @@ __attribute__((visibility("hidden"))) void* __wrap_malloc(std::size_t bytes) {
     return memory + 1;
 }
 __attribute__((visibility("hidden"))) void* __wrap_realloc(void* old, std::size_t bytes) {
+    if (old == nullptr) {
+        return __wrap_malloc(bytes);
+    }
     auto* const before = static_cast<side::Owned*>(old) - 1;
     if (before->owner != &side::OWNER) {
         std::fputs("test_libraries: memory of another library is changed\n", stderr);

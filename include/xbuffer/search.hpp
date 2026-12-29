@@ -19,7 +19,7 @@ namespace xbuffer::image {
 
 // Any text finds a string key.
 template <class K>
-using KeyArgument = std::conditional_t<std::is_same_v<K, XString>, std::string_view, const K&>;
+using KeyArgument = std::conditional_t<std::is_same_v<K, XString>, std::string_view, std::conditional_t<std::is_class_v<K>, const K&, K>>;
 
 // Where a key is among the others, or where it belongs.
 struct Found {

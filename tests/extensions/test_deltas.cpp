@@ -872,14 +872,23 @@ void removed_content_without_memory() {
     EXPECT(sender.next(server, frame));
     EXPECT(receiver.apply(players, frame, LIMIT));
     lib::XDeltaSender<Marked> to_players;
-    for (int i = 0; i != 2; ++i) {
-        const test::NoMemory none;
-        const lib::XWire image = players.borrow();
-        EXPECT(image.status().code() == XErrc::no_memory && !shows_a_secret(test::text_of(image)));
-        EXPECT(to_players.next(players, frame).status().code() == XErrc::no_memory);
-    }
-    EXPECT(to_players.next(players, frame) && !shows_a_secret(frame));
-    EXPECT(!shows_a_secret(test::text_of(players.borrow())));
+    const auto shows_nothing = [&](lib::XBuffer<Marked>& buffer) {
+        for (int i = 0; i != 2; ++i) {
+            const test::NoMemory none;
+            const lib::XWire image = buffer.borrow();
+            EXPECT(image.status().code() == XErrc::no_memory && !shows_a_secret(test::text_of(image)));
+            EXPECT(to_players.next(buffer, frame).status().code() == XErrc::no_memory);
+        }
+        EXPECT(to_players.next(buffer, frame) && !shows_a_secret(frame));
+        EXPECT(!shows_a_secret(test::text_of(buffer.borrow())));
+    };
+    shows_nothing(players);
+    lib::XBuffer<Marked> dropped;
+    dropped[dropped->name] = "a text with a SECRET that is dropped";
+    dropped[dropped->steps].resize(200000);
+    dropped->name = {};
+    to_players.restart();
+    shows_nothing(dropped);
 }
 
 template <class Message>

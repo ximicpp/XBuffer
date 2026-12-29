@@ -19,6 +19,7 @@ struct Table;
 struct Contents {
     Kind kind;             // string, vector or map
     bool plain;            // no containers in it: its bytes are all there is
+    std::uint8_t least;    // the bytes of its shortest block, 0 if a check has to look at more than the bytes behind the end
     MapShape map;          // of a map
     std::uint32_t stride;  // bytes of an element, or of a key; 1 for a string
     const Type* key;       // of a map; for all others a type that is no key
@@ -51,6 +52,10 @@ struct Table {
     const Header* empty = nullptr;   // the image of T{}, which every empty buffer shows
     std::uint64_t fingerprint = 0;
 };
+
+// The code for a type is written out for each container. Of more than this many, say an array of 300 texts, it is a loop:
+// otherwise a compiler takes minutes, and Clang folds no more than 256.
+inline constexpr std::uint32_t MANY = 32;
 
 inline constexpr Type NO_KEY{Kind::record, 0, 1};
 inline constexpr Table NO_ELEMENTS{1, 0, 0, nullptr, nullptr, nullptr};
@@ -134,33 +139,30 @@ struct TableParts {
     }
 };
 
-constexpr MapShape shape_of(const Type& key, const Type& value, bool value_has_containers) {
-    return {key.size, value.size, value_has_containers || value.size > MAX_MOVED_VALUE};
+inline constexpr Contents TEXT{Kind::string, true, LENGTH_IN_PLACE + 1, {}, 1, &NO_KEY, &NO_ELEMENTS, nullptr};
+inline constexpr Slot ONE_TEXT_SLOT{0, TEXT};
+inline constexpr Table ONE_TEXT{sizeof(Handle), 1, 0, &ONE_TEXT_SLOT, nullptr, nullptr};
+inline constexpr Contents TEXTS{Kind::vector, false, 0, {}, sizeof(Handle), &NO_KEY, &ONE_TEXT, nullptr};
+constexpr Contents list_of(const Type& element, const Table& elements) noexcept {
+    const bool plain = elements.slot_count == 0;
+    return {Kind::vector, plain, plain && elements.flag_count == 0, {}, element.size, &NO_KEY, &elements, nullptr};
+}
+constexpr Contents map_of(const Type& key, const Table& keys, const Type& value, const Table& values) noexcept {
+    const MapShape shape{key.size, value.size, values.slot_count != 0 || value.size > MAX_MOVED_VALUE};
+    return {Kind::map, keys.slot_count + values.slot_count == 0, 0, shape, key.size, &key, &keys, &values};
 }
 
 template <const Type& TYPE>
 struct Layout;
 
-// Of a container of this type.
 template <const Type& CONTAINER>
 constexpr Contents contents_of() {
-    constexpr MapShape NO_MAP{0, 0, false};
     if constexpr (CONTAINER.kind == Kind::string) {
-        return {Kind::string, true, NO_MAP, 1, &NO_KEY, &NO_ELEMENTS, nullptr};
+        return TEXT;
+    } else if constexpr (CONTAINER.kind != Kind::map) {
+        return list_of(*CONTAINER.element, Layout<*CONTAINER.element>::TABLE);
     } else {
-        using Elements = Layout<*CONTAINER.element>;
-        if constexpr (CONTAINER.kind == Kind::map) {
-            using Values = Layout<*CONTAINER.value>;
-            return {Kind::map,
-                    Elements::PLAIN && Values::PLAIN,
-                    shape_of(*CONTAINER.element, *CONTAINER.value, !Values::PLAIN),
-                    CONTAINER.element->size,
-                    CONTAINER.element,
-                    &Elements::TABLE,
-                    &Values::TABLE};
-        } else {
-            return {Kind::vector, Elements::PLAIN, NO_MAP, CONTAINER.element->size, &NO_KEY, &Elements::TABLE, nullptr};
-        }
+        return map_of(*CONTAINER.element, Layout<*CONTAINER.element>::TABLE, *CONTAINER.value, Layout<*CONTAINER.value>::TABLE);
     }
 }
 

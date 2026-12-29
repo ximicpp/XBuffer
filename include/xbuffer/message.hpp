@@ -72,6 +72,7 @@ XWire pack_into(const Space& space, std::byte* out, std::size_t bytes) noexcept;
 // Steps 2 to 5 of a receiver, see receiver.hpp: the header.
 XErrc inspect_header(XBytes message, const Table& table, std::size_t limit) noexcept;
 // Steps 6 and 7, along the tables of the type: is it what pack() writes?
+template <const Table* KNOWN = nullptr>   // the same table, if the compiler knows it: faster
 XErrc inspect_content(XBytes message, const Table& table) noexcept;
 // That everything a program can read lies inside the message, for one that is only read.
 XErrc inspect_reach(XBytes message, const Table& table) noexcept;
@@ -144,7 +145,7 @@ XBUFFER_INLINE Change next_change() noexcept {
 }
 XBUFFER_INLINE std::uint64_t change_of(Space& space) noexcept {
     end_references(space);
-    if (has_memory(space) && enter_of(space) != UNTOUCHED) {
+    if (has_memory(space) && (enter_of(space) != UNTOUCHED || space.change == Change{0})) {
         space.change = next_change();
         set_enter(space, UNTOUCHED);
     }
@@ -408,9 +409,9 @@ XBUFFER_NOINLINE XErrc copy_message(Space& to, const Space& from) noexcept {
     std::memcpy(to.windows.first, from.windows.first, from.end);
     begin_with(to, from.end, from.dead);
     to.counted = from.counted;
-    to.drops_seen = from.drops_seen;
+    to.drops_seen = from.drops == to.drops ? std::uint32_t{from.drops_seen} : drops_so_far(to) - 1;
     to.base = from.base;
-    to.careful |= from.careful & FOLLOWS;
+    to.careful |= from.careful & (FOLLOWS | IS_SHARED);
     if (enter_of(from) == UNTOUCHED) {
         to.change = from.change;
         set_enter(to, UNTOUCHED);
@@ -423,9 +424,6 @@ XBUFFER_NOINLINE XErrc copy_message(Space& to, const Space& from) noexcept {
 // So much is dead that it pays to lay the content out again before it is sent.
 constexpr bool is_untidy(std::uint32_t used, std::uint32_t dead) noexcept {
     return dead > used / 4 || (dead >= 1024 && dead >= used / 8);
-}
-XBUFFER_INLINE std::uint32_t drops_so_far(const Space& space) noexcept {
-    return space.drops != nullptr ? space.drops->load(std::memory_order_relaxed) : std::uint32_t{space.drops_seen};
 }
 // Counts what is in use if a record may have been dropped. True: the message has old content that nobody may see.
 XBUFFER_NOINLINE bool count_drops(Space& space) noexcept {
@@ -451,6 +449,8 @@ XBUFFER_INLINE XErrc tidy_up(Space& space, For whom) noexcept {
         const bool has_old_content = ((!follows || is_clean(space)) && count_drops(space)) || from_unmarked;
         const bool much = whom == For::borrow ? is_untidy(space.end, space.dead) : space.dead > space.end / 4 * 3;
         if (((much && !follows) || has_old_content) && !lay_out_anew(space) && has_old_content) {
+            object_at<Header>(space.windows.first)->flags = 0;   // the next call comes here again, and sees that it is not CLEAN
+            --space.drops_seen;
             return XErrc::no_memory;
         }
         if (space.pieces != nullptr && !join(space, with_room(space.end))) {
@@ -493,6 +493,10 @@ XBUFFER_INLINE XWire borrow(Space& space, For whom) noexcept {
         }
     } else {
         end_references(space);
+    }
+    if (enter_of(space) == FREE_TO_CHANGE) {
+        space.change = Change{0};   // no number yet
+        set_enter(space, UNTOUCHED);
     }
     // Written only if something changes: copying the message right after such a small write would have to wait for it.
     Header& header = *object_at<Header>(space.windows.first);

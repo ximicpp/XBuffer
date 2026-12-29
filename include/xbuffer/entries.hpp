@@ -48,14 +48,25 @@ XBUFFER_COLD void tell_map(Space& space, Handle& map, const Contents& contents, 
 
 // Values that move with their keys are doubled. The others are large, so half as much again.
 constexpr std::uint32_t MIN_ENTRIES_FOR_QUARTER = 16;
-XBUFFER_NOINLINE std::byte* insert_entry(Space& space, Handle& map, const Contents& contents, std::uint32_t index, NewKey key) {
+constexpr std::uint32_t MIN_MORE_ENTRIES = 4;
+XBUFFER_INLINE void store_key(std::byte* to, NewKey key, std::uint32_t size) noexcept {
+    if (size == 4) {
+        store(to, load<std::uint32_t>(key.bytes));
+    } else if (size == 8) {
+        store(to, load<std::uint64_t>(key.bytes));
+    } else {
+        std::memcpy(to, key.bytes, size);
+    }
+}
+XBUFFER_NOINLINE std::byte* insert_anyhow(Space& space, Handle& map, const Contents& contents, std::uint32_t index, NewKey key) {
     const MapShape& shape = contents.map;
     const std::uint32_t size = map.size;
     Outgrown old(space);   // the key can lie in it
     std::byte* content = content_of(space.windows, map);
     if (!map.has_room() || size == room_at(content).capacity) {
         const std::uint32_t more = !map.has_room() && size > MIN_ENTRIES_FOR_QUARTER ? size / 4 : shape.stays ? size / 2 : size;
-        content = grow_map(space, map, contents, std::uint64_t{size} + 1, std::uint64_t{size} + std::max(more, 4u), old);
+        const std::uint64_t wanted = std::uint64_t{size} + std::max(more, MIN_MORE_ENTRIES);
+        content = grow_map(space, map, contents, std::uint64_t{size} + 1, wanted, key.bytes, old);
     }
     const bool is_text = contents.key->kind == Kind::string;
     const Handle text = is_text ? make_text(space, {reinterpret_cast<const char*>(key.bytes), key.size}) : Handle{};
@@ -81,24 +92,42 @@ XBUFFER_NOINLINE std::byte* insert_entry(Space& space, Handle& map, const Conten
         std::memmove(place + 4, place, behind * 4);
         store(place, static_cast<std::uint32_t>(slot * shape.value));
         room.free = free;
-    } else {
+    } else if (behind != 0) {
         std::byte* const from = values + slot * shape.value;
         std::memmove(from + shape.value, from, behind * shape.value);
     }
     std::byte* const at_key = content + std::size_t{index} * shape.key;
-    std::memmove(at_key + shape.key, at_key, behind * shape.key);
+    if (behind != 0) {
+        std::memmove(at_key + shape.key, at_key, behind * shape.key);
+    }
     if (is_text) {
         store(at_key, text);
     } else {
-        std::memcpy(at_key, key.bytes, shape.key);
+        store_key(at_key, key, shape.key);
     }
     std::byte* const value = values + slot * shape.value;
     if (shape.stays) {
         will_write(space, value, shape.value);
     }
-    write_new(value, 1, *contents.value);
     map.size = size + 1;
     return value;
+}
+// Behind all other keys, in a map with room or one that can grow where it is, nothing has to move.
+XBUFFER_NOINLINE std::byte* insert_entry(Space& space, Handle& map, const Contents& contents, std::uint32_t index, NewKey key) {
+    const MapShape& shape = contents.map;
+    const std::uint32_t size = map.size;
+    if (index == size && size >= MIN_MORE_ENTRIES && map.has_room() && space.careful == 0 && !shape.stays && contents.key->kind != Kind::string) {
+        std::byte* content = content_of(space.windows, map);
+        if (size == room_at(content).capacity) {
+            content = grow_last_map(space, map, contents, 2 * size, key.bytes);
+        }
+        if (content != nullptr) {
+            map.size = size + 1;
+            store_key(content + std::size_t{size} * shape.key, key, shape.key);
+            return content + shape.values(room_at(content).capacity, true) + std::size_t{size} * shape.value;
+        }
+    }
+    return insert_anyhow(space, map, contents, index, key);
 }
 
 // A block without room loses an entry where it is. All other values behind the first one gone move.
@@ -133,7 +162,7 @@ XBUFFER_NOINLINE void erase_entry(Space& space, Handle& map, const Contents& con
     Outgrown old(space);
     // Where values are to stay the map gets places for them, but not if this takes memory that is not there.
     if (!map.has_room() && shape.stays && left != 0 && make_room(space, shape.bytes(map.size, true) + sizeof(Room), Need::wish)) {
-        static_cast<void>(grow_map(space, map, contents, map.size, map.size, old));
+        static_cast<void>(grow_map(space, map, contents, map.size, map.size, nullptr, old));
     }
     if (space.watchers != nullptr) [[unlikely]] {
         tell_map(space, map, contents, index, left + 1);

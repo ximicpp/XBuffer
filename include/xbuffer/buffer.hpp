@@ -60,7 +60,7 @@ public:
             space->table->fingerprint != fingerprint<T>()) {
             return nullptr;
         }
-        space->drops = &image::dropped;   // from now on records of this message can be dropped
+        image::expect_drops(*space);
         return reinterpret_cast<XBuffer*>(space);
     }
 
@@ -69,6 +69,9 @@ public:
     XBUFFER_INLINE T& operator*() {
         image::start_checks(image::space_of(*this));
         image::enter(image::space_of(*this));
+        if constexpr (xbuffer::image::message_of<T>().to_players) {
+            image::expect_drops(image::space_of(*this));   // what another library drops must not be seen either
+        }
         return *image::object_at<T>(image::space_of(*this).windows.first + sizeof(image::Header));
     }
     XBUFFER_INLINE const T* operator->() const noexcept { return &**this; }
