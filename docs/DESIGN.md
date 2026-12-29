@@ -505,11 +505,18 @@ Python uses the C interface of section 6 as it is, with `ctypes`, and the native
 writes C# views writes a module with one class for each type.
 
 - Views, stamps and the rules for references are those of C#. A view that has ended raises an exception.
+- A view is a `ctypes.Structure` that lies on the bytes of the message, with the control block and its number beside it. So a
+  field is read by `ctypes` itself, and Python only compares the two numbers.
+- Records, lists and maps are views; numbers, enums, texts and what is in an optional are Python values. A dict or a list can be
+  assigned to a view, and replaces its content. What comes from the same message is copied out first, since its memory moves.
 - **NumPy** sees a list of records, or of numbers, as an array with named fields, without a copy: `units.numpy()["hp"] += 1`. It
-  is optional. While such an array is alive, calls of rule 1 from Python raise `BufferError`, as `bytearray` does.
-- Measured with a hand-written class: 0.5 µs to take a unit and read a number, 1.1 µs for a name; a dictionary of Python takes
-  0.03 µs. With NumPy a pass through 1,000 units takes 11 µs, most of it for making the array. So Python goes through arrays for
-  much data and through views for the rest. An extension module in C would make views faster; it is not part of this version.
+  is optional. While such an array is alive, calls of rule 1 from Python raise `BufferError`, as `bytearray` does, and so do
+  calls that add to this list, remove from it, or give up something that holds it. A list with containers cannot be sorted or
+  copied by NumPy, which would copy handles: whole records are refused, fields are not.
+- Measured: 0.45 µs to take a unit and read a number, 0.8 µs for a name; a dictionary of Python takes 0.03 µs. With NumPy a pass
+  through 1,000 units takes 4 µs, a loop 440 µs. `pack()` of these units takes 12 µs and a checked `load()` 18 µs, `json` 480
+  and 560 µs. So Python goes through arrays for much data and through views for the rest. An extension module in C would make
+  views faster; it is not part of this version.
 - **What it may not cost**: the part that adds Python changes no file that a C++ or C# program compiles, except the generator.
 
 ## 9. Messages that are passed on
@@ -678,6 +685,11 @@ evolution, fixed messages and reflection are a first small pull request.
 
 **Part 5, Python.** Section 8. `python/`, the second output of the generator, a test of the same random changes, the example.
 - Done: its tests; no file changed that C++ or C# programs compile, except the generator.
+- Built: the package [`python/xbuffer`](../python/README.md), which needs nothing but Python 3.11 and the native library of C#;
+  the generator, [python.hpp](../include/xbuffer/ext/python.hpp), a file of its own on top of that for C#, which did not have to
+  change; two examples, one of them on the C++ library of the C# example. The tests make the same random changes in Python, in
+  C++ and in turn from both on one message; CTest runs them. Deltas and transactions are not in Python yet; the C
+  interface has the calls for them.
 
 **Part 6, forwarding.** Section 9. `demo/` and `bench/slg` on this version, `prepare()` and `borrow()` in a real loop with
 sockets.

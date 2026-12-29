@@ -18,7 +18,7 @@ This needs a C++20 compiler and nothing else. GitHub runs it for every pull requ
 | --- | --- |
 | Growing, keys, layout or alignment | `tools/native_targets.sh linux-i386` and one of the Windows targets |
 | What happens at run time in the core or an extension | [`bench/core`](bench/README.md#core) for the operations concerned, with GCC and Clang |
-| `include/xbuffer/ext/untyped*.hpp`, `csharp/` | the C# tests ([csharp/README.md](csharp/README.md)) |
+| `include/xbuffer/ext/untyped*.hpp`, `csharp/` | the C# tests ([csharp/README.md](csharp/README.md)); CTest has those of Python, which uses the same library |
 | Receiving | the same tests with `-DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS=-fsanitize=address,undefined` |
 
 `tools/native_targets.sh TARGET` builds the tests for one target and runs them, with wine, qemu or a simulator where needed.

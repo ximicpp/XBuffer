@@ -214,7 +214,7 @@ What a logic node does with one `c_command`, all on the thread of the player's s
    that everything lies inside the wire, the rules check the values), then the game rules.
 3. The rules change the player and the city in place, each in a transaction of its stream's sender
    (`XDeltaSender::transact`): what a rule writes it names (`w.write(p.gold) += 100`,
-   `w.entry(c.buildings, id) = level`), so a write that was not named does not compile, and a change that
+   `w[c.buildings][id] = level`), so a write that was not named does not compile, and a change that
    does not fit the entity's limit is put back as a whole and the command refused. A delta then compares
    only what was named instead of the whole player. An upgrade changes two buffers, both or none: the
    building, which can fail, is a transaction inside the one that takes the gold, and its last step.
@@ -364,8 +364,8 @@ shard counts are all closed and connected again).
 
 A player may grow to 128 KiB and a city to 64 KiB. The receivers for saves, migrations and deltas take
 4 MiB: that limit guards against broken bytes and lies far above every entity, so one that went over its
-own limit still loads. The buffers come from the program's allocator, one block of 1 KiB for a new player and
-one for its city. Only blocks that the allocator maps on their own (128 KiB and more with glibc) count against
+own limit still loads. The buffers come from the program's allocator: one block of 0.5 KiB for a new player and
+one of 0.3 KiB for its city. Only blocks that the allocator maps on their own (128 KiB and more with glibc) count against
 the 65,530 mappings that Linux allows a process (`vm.max_map_count`): with 40,000 players a node has fewer than
 100.
 
@@ -430,7 +430,7 @@ cmake --build build --config Release --target gs_client_noexc
 | `--join-timeout-ms MS` | 2000 | An alliance join not answered in time gets `retry_later` |
 | `--shutdown-timeout-ms MS`, `--spill-file PATH` | 10000, `gs_logic.<node>.spill` | How long `SIGTERM` waits for Redis, and where the rest goes |
 | `--config-file PATH` | built-in table | The packed `ConfigTable` (`gs_logic --write-config PATH` writes one) |
-| `--new-player-profile minimal\|slg` | `minimal` | `slg`: 40 heroes and 200 kinds of items per new player (about 4 KiB saved instead of 192 bytes), and `collect` also adds an item |
+| `--new-player-profile minimal\|slg` | `minimal` | `slg`: 40 heroes and 200 kinds of items per new player (about 3 KiB saved instead of 192 bytes), and `collect` also adds an item |
 | `--admin-port P` | none | The admin port (below) |
 
 `gs_gateway`: `--port`, `--nodes h:p,...` and `--auth-secret-file` (required), `--id` (1; unique per

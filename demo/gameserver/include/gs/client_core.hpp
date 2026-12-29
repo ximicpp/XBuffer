@@ -117,31 +117,37 @@ constexpr bool has_vip_level = requires(const PlayerT& p) { p.vip_level; };
 // Every field of a save against a replica; a release without vip_level
 // (game_v1) compares the others.
 template <typename ReplicaT>
-bool same_player(const game::Player& s, const ReplicaT& v) {
+bool same_player(const XBuffer<game::Player>& save, const XBuffer<ReplicaT>& replica) {
+    const game::Player& s = *save;
+    const ReplicaT& v = *replica;
     if (s.player_id != v.player_id || s.alliance_id != v.alliance_id || s.city_id != v.city_id || s.gold != v.gold ||
-        s.food != v.food || s.level != v.level || s.name.view() != v.name.view() ||
-        s.heroes.size() != v.heroes.size() || s.items.size() != v.items.size())
+        s.food != v.food || s.level != v.level || save[s.name] != replica[v.name] ||
+        save[s.heroes].size() != replica[v.heroes].size() || save[s.items].size() != replica[v.items].size())
         return false;
     if constexpr (has_vip_level<ReplicaT>)
         if (s.vip_level != v.vip_level) return false;
-    for (decltype(s.heroes.size()) i = 0; i < s.heroes.size(); ++i) {
-        const game::Hero &a = s.heroes[i], &b = v.heroes[i];
+    const std::span<const game::Hero> heroes = save[s.heroes], others = replica[v.heroes];
+    for (std::size_t i = 0; i < heroes.size(); ++i) {
+        const game::Hero &a = heroes[i], &b = others[i];
         if (a.id != b.id || a.level != b.level || a.star != b.star) return false;
     }
-    for (const auto& [item, count] : s.items) {
-        auto it = v.items.find(item);
-        if (it == v.items.end() || it->second != count) return false;
+    const auto items = replica[v.items];
+    for (const auto& [item, count] : save[s.items]) {
+        auto it = items.find(item);
+        if (it == items.end() || it->second != count) return false;
     }
     return true;
 }
 
-inline bool same_city(const game::City& s, const game::City& v) {
+inline bool same_city(const XBuffer<game::City>& save, const XBuffer<game::City>& replica) {
+    const game::City &s = *save, &v = *replica;
     if (s.city_id != v.city_id || s.owner_id != v.owner_id || s.x != v.x || s.y != v.y || s.level != v.level ||
-        s.buildings.size() != v.buildings.size())
+        save[s.buildings].size() != replica[v.buildings].size())
         return false;
-    for (const auto& [building, level] : s.buildings) {
-        auto it = v.buildings.find(building);
-        if (it == v.buildings.end() || it->second != level) return false;
+    const auto buildings = replica[v.buildings];
+    for (const auto& [building, level] : save[s.buildings]) {
+        auto it = buildings.find(building);
+        if (it == buildings.end() || it->second != level) return false;
     }
     return true;
 }
@@ -262,7 +268,7 @@ public:
 
     virtual ReplicaSummary summary() const = 0;
     // Every field of the saves against the replicas.
-    virtual bool same_as(const game::Player& player_save, const game::City& city_save) const = 0;
+    virtual bool same_as(const XBuffer<game::Player>& player_save, const XBuffer<game::City>& city_save) const = 0;
     // The replicas, packed as the servers save them.
     virtual XStatus save_replicas(std::string& player_wire, std::string& city_wire) const = 0;
     virtual bool previous_release() const = 0;  // game_v1::Player
@@ -519,21 +525,17 @@ public:
 
     ReplicaSummary summary() const override {
         ReplicaSummary s;
-        player_.read([&](const PlayerT& p) {
-            s.gold = p.gold;
-            s.alliance = p.alliance_id;
-            s.name.assign(p.name.view());
-            if constexpr (has_vip_level<PlayerT>) s.vip = p.vip_level;
-        });
-        s.farm = city_.read([](const game::City& c) {
-            auto it = c.buildings.find(std::uint32_t(game::Building::farm));
-            return it == c.buildings.end() ? 0 : it->second;
-        });
+        s.gold = player_->gold;
+        s.alliance = player_->alliance_id;
+        s.name.assign(player_[player_->name]);
+        if constexpr (has_vip_level<PlayerT>) s.vip = player_->vip_level;
+        const auto buildings = city_[city_->buildings];
+        const auto farm = buildings.find(std::uint32_t(game::Building::farm));
+        s.farm = farm == buildings.end() ? 0 : farm->second;
         return s;
     }
-    bool same_as(const game::Player& player_save, const game::City& city_save) const override {
-        return player_.read([&](const PlayerT& v) { return same_player(player_save, v); }) &&
-               city_.read([&](const game::City& v) { return same_city(city_save, v); });
+    bool same_as(const XBuffer<game::Player>& player_save, const XBuffer<game::City>& city_save) const override {
+        return same_player(player_save, player_) && same_city(city_save, city_);
     }
     XStatus save_replicas(std::string& player_wire, std::string& city_wire) const override {
         if (XStatus s = player_.pack(player_wire); !s) return s;
@@ -564,15 +566,13 @@ class CommandWriter {
 public:
     XStatus write(std::uint64_t player, game::CommandKind kind, std::uint32_t target, std::int64_t arg,
                   std::string_view text, std::string& wire) {
-        (void)buffer_.clear();  // fails only inside an edit()
-        const XStatus filled = buffer_.edit([&](game::Command& c) {
-            c.player_id = player;
-            c.kind = std::uint32_t(kind);
-            c.target = target;
-            c.arg = arg;
-            c.text = text;
-        });
-        return filled ? buffer_.pack(wire) : filled;
+        (void)buffer_.clear();  // fails only inside a transaction
+        buffer_->player_id = player;
+        buffer_->kind = std::uint32_t(kind);
+        buffer_->target = target;
+        buffer_->arg = arg;
+        buffer_[buffer_->text] = text;
+        return buffer_.pack(wire);
     }
 
 private:

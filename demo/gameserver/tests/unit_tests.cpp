@@ -348,22 +348,21 @@ void test_admin_request() {
 void test_profiles() {
     using namespace xbuffer;
     XBuffer<game::Player> p(gs::kPlayerLimit);
-    CHECK(bool(p.edit([](game::Player& v) { v.gold = 1000; })));
-    CHECK(bool(gs::add_slg_profile(p)));
-    const std::size_t heroes = p.read([](const game::Player& v) { return std::size_t(v.heroes.size()); });
-    const std::size_t items = p.read([](const game::Player& v) { return std::size_t(v.items.size()); });
+    p->gold = 1000;
+    gs::add_slg_profile(p);
+    const std::size_t heroes = p[p->heroes].size(), items = p[p->items].size();
     CHECK(heroes == gs::kSlgHeroes && items == gs::kSlgItemKinds);
     std::string save;
     CHECK(bool(p.pack(save)));
     const std::size_t saved = save.size();
-    CHECK(saved > 3800 && saved < 5000);
+    CHECK(saved > 3000 && saved < 4000);
     const std::uint32_t item = gs::kSlgFirstItem + 10;  // gold 1000 -> item 10
-    const std::int64_t before = p.read([&](const game::Player& v) { return v.items.find(item)->second; });
+    const std::int64_t before = p[p->items].find(item)->second;
     CHECK(bool(transact(p, [](const game::Player& v, XWriter& w) {
         gs::collect_item(v, w);
         return true;
     })));
-    const std::int64_t after = p.read([&](const game::Player& v) { return v.items.find(item)->second; });
+    const std::int64_t after = p[p->items].find(item)->second;
     CHECK(after == before + 1);
     std::printf("slg profile: %zu heroes, %zu items, %zu bytes saved\n", heroes, items, saved);
 }
@@ -746,23 +745,18 @@ void test_config_and_releases() {
     // The table gs_logic --write-config writes, as a shard loads it.
     XBuffer<game::ConfigTable> t;
     CHECK(bool(rx.load(t, gs::build_config(60, 2))));
-    const auto [version, farm] = t.read([](const game::ConfigTable& c) {
-        std::int64_t gold = 0;
-        for (const game::BuildingConfig& b : c.buildings)
-            if (b.building == std::uint32_t(game::Building::farm)) gold = b.gold_per_level;
-        return std::pair<std::uint32_t, std::int64_t>(c.version, gold);
-    });
-    CHECK(version == 2 && farm == 60);
+    std::int64_t farm = 0;
+    for (const game::BuildingConfig& b : t[t->buildings])
+        if (b.building == std::uint32_t(game::Building::farm)) farm = b.gold_per_level;
+    CHECK(t->version == 2 && farm == 60);
     // gs_logic and gs_logic_v1 share saves and migrations: a release-2 save
     // with vip_level set goes through a release-1 server, which changes the
     // gold and leaves vip_level's bytes alone; release 2 reads them back.
     std::string save;
     XBuffer<game::Player> v2, back;
     XBuffer<game_v1::Player> v1, fresh;
-    CHECK(bool(v2.edit([](game::Player& p) {
-        p.gold = 500;
-        p.vip_level = 7;
-    })));
+    v2->gold = 500;
+    v2->vip_level = 7;
     CHECK(v2.pack(save) && rx.load(v1, save));
     CHECK(bool(transact(v1, [](const game_v1::Player& p, XWriter& w) {
         w.write(p.gold) = 600;
@@ -770,11 +764,11 @@ void test_config_and_releases() {
         return true;
     })));
     CHECK(v1.pack(save) && rx.load(back, save));
-    CHECK(back.read([](const game::Player& p) { return p.gold == 600 && p.vip_level == 7 && p.items.size() == 1; }));
+    CHECK(back->gold == 600 && back->vip_level == 7 && back[back->items].size() == 1);
     // A release-1 save loads as release 2 with vip_level 0.
-    CHECK(bool(fresh.edit([](game_v1::Player& p) { p.gold = 1; })));
+    fresh->gold = 1;
     CHECK(fresh.pack(save) && rx.load(back, save));
-    CHECK(back.read([](const game::Player& p) { return p.gold == 1 && p.vip_level == 0; }));
+    CHECK(back->gold == 1 && back->vip_level == 0);
 }
 
 int main() {
