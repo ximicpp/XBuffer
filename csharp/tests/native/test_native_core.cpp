@@ -1,294 +1,606 @@
-// The C interface of the native library as a program without .NET sees it: it describes a type by hand, makes the same changes
-// through xbuffer_core.h and with XBuffer<T>, and both send the same bytes. What each change does is the business of
-// tests/public/test_untyped.cpp; this one runs on every platform that a package has a library for.
-#include "xbuffer_core.h"
+// The C interface of the native library as a program without .NET sees it: it makes the same random changes through
+// xbuffer_core.h, along what the comments there say, and with XBuffer<T>, and both send the same bytes. Then the life of a
+// buffer, one message with C++, and what the checks find. This test runs on every platform that a package has a library for.
+#include "describe.hpp"
 
-#include <xbuffer/ext/delta.hpp>
 #include <xbuffer/ext/handshake.hpp>
-#include <xbuffer/xbuffer.hpp>
+#include <xbuffer/ext/share.hpp>
 
-#include <cstddef>
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
+#include <algorithm>
+#include <array>
 #include <cstring>
+#include <iterator>
+#include <numeric>
+#include <random>
 #include <string>
 #include <string_view>
-#include <vector>
 
+struct Cell {
+    std::int16_t x;
+    std::int16_t y;
+};
 struct Unit {
     std::uint32_t id;
     std::int32_t hp = 100;
     xbuffer::XString name;
     xbuffer::XOptional<std::int32_t> armor;
+    xbuffer::XVector<std::int32_t> path;
+    xbuffer::XMap<std::uint8_t, std::uint16_t> skills;
+};
+struct Tile {
+    xbuffer::XString label;
+    std::array<std::int64_t, 5> sums;
 };
 struct World {
     std::uint64_t tick;
     xbuffer::XVector<Unit> units;
-    xbuffer::XMap<xbuffer::XString, Unit> named;
     xbuffer::XVector<std::int32_t> scores;
+    xbuffer::XVector<xbuffer::XString> lines;
+    xbuffer::XMap<xbuffer::XString, Unit> named;
+    xbuffer::XMap<std::uint32_t, Tile> tiles;
+    xbuffer::XMap<Cell, std::int32_t> cells;
+    xbuffer::XOptional<xbuffer::XString> title;
 };
-XBUFFER_RECORD(Unit, id, hp, name, armor)
-XBUFFER_RECORD(World, tick, units, named, scores)
+XBUFFER_RECORD(Cell, x, y)
+XBUFFER_RECORD(Unit, id, hp, name, armor, path, skills)
+XBUFFER_RECORD(Tile, label, sums)
+XBUFFER_RECORD(World, tick, units, scores, lines, named, tiles, cells, title)
 XBUFFER_MESSAGE(World, "test.World")
 
 namespace {
 
-void require(bool ok, const char* what) {
+using xbuffer::XBuffer;
+using xbuffer::XErrc;
+
+void check(bool ok, const char* what, int line) {
     if (!ok) {
-        std::printf("test_native_core: FAILED: %s\n", what);
+        std::printf("test_native_core: FAILED in line %d: %s\n", line, what);
         std::exit(1);
     }
 }
+#define REQUIRE(...) check((__VA_ARGS__), #__VA_ARGS__, __LINE__)
 
-using xbuffer::image::Kind;
-const XType* type_of(Kind kind, std::uint32_t size, std::uint32_t align, const XType* element = nullptr,
-                     const XType* value = nullptr) {
-    const XDescription description{static_cast<std::uint32_t>(kind), size, align, 0, element, value, nullptr, nullptr, nullptr};
-    return xc_type(&description);
-}
-XField field(std::string_view name, std::size_t offset, const XType* type) {
-    return {name.data(), static_cast<std::uint32_t>(name.size()), static_cast<std::uint32_t>(offset), type};
-}
-template <class T>
-const XType* record_of(const std::vector<XField>& fields, const void* start) {
-    const XDescription description{static_cast<std::uint32_t>(Kind::record), sizeof(T), alignof(T),
-                                   static_cast<std::uint32_t>(fields.size()), nullptr, nullptr, fields.data(), nullptr, start};
-    return xc_type(&description);
-}
+constexpr std::uint32_t OK = 0;
+constexpr std::uint32_t code(XErrc error) { return static_cast<std::uint32_t>(error); }
 
-const XType* const NUMBER = type_of(Kind::signed_int, 4, 4);
-const XType* const TEXT = type_of(Kind::string, 12, 4);
-const XType* const UNIT = [] {
-    std::byte start[sizeof(Unit)]{};
-    const std::int32_t hp = 100;
-    std::memcpy(start + offsetof(Unit, hp), &hp, sizeof hp);
-    return record_of<Unit>({field("id", offsetof(Unit, id), type_of(Kind::unsigned_int, 4, 4)),
-                            field("hp", offsetof(Unit, hp), NUMBER), field("name", offsetof(Unit, name), TEXT),
-                            field("armor", offsetof(Unit, armor), type_of(Kind::optional, 8, 4, NUMBER))},
-                           start);
-}();
-const XType* const UNITS = type_of(Kind::vector, 12, 4, UNIT);
-const XType* const NAMED = type_of(Kind::map, 12, 4, TEXT, UNIT);
-const XType* const NUMBERS = type_of(Kind::vector, 12, 4, NUMBER);
-
-const XMessage* describe() {
-    const XType* const world = record_of<World>(
-        {field("tick", offsetof(World, tick), type_of(Kind::unsigned_int, 8, 8)), field("units", offsetof(World, units), UNITS),
-         field("named", offsetof(World, named), NAMED), field("scores", offsetof(World, scores), NUMBERS)},
-        nullptr);
-    std::uint64_t fingerprint = 0;
-    const XMessage* const message = xc_message("test.World", 10, world, 0, &fingerprint);
-    require(fingerprint == xbuffer::image::fingerprint_of(xbuffer::image::message_of<World>()), "the fingerprint");
+const XMessage* world_message() {
+    static const XMessage* const message = [] {
+        std::uint64_t fingerprint = 0;
+        const XMessage* const made = describe_message<World>(fingerprint);
+        REQUIRE(fingerprint == xbuffer::fingerprint<World>());
+        return made;
+    }();
     return message;
 }
 
-constexpr std::string_view LONG = "text that takes a block of its own";
-void set(XCtl* c, void* unit, std::uint32_t id, std::string_view name) {
-    std::memcpy(unit, &id, sizeof id);
-    xc_set_text(c, static_cast<std::byte*>(unit) + offsetof(Unit, name), name.data(), static_cast<std::uint32_t>(name.size()));
-}
-void set(Unit& unit, std::uint32_t id, std::string_view name) {
-    unit.id = id;
-    unit.name = name;
-}
+// ---------------------------------------------------------------- what a program does by itself
 
-// What C# does in an edit that begins while `quiet` is 1.
-void begin_quietly(XCtl* c) {
-    require(c->quiet == 1 && c->writing == 0, "an edit without a call");
-    c->untold = 1;
-    c->writing = ++c->version;
-}
-std::uint32_t end(XCtl* c) {
-    if (c->untold == 0) {
-        return xc_end(c);
+struct Handle {
+    std::uint32_t at, size;
+};
+Handle* handle_of(void* field) { return static_cast<Handle*>(field); }
+
+std::uint8_t* unit_at(XCtl* c, std::uint32_t unit) {
+    if (unit < c->first_units) {
+        return c->first + std::size_t{unit} * 8;
     }
-    c->version = c->writing + 1;
-    c->writing = 0;
-    return 0;
+    if (unit - c->last_from < c->last_units) {
+        return c->last + std::size_t{unit - c->last_from} * 8;
+    }
+    return static_cast<std::uint8_t*>(xc_at(c, unit * 8));
 }
-World& world_of(XCtl* c) { return *reinterpret_cast<World*>(c->root); }
+World& root_of(XCtl* c) {
+    if (c->enter == XC_EMPTY) {
+        REQUIRE(xc_take_memory(c) == OK);
+    }
+    if (c->enter == XC_UNTOUCHED) {
+        c->enter = 0;
+    }
+    return *reinterpret_cast<World*>(c->first + 32);
+}
+template <class T, class Field>
+T* elements_of(XCtl* c, Field& list) {
+    return reinterpret_cast<T*>(unit_at(c, handle_of(&list)->at / 8));
+}
+template <class Field>
+std::uint32_t size_of(Field& list) {
+    return handle_of(&list)->size;
+}
+// A push that finds its room as C# does.
+template <class T, class Field>
+T* push(XCtl* c, Field& list, const T* value = nullptr) {
+    Handle& handle = *handle_of(&list);
+    const std::uint32_t unit = handle.at >> 3 | handle.at << 29;
+    std::uint8_t* content = nullptr;
+    if (unit < c->room_first) {
+        content = c->first + std::size_t{unit} * 8;
+    } else if (unit - c->last_from < c->room_last) {
+        content = c->last + std::size_t{unit - c->last_from} * 8;
+    }
+    if (content == nullptr || handle.size >= reinterpret_cast<const std::uint32_t*>(content)[-2]) {
+        return static_cast<T*>(xc_push(c, describe<Field>(), &list, value));
+    }
+    T* const place = reinterpret_cast<T*>(content) + handle.size++;
+    if (value != nullptr) {
+        std::memcpy(static_cast<void*>(place), value, sizeof(T));
+    } else {
+        ::new (static_cast<void*>(place)) T{};
+    }
+    return place;
+}
 
-// Edits that only write values, of which the core hears with the next call; `a` and `b` have the same content.
-void quiet_edits(XCtl* a, XCtl* b) {
-    const auto pack_of = [](XCtl* c) {
-        std::uint32_t bytes = 0;
-        const void* const packed = xc_pack(c, &bytes);
-        return std::string(static_cast<const char*>(packed), bytes);
-    };
-    const auto code = [](xbuffer::XErrc error) { return static_cast<std::uint32_t>(error); };
-    const std::string before = pack_of(a);
-    require(pack_of(b) == before, "two buffers with the same content");
+// The value of this key, a new one if it is not there.
+template <class V, class Field>
+V* value_of(XCtl* c, Field& map, const void* key, std::uint32_t length) {
+    std::uint32_t index = 0;
+    void* value = xc_find(c, describe<Field>(), &map, key, length, &index);
+    if (value == nullptr) {
+        value = xc_insert_entry(c, describe<Field>(), &map, index, key, length);
+        std::uint32_t again = 0;
+        REQUIRE(xc_find(c, describe<Field>(), &map, key, length, &again) == value && again == index);
+    }
+    REQUIRE(xc_value(c, describe<Field>(), &map, index) == value);
+    return static_cast<V*>(value);
+}
+template <class Field>
+void remove_key(XCtl* c, Field& map, const void* key, std::uint32_t length) {
+    std::uint32_t index = 0;
+    if (xc_find(c, describe<Field>(), &map, key, length, &index) != nullptr) {
+        xc_erase_entry(c, describe<Field>(), &map, index);
+    }
+}
 
-    // A sender notices them, and a receiver whose buffer has changed refuses the next frame.
-    XSender* const sender = xc_new_sender();
-    XFrame frame{};
-    XStream stream{};
-    require(xc_next(sender, a, &frame) == 0 && xc_apply(b, &stream, frame.start, frame.bytes, 1 << 20) == 0, "a whole frame");
-    for (const std::uint64_t tick : {11u, 12u, 13u}) {
-        begin_quietly(a);
-        require(xc_next(sender, a, &frame) == code(xbuffer::XErrc::busy) && a->untold == 0, "xc_next inside an edit");
-        world_of(a).tick = tick;
-        require(end(a) == 0, "an edit that the core has heard of");
-        begin_quietly(a);
-        world_of(a).units[0].hp = static_cast<std::int32_t>(tick);
-        require(end(a) == 0 && a->untold == 1, "an edit that the core has not heard of");
-        std::uint32_t bytes = 0;
-        require(a->sendable != 0 && xc_borrow(a, &bytes) == a->root - 32 && bytes == a->sendable, "sendable");
-        if (tick == 13) {
-            begin_quietly(b);
-            end(b);
+std::uint32_t length_of(std::string_view text) { return static_cast<std::uint32_t>(text.size()); }
+void set_text(XCtl* c, xbuffer::XString& text, std::string_view value) { xc_set_text(c, &text, value.data(), length_of(value)); }
+
+// ---------------------------------------------------------------- the same changes on both sides
+
+class Twins {
+public:
+    Twins() : mOther(xc_new(world_message(), xbuffer::image::MAX_USED)) { REQUIRE(mOther != nullptr); }
+    ~Twins() {
+        xc_free(mOther);
+        xc_free(mIncoming);
+        xc_free(mOld);
+    }
+
+    void change() {
+        World& a = *mBuffer;
+        World& b = root_of(mOther);
+        XCtl* const c = mOther;
+        XBuffer<World>& m = mBuffer;
+        const std::uint32_t kind = below(26);
+        switch (kind) {
+        case 0:
+            a.tick = b.tick = mRandom();
+            break;
+        case 1:
+        case 2:
+        case 3: {
+            Unit& ours = m[a.units].emplace_back();
+            Unit& theirs = *push<Unit>(c, b.units);
+            fill(ours, theirs);
+            break;
         }
-        require(xc_next(sender, a, &frame) == 0 && frame.empty == 0, "the change of an edit without a call");
-        require(xc_apply(b, &stream, frame.start, frame.bytes, 1 << 20) == (tick != 13 ? 0 : code(xbuffer::XErrc::need_whole)),
-                "a delta after an edit without a call");
-    }
-    require(world_of(b).tick == 12 && world_of(b).units[0].hp == 12, "what the deltas brought");
-    xc_free_sender(sender);
-
-    // The core hears of the outer edit after the inner one, which ends first.
-    for (XCtl* const outer : {a, b}) {
-        XCtl* const inner = outer == a ? b : a;
-        begin_quietly(outer);
-        begin_quietly(inner);
-        for (XCtl* const c : {inner, outer, inner}) {
-            for (std::uint32_t i = 0; i != 40; ++i) {
-                set(c, xc_add(c, UNITS, c->root + offsetof(World, units)), i, LONG);
+        case 4:
+        case 5:
+            if (const std::uint32_t size = m[a.units].size(); size != 0) {
+                const std::uint32_t at = below(size);
+                fill(m[a.units][at], elements_of<Unit>(c, b.units)[at]);
             }
+            break;
+        case 6:
+            if (const std::uint32_t size = m[a.units].size(); size != 0) {
+                const std::uint32_t at = below(size), count = 1 + below(std::min(3u, size - at));
+                m[a.units].erase(m[a.units].begin() + at, m[a.units].begin() + at + count);
+                xc_erase(c, describe<decltype(b.units)>(), &b.units, at, count);
+            }
+            break;
+        case 7: {
+            const std::uint32_t at = below(m[a.units].size() + 1);
+            Unit& ours = *m[a.units].emplace(m[a.units].begin() + at);
+            Unit& theirs = *static_cast<Unit*>(xc_insert(c, describe<decltype(b.units)>(), &b.units, at, 1, nullptr));
+            REQUIRE(&theirs == elements_of<Unit>(c, b.units) + at);
+            fill(ours, theirs);
+            break;
         }
-        require(inner->untold == 0 && end(inner) == 0 && outer->untold == 0, "the inner edit");
-        set(outer, xc_add(outer, UNITS, outer->root + offsetof(World, units)), 1, LONG);
-        require(end(outer) == 0, "the outer edit");
-        xbuffer::XBuffer<World> buffer;
-        const std::string packed = pack_of(outer);
-        require(bool(xbuffer::XReceiver<xbuffer::XLink::untrusted>(1 << 20).load(buffer, packed)), "the message after both edits");
-        require(buffer.read([&](const World& world) {
-            return world.units.size() == world_of(outer).units.size() && world.units.back().name == LONG;
-        }), "the content after both edits");
+        case 8:
+            if (below(8) == 0) {
+                const std::uint32_t kept = below(m[a.units].size() + 4);
+                m[a.units].resize(kept);
+                xc_resize(c, describe<decltype(b.units)>(), &b.units, kept);
+            }
+            break;
+        case 9:
+        case 10:
+        case 11: {
+            const std::int32_t score = static_cast<std::int32_t>(mRandom());
+            m[a.scores].push_back(score);
+            push<std::int32_t>(c, b.scores, &score);
+            break;
+        }
+        case 12: {   // a part of the list goes into the list
+            const std::uint32_t size = m[a.scores].size(), at = below(size + 1), from = below(size + 1);
+            const std::uint32_t count = below(std::min(6u, size - from + 1));
+            const std::int32_t* const ours = m[a.scores].begin() + from;
+            m[a.scores].insert(m[a.scores].begin() + at, ours, ours + count);
+            xc_insert(c, describe<decltype(b.scores)>(), &b.scores, at, count, elements_of<std::int32_t>(c, b.scores) + from);
+            break;
+        }
+        case 13: {
+            std::vector<std::int32_t> scores(below(40));
+            std::iota(scores.begin(), scores.end(), static_cast<std::int32_t>(below(1000)));
+            m[a.scores].assign(scores);
+            xc_assign(c, describe<decltype(b.scores)>(), &b.scores, scores.data(), static_cast<std::uint32_t>(scores.size()));
+            break;
+        }
+        case 14: {
+            const std::string text = a_text();
+            const std::uint32_t at = below(m[a.lines].size() + 1);
+            m[a.lines].insert(m[a.lines].begin() + at, text);
+            xc_insert_text(c, &b.lines, at, text.data(), length_of(text));
+            break;
+        }
+        case 15:
+            if (const std::uint32_t size = m[a.lines].size(); size != 0) {   // one of the list's own texts, and a longer one
+                const std::uint32_t from = below(size);
+                m[a.lines].emplace_back(m[m[a.lines][from]]);
+                const Handle text = *handle_of(elements_of<xbuffer::XString>(c, b.lines) + from);
+                const bool in_place = (text.at & 2) != 0;
+                xc_insert_text(c, &b.lines, size_of(b.lines),
+                               in_place ? reinterpret_cast<const char*>(elements_of<xbuffer::XString>(c, b.lines) + from) + 1
+                                        : reinterpret_cast<const char*>(unit_at(c, text.at / 8)),
+                               in_place ? (text.at & 0xff) >> 2 : text.size);
+                m[m[a.lines][size]].append(" and more");
+                xc_append_text(c, elements_of<xbuffer::XString>(c, b.lines) + size, " and more", 9);
+            }
+            break;
+        case 16:
+            if (m[a.lines].size() > 20) {
+                m[a.lines].clear();
+                xc_clear_elements(c, describe<decltype(b.lines)>(), &b.lines);
+            }
+            break;
+        case 17:
+        case 18: {
+            const std::string key = a_text();
+            fill(m[a.named][key], *value_of<Unit>(c, b.named, key.data(), length_of(key)));
+            break;
+        }
+        case 19: {
+            const std::string key = a_text();
+            m[a.named].erase(key);
+            remove_key(c, b.named, key.data(), length_of(key));
+            break;
+        }
+        case 20:
+        case 21: {
+            const std::uint32_t key = below(60);
+            const std::string label = a_text();
+            Tile& ours = m[a.tiles][key];
+            Tile& theirs = *value_of<Tile>(c, b.tiles, &key, 4);
+            ours.sums[key % 5] += key;
+            theirs.sums[key % 5] += key;
+            m[ours.label] = label;
+            set_text(c, theirs.label, label);
+            break;
+        }
+        case 22: {
+            const std::uint32_t key = below(60);
+            m[a.tiles].erase(key);
+            remove_key(c, b.tiles, &key, 4);
+            break;
+        }
+        case 23: {
+            const Cell key{static_cast<std::int16_t>(below(9) - 4), static_cast<std::int16_t>(below(9) - 4)};
+            if (below(3) != 0) {
+                m[a.cells][key] += 5;
+                *value_of<std::int32_t>(c, b.cells, &key, sizeof(key)) += 5;
+            } else {
+                m[a.cells].erase(key);
+                remove_key(c, b.cells, &key, sizeof(key));
+            }
+            break;
+        }
+        case 24:
+            if (below(3) == 0) {
+                m[a.title].reset();
+                xc_reset(c, describe<decltype(b.title)>(), &b.title);
+            } else {
+                const std::string title = a_text();
+                m[m[a.title].emplace()] = title;
+                set_text(c, *static_cast<xbuffer::XString*>(xc_emplace(c, describe<decltype(b.title)>(), &b.title)), title);
+            }
+            break;
+        default:
+            if (const std::uint32_t size = m[a.units].size(); size > 1) {
+                if (below(2) == 0) {   // one unit gets the content of another
+                    const std::uint32_t to = below(size), from = below(size);
+                    m.copy(m[a.units][to], m, m[a.units][from]);
+                    Unit* const units = elements_of<Unit>(c, b.units);
+                    xc_copy_value(c, describe<Unit>(), units + to, c, units + from);
+                } else {
+                    std::vector<std::uint64_t> gone(size / 64 + 1);
+                    for (std::uint32_t i = 0; i != size; ++i) {
+                        gone[i / 64] |= std::uint64_t{m[a.units][i].id % 7 == 0} << i % 64;
+                    }
+                    erase_if(m[a.units], [](const Unit& unit) { return unit.id % 7 == 0; });
+                    xc_erase_marked(c, describe<decltype(b.units)>(), &b.units, gone.data());
+                }
+            }
+            break;
+        }
+        if (xc_size(c) != m.size_bytes()) {
+            std::printf("test_native_core: FAILED: other blocks after a change of kind %u\n", kind);
+            std::exit(1);
+        }
     }
 
-    // The limit, and what the buffer gets as a whole.
-    begin_quietly(a);
-    world_of(a).tick = 1;
-    end(a);
-    xc_set_limit(a, 100);
-    require(a->quiet == 0 && xc_begin(a) == 0 && xc_end(a) == code(xbuffer::XErrc::over_limit), "over the limit");
-    xc_set_limit(a, UINT32_MAX);
-    require(a->quiet == 1, "within the limit");
-    begin_quietly(a);
-    require(xc_load(a, before.data(), static_cast<std::uint32_t>(before.size()), 2, 1 << 20) == code(xbuffer::XErrc::busy) &&
-                xc_copy(a, b) == code(xbuffer::XErrc::busy) && xc_clear(a) == code(xbuffer::XErrc::busy) && end(a) == 0,
-            "a new content inside an edit");
-    begin_quietly(a);
-    world_of(a).tick = 2;
-    end(a);
-    require(xc_load(a, before.data(), static_cast<std::uint32_t>(before.size()), 2, 1 << 20) == 0 && pack_of(a) == before,
-            "a message after an edit without a call");
-    begin_quietly(a);
-    world_of(a).tick = 3;
-    end(a);
-    require(xc_copy(b, a) == 0 && world_of(b).tick == 3 && pack_of(a) == pack_of(b), "a copy after an edit without a call");
+    // A call of rule 1 on both sides, and a comparison of the bytes.
+    void finish_round() {
+        switch (below(8)) {
+        case 0:
+            REQUIRE(bool(mBuffer.tidy()) && xc_tidy(mOther) == OK);
+            break;
+        case 1:
+            REQUIRE(xc_reserve(mOther, 4096) == code(mBuffer.reserve(4096).code()));
+            break;
+        case 2: {
+            const std::string packed = pack();
+            REQUIRE(bool(RECEIVER.load(mBuffer, packed)) && xc_load(mOther, packed.data(), length_of(packed), 1, 1u << 20) == OK);
+            break;
+        }
+        case 3: {   // what has come is received without a copy
+            const std::string packed = pack();
+            const std::uint32_t bytes = length_of(packed);
+            const bool damaged = below(2) == 0;
+            void* memory = nullptr;
+            REQUIRE(xc_prepare(mIncoming, damaged ? mOld : mOther, bytes, 1u << 20, &memory) == OK && memory == mIncoming->first);
+            std::memcpy(memory, packed.data(), packed.size());
+            XBuffer<World> old;
+            xbuffer::XIncoming<World> ours = RECEIVER.prepare(damaged ? old : mBuffer, packed.size());
+            REQUIRE(bool(ours) && ours.size() == packed.size());
+            std::memcpy(ours.data(), packed.data(), packed.size());
+            if (damaged) {
+                static_cast<char*>(memory)[4] ^= 8;   // in `used`
+                REQUIRE(xc_commit(mIncoming, mOther, bytes, 1, 1u << 20) == code(XErrc::damaged));
+                REQUIRE(pack() == packed);
+                static_cast<char*>(memory)[4] ^= 8;
+            }
+            REQUIRE(xc_commit(mIncoming, mOther, bytes, 1, 1u << 20) == OK && mIncoming->enter == XC_EMPTY);
+            REQUIRE(bool(ours.commit(mBuffer)));
+            break;
+        }
+        case 4: {
+            XCtl* const copy = xc_new(world_message(), xbuffer::image::MAX_USED);
+            REQUIRE(xc_copy(copy, mOther) == OK);
+            std::swap(mOther, const_cast<XCtl*&>(copy));
+            REQUIRE(xc_free(copy) == OK);
+            XBuffer<World> ours;
+            REQUIRE(bool(ours.copy_from(mBuffer)));
+            mBuffer = std::move(ours);
+            break;
+        }
+        default:
+            break;
+        }
+        REQUIRE(xc_size(mOther) == mBuffer.size_bytes());
+        static_cast<void>(pack());
+        const xbuffer::XWire ours = mBuffer.borrow();
+        const void* theirs = nullptr;
+        std::uint32_t bytes = 0;
+        REQUIRE(xc_borrow(mOther, &theirs, &bytes) == code(ours.status().code()));
+        // The same blocks at the same places. What lies in the room of a block is left to chance.
+        REQUIRE(bytes == ours.size() && std::memcmp(theirs, ours.data(), 32 + sizeof(World)) == 0);
+        REQUIRE(theirs == mOther->first && mOther->last == nullptr && mOther->last_units == 0);
+    }
+    void clear() {
+        REQUIRE(bool(mBuffer.clear()) && xc_clear(mOther) == OK);
+        REQUIRE(root_of(mOther).tick == 0 && size_of(root_of(mOther).units) == 0);
+    }
+    std::uint32_t below(std::uint32_t end) { return static_cast<std::uint32_t>(mRandom() % end); }
+    XCtl* other() { return mOther; }
+
+private:
+    static constexpr xbuffer::XReceiver<xbuffer::XLink::untrusted> RECEIVER{1u << 20};
+    std::string pack() {
+        std::string ours;
+        REQUIRE(bool(mBuffer.pack(ours)));
+        std::string theirs(xc_size(mOther) + 32, '\0');
+        std::uint32_t bytes = length_of(theirs);
+        REQUIRE(xc_pack_into(mOther, theirs.data(), &bytes) == OK);
+        theirs.resize(bytes);
+        REQUIRE(ours == theirs);
+        std::uint32_t few = 40;
+        REQUIRE(xc_pack_into(mOther, theirs.data(), &few) == code(XErrc::no_space) && few == bytes);
+        return ours;
+    }
+    std::string a_text() {
+        static constexpr std::string_view TEXTS[]{"", "a", "Ada", "warrior", "Archer 1", "Archer 2", "a text that takes a block of its own"};
+        std::string text(TEXTS[below(std::size(TEXTS))]);
+        return below(2) != 0 ? text : text + std::to_string(below(30));
+    }
+    void fill(Unit& a, Unit& b) {
+        XCtl* const c = mOther;
+        XBuffer<World>& m = mBuffer;
+        a.id = b.id = below(1000);
+        const std::string name = a_text();
+        m[a.name] = name;
+        set_text(c, b.name, name);
+        const std::int32_t step = static_cast<std::int32_t>(below(100));
+        m[a.path].push_back(step);
+        push<std::int32_t>(c, b.path, &step);
+        const std::uint8_t skill = static_cast<std::uint8_t>(below(20));
+        m[a.skills][skill] = *value_of<std::uint16_t>(c, b.skills, &skill, 1) = 7;
+        if (below(2) == 0) {
+            a.armor = step;
+            *static_cast<std::int32_t*>(xc_emplace(c, describe<decltype(b.armor)>(), &b.armor)) = step;
+        } else {
+            a.armor.reset();
+            xc_reset(c, describe<decltype(b.armor)>(), &b.armor);
+        }
+    }
+
+    std::mt19937_64 mRandom{20261229};
+    XBuffer<World> mBuffer;
+    XCtl* mOther;
+    XCtl* mIncoming = xc_new(world_message(), xbuffer::image::MAX_USED);
+    XCtl* mOld = xc_new(world_message(), xbuffer::image::MAX_USED);
+};
+
+void test_same_changes(bool watched, int rounds) {
+    Twins twins;
+    for (int round = 0; round != rounds; ++round) {
+        XCtl* const c = twins.other();
+        if (watched) {
+            REQUIRE(xc_start_checks(c) == OK && c->stamp == 0 && c->room_first == 0 && c->room_last == 0);
+        }
+        for (std::uint32_t i = twins.below(60); i != 0; --i) {
+            twins.change();
+        }
+        if (watched) {
+            xc_stop_checks(c);
+        }
+        REQUIRE(c->stamp == c->current);
+        twins.finish_round();
+        if (twins.below(50) == 0) {
+            twins.clear();
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the life of a buffer
+
+void test_life() {
+    XCtl* const c = xc_new(world_message(), 200);
+    REQUIRE(c->enter == XC_EMPTY && c->current != 0 && c->stamp == c->current && xc_memory(c) == 0);
+    REQUIRE(reinterpret_cast<const World*>(c->first + 32)->tick == 0);   // T{} can be read
+    root_of(c).tick = 5;
+    const std::uint32_t before = c->current;
+    const void* start = nullptr;
+    std::uint32_t bytes = 0;
+    REQUIRE(xc_borrow(c, &start, &bytes) == OK && c->current != before);
+    const std::vector<char> image(static_cast<const char*>(start), static_cast<const char*>(start) + bytes);
+    xc_resize(c, describe<decltype(World::scores)>(), &root_of(c).scores, 100);
+    REQUIRE(xc_borrow(c, &start, &bytes) == code(XErrc::over_limit) && bytes > 400);
+    xc_set_limit(c, 1000);
+    REQUIRE(xc_borrow(c, &start, &bytes) == OK);
+    REQUIRE(xc_load(c, image.data(), length_of({image.data(), image.size()}), 0, 1000) == OK && root_of(c).tick == 5);
+    REQUIRE(xc_load(c, image.data(), 31, 0, 1000) == code(XErrc::damaged));
+
+    const XMessage* const message = world_message();
+    char hello[256];
+    std::uint32_t size = sizeof(hello);
+    std::uint8_t different = 1;
+    REQUIRE(xc_hello(&message, 1, hello, &size) == OK && std::string_view(hello, size) == xbuffer::handshake_hello<World>());
+    REQUIRE(xc_check_hello(&message, 1, hello, size, &different) == OK && different == 0);
+
+    // An address that is known to somebody after the buffer has gone.
+    REQUIRE(xc_attach(c, world_message()) == OK);
+    const std::uint32_t stamp = c->current;
+    REQUIRE(xc_free(c) == OK);
+    REQUIRE(c->enter == XC_GONE && c->current != stamp && c->first == nullptr && c->first_units == 0);
+    XCtl* const next = xc_new(world_message(), 200);
+    REQUIRE(next != c);   // somebody is still attached
+    REQUIRE(xc_attach(c, world_message()) == code(XErrc::wrong_type));
+    xc_detach(c);
+    XCtl* const again = xc_new(world_message(), 200);
+    REQUIRE(again == c && again->enter == XC_EMPTY && again->current != stamp);
+    REQUIRE(xc_free(again) == OK && xc_free(next) == OK);
+}
+
+void test_one_message_with_cpp() {
+    // Owned by C++.
+    std::uint32_t old = 0;
+    XCtl* c = nullptr;
+    {
+        xbuffer::XShared<World> world;
+        c = static_cast<XCtl*>(world.address());
+        REQUIRE(xc_attach(c, world_message()) == OK);
+        (*world)->tick = 7;
+        REQUIRE(root_of(c).tick == 7);
+        push<Unit>(c, root_of(c).units)->id = 3;
+        World& root = **world;
+        REQUIRE((*world)[root.units].size() == 1 && (*world)[root.units][0].id == 3 && (*world)[root.units][0].hp == 100);
+        REQUIRE(XBuffer<World>::from(c) == &*world);
+        old = c->current;
+        REQUIRE(bool(world->borrow()));
+        REQUIRE(c->current != old);
+        old = c->current;
+        c->version ^= 1;
+        REQUIRE(xc_attach(c, world_message()) == XC_OTHER_LIBRARY && XBuffer<World>::from(c) == nullptr);
+        c->version ^= 1;
+    }
+    REQUIRE(c->current != old && c->enter == XC_GONE && XBuffer<World>::from(c) == nullptr);
+    xc_detach(c);
+
+    // Owned by the other side.
+    c = xc_new(world_message(), 1000);
+    XBuffer<World>* const world = XBuffer<World>::from(c);
+    REQUIRE(world != nullptr && world->limit() == 1000);
+    (*world)[(*world)->lines].emplace_back("from C++, long enough for a block");
+    REQUIRE(size_of(root_of(c).lines) == 1);
+    REQUIRE(XBuffer<World>::from(nullptr) == nullptr && xc_free(c) == OK);
+}
+
+// ---------------------------------------------------------------- what the checks find
+
+void test_checks() {
+    XCtl* const c = xc_new(world_message(), 10000);
+    std::uint32_t why = 0;
+    World& root = root_of(c);
+    REQUIRE(xc_look(c, &root, 8, c->current, &why) == c->current);   // without checks only rule 1
+    REQUIRE(xc_look(c, &root, 8, c->current - 1, &why) == 0 && why == XC_ENDED);
+
+    REQUIRE(xc_start_checks(c) == OK && xc_start_checks(c) == OK);
+    xc_stop_checks(c);   // there is still one
+    REQUIRE(c->stamp == 0);
+    std::uint32_t root_view = xc_look(c, &root, 8, c->current, &why);
+    REQUIRE(root_view != 0);
+    for (int i = 0; i != 4; ++i) {
+        push<Unit>(c, root.units);
+    }
+    Unit* const units = elements_of<Unit>(c, root.units);
+    const std::uint32_t unit_view = xc_look(c, &root.units, 8, root_view, &why);
+    xc_erase(c, describe<decltype(root.units)>(), &root.units, 2, 1);
+    REQUIRE(xc_look(c, units + 1, 4, unit_view, &why) != 0);   // in front of the one that has gone
+    REQUIRE(xc_look(c, units + 2, 4, unit_view, &why) == 0 && why == XC_ELEMENT_ENDED);
+    REQUIRE(xc_look(c, units + 3, 4, unit_view, &why) == 0 && why == XC_ELEMENT_ENDED);
+    const std::uint32_t new_view = xc_look(c, &root.units, 8, root_view, &why);
+    REQUIRE(new_view != 0 && new_view != unit_view && xc_look(c, units + 2, 4, new_view, &why) != 0);
+
+    XBuffer<World>& same = *XBuffer<World>::from(c);   // what C++ removes
+    same[same->units].erase(same[same->units].begin());
+    REQUIRE(xc_look(c, units + 1, 4, new_view, &why) == 0 && why == XC_ELEMENT_ENDED);
+
+    REQUIRE(bool(same.tidy()));
+    REQUIRE(xc_look(c, &root, 8, root_view, &why) == 0 && why == XC_ENDED);
+    root_view = xc_look(c, &root_of(c), 8, c->current, &why);
+    REQUIRE(root_view != 0);
+    xc_stop_checks(c);
+    REQUIRE(c->stamp == c->current && xc_free(c) == OK);
+
+    // The owner gives the message back while somebody checks it.
+    xbuffer::XShared<World>* const shared = new xbuffer::XShared<World>;
+    XCtl* const theirs = static_cast<XCtl*>(shared->address());
+    REQUIRE(xc_attach(theirs, world_message()) == OK && xc_start_checks(theirs) == OK);
+    root_view = xc_look(theirs, &root_of(theirs), 8, theirs->current, &why);
+    delete shared;
+    REQUIRE(xc_look(theirs, nullptr, 8, root_view, &why) == 0 && why == XC_ENDED);
+    xc_stop_checks(theirs);
+    xc_detach(theirs);
 }
 
 }  // namespace
 
-int main() {
-    require(xc_abi() >> 32 == XC_INTERFACE, "xc_abi");
-    static const XMessage* const message = describe();   // for good, as the types: static, so that no tool takes it for a leak
-    XCtl* const c = xc_new(message, UINT32_MAX, 1);
-    require(c != nullptr, "xc_new");
-
-    require(xc_begin(c) == 0 && c->writing != 0, "xc_begin");
-    void* const units = c->root + offsetof(World, units);
-    void* const named = c->root + offsetof(World, named);
-    for (std::uint32_t i = 0; i != 20; ++i) {
-        set(c, xc_add(c, UNITS, units), i, i % 2 != 0 ? LONG : "short");
-    }
-    xc_erase(c, UNITS, units, 3, 5);
-    set(c, xc_insert(c, UNITS, units, 1), 77, LONG);
-    XEntry entry;
-    xc_entry(NAMED, &entry);
-    require(entry.value == 12 && entry.size == 12 + sizeof(Unit) && entry.signpost != 0, "xc_entry");
-    set(c, static_cast<std::byte*>(xc_insert_entry(c, NAMED, named, 0, "b", 1)) + entry.value, 1, "x");
-    set(c, static_cast<std::byte*>(xc_insert_entry(c, NAMED, named, 0, "a", 1)) + entry.value, 2, LONG);
-    const std::int32_t scores[]{1, 2, 3};
-    xc_append(c, NUMBERS, c->root + offsetof(World, scores), scores, 3);
-    require(xc_end(c) == 0 && c->writing == 0, "xc_end");
-
-    xbuffer::XBuffer<World> buffer;
-    require(bool(buffer.edit([&](World& world) {
-        for (std::uint32_t i = 0; i != 20; ++i) {
-            set(world.units.emplace_back(), i, i % 2 != 0 ? LONG : "short");
-        }
-        world.units.erase(world.units.begin() + 3, world.units.begin() + 8);
-        set(*world.units.emplace(world.units.begin() + 1), 77, LONG);
-        set(world.named["b"], 1, "x");
-        set(world.named["a"], 2, LONG);
-        world.scores.append(scores);
-    })), "edit");
-
-    std::uint32_t bytes = 0;
-    const void* const packed = xc_pack(c, &bytes);
-    const std::string sent(static_cast<const char*>(packed), bytes);
-    std::string expected;
-    require(bool(buffer.pack(expected)) && sent == expected, "xc_pack writes the bytes of pack()");
-
-    // Back again, on both kinds of links and in place.
-    XCtl* const other = xc_new(message, 100, 0);
-    for (const std::uint32_t care : {0u, 1u, 2u}) {
-        require(xc_load(other, sent.data(), bytes, care, 1 << 20) == 0, "xc_load");
-        std::uint32_t size = 0;
-        require(xc_borrow(other, &size) != nullptr && size == bytes, "xc_borrow");
-        const void* const again = xc_pack(other, &size);
-        require(std::string_view(static_cast<const char*>(again), size) == sent, "what xc_load has loaded");
-    }
-    void* room = nullptr;
-    require(xc_prepare(other, bytes, 1 << 20, &room) == 0 && room != nullptr, "xc_prepare");
-    std::memcpy(room, sent.data(), bytes);
-    require(xc_commit(other, other, bytes, 2) == 0 && xc_size(other) == bytes, "xc_commit");
-    require(xc_load(other, sent.data(), bytes - 8, 2, 1 << 20) == static_cast<std::uint32_t>(xbuffer::XErrc::damaged), "a part");
-    require(xc_load(other, sent.data(), bytes, 2, bytes - 1) == static_cast<std::uint32_t>(xbuffer::XErrc::over_limit), "a limit");
-
-    // Deltas both ways.
-    XSender* const sender = xc_new_sender();
-    XFrame frame{};
-    require(sender != nullptr && xc_next(sender, c, &frame) == 0 && frame.whole == 1, "xc_next");
-    xbuffer::XBuffer<World> follower;
-    xbuffer::XDeltaReceiver<World> receiver;
-    require(bool(receiver.apply(follower, {static_cast<const std::byte*>(frame.start), frame.bytes}, 1 << 20)), "a delta of C#");
-    require(xc_next(sender, c, &frame) == 0 && frame.empty == 1 && frame.whole == 0, "nothing new");
-    std::string again;
-    require(bool(follower.pack(again)) && again == sent, "what the delta brought to C++");
-    xbuffer::XDeltaSender<World> peer;
-    XStream stream{};
-    for (const std::uint64_t tick : {5, 6}) {
-        require(bool(buffer.edit([&](World& world) { world.tick = tick; })) && bool(peer.next(buffer, again)), "next");
-        require(xc_apply(other, &stream, again.data(), static_cast<std::uint32_t>(again.size()), 1 << 20) == 0, "xc_apply");
-        require(reinterpret_cast<const World*>(other->root)->tick == tick, "what the delta brought to C#");
-    }
-    require(xc_apply(other, &stream, again.data(), static_cast<std::uint32_t>(again.size()), 1 << 20) ==
-                static_cast<std::uint32_t>(xbuffer::XErrc::need_whole),
-            "a frame twice");
-    xc_restart(sender);
-    require(xc_whole(sender, &frame) == static_cast<std::uint32_t>(xbuffer::XErrc::need_whole), "xc_whole after xc_restart");
-    xc_free_sender(sender);
-
-    require(c->quiet == 0, "the places that a change ends are only known to the core");
-    XCtl* const same = xc_new(message, UINT32_MAX, 0);
-    require(xc_load(same, sent.data(), bytes, 2, 1 << 20) == 0 && xc_load(other, sent.data(), bytes, 0, 1 << 20) == 0, "xc_load");
-    require(other->quiet == 0, "larger than its limit");
-    xc_set_limit(other, UINT32_MAX);
-    quiet_edits(same, other);
-    xc_free(same);
-
-    char hello[256];
-    std::uint32_t size = sizeof hello;
-    std::uint8_t different = 1;
-    require(xc_hello(&message, 1, hello, &size) == 0 && std::string_view(hello, size) == xbuffer::handshake_hello<World>(), "xc_hello");
-    require(xc_check_hello(&message, 1, hello, size, &different) == 0 && different == 0, "xc_check_hello");
-
-    xc_free(other);
-    xc_free(c);
+int main(int argc, char** argv) {
+    REQUIRE(xc_abi() >> 32 == XC_INTERFACE);
+    const int rounds = argc > 1 ? std::atoi(argv[1]) : 3000;
+    test_life();
+    test_one_message_with_cpp();
+    test_checks();
+    test_same_changes(false, rounds);
+    test_same_changes(true, rounds);
     std::printf("test_native_core: passed\n");
     return 0;
 }
