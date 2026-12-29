@@ -43,6 +43,15 @@ inline void need(bool ok, const char* what) {
     }
 }
 
+// Every cell gets the message `m` beside a record of it, and writes m[unit.name] = "x". For 2.x that is the field itself.
+struct Direct {
+    constexpr Direct() noexcept {}
+    template <class T>
+    T& operator[](T& field) const {
+        return field;
+    }
+};
+
 // The compiler has to take the object at `p` for used and changed.
 inline void keep(const void* p) {
 #if defined(__GNUC__) || defined(__clang__)
