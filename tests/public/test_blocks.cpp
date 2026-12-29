@@ -130,7 +130,8 @@ void many_megabytes() {
     pair.check();
 }
 
-// The same calls give the same image wherever the message lies, whatever was in the memory before.
+// The same calls give the same image wherever the message lies. In what is not in use a message has what was in the memory before,
+// so without a marked type or heap.hpp only the size is the same.
 template <class Message>
 void no_addresses() {
     const auto build = [](std::size_t reserve) {
@@ -152,8 +153,11 @@ void no_addresses() {
 #if TEST_HEAP
     test::gFill = 0x33;
 #endif
-    const std::string image = build(100000);
-    EXPECT(build(200000) == image);
+    const std::string image = build(100000), other = build(200000);
+    EXPECT(other.size() == image.size());
+    if constexpr (TEST_HEAP || test::IS_MARKED<Message>) {
+        EXPECT(other == image);
+    }
 #if TEST_HEAP
     if (test::IS_MARKED<Message>) {   // where it is all 0 otherwise
         test::gFill = 0x55;
