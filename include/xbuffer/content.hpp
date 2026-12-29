@@ -363,9 +363,10 @@ XBUFFER_NOINLINE std::byte* room_for_more(Space& space, Handle& list, const Cont
     return grow(space, list, contents, needed, count == 1 || size != 0 ? capacity_for(list, capacity, needed, contents.stride) : needed,
                 from, old);
 }
-// The elements from `index` on make place for `count` others, which count from now on. There is room for them.
+// The elements from `index` on make place for `count` others, which count from now on. There is room for them. A watcher can throw,
+// and then nothing has changed.
 XBUFFER_INLINE std::byte* make_place(Space& space, Handle& list, const Contents& contents, std::byte* content, std::uint32_t index,
-                                     std::uint32_t count) noexcept {
+                                     std::uint32_t count) {
     const std::uint32_t size = list.size;
     const std::size_t stride = contents.stride;
     std::byte* const place = content + index * stride;

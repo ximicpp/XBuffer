@@ -1,17 +1,19 @@
-// transact(): a change that is kept whole or not at all. The function reads the content and names every place it writes;
-// only these places are saved, so the cost does not depend on the size of the message.
+// transact(): a change that is kept whole or not at all. The function reads the content as a constant one and names what it
+// writes; only this is saved, so the cost does not depend on the size of the message.
 // docs/API.md, "Transactions".
 #pragma once
 
-#include <xbuffer/image.hpp>
 #include <xbuffer/xbuffer.hpp>
 
 #include <algorithm>
-#include <atomic>
+#include <compare>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
+#include <ranges>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 
@@ -28,7 +30,6 @@ struct ChangedRanges {
 
     std::uint64_t* blocks = nullptr;   // a bit for each block
     std::uint32_t size = 0;            // bytes of the image that they stand for. Nothing is said about what lies behind
-    bool all = false;                  // any byte may differ
     std::uint64_t change = 0;          // the image of which this is right
     const std::byte* copy = nullptr;   // of that image, which is compared next
 
@@ -43,40 +44,63 @@ struct ChangedRanges {
     }
 };
 
-// Bytes of a message before they were changed, in the order in which they were saved. Behind each range stands where it was.
-// The first ones lie in the object, the others in pieces that never move.
+// What a transaction has to know to go back, in the order in which it happened: bytes of the message before they were changed, and
+// blocks that nobody uses any more. Behind each entry stands which part of the message it is about. The first ones lie in the
+// object, the others in pieces of memory that never move.
 class SavedBytes {
 public:
     SavedBytes() noexcept : mAt(mFirst), mEnd(mFirst + sizeof(mFirst)) {}
     SavedBytes(const SavedBytes&) = delete;
     SavedBytes& operator=(const SavedBytes&) = delete;
     ~SavedBytes() {
-        if (mPieces != nullptr) {
-            drop_pieces(mPieces);
+        while (mPieces != nullptr) {
+            HEAP.give_back(std::exchange(mPieces, mPieces->before));
         }
     }
 
-    // False only if it was a wish and there is no memory.
-    XBUFFER_INLINE bool add(const std::byte* message, std::uint32_t offset, std::uint32_t size, Need need = Need::must) {
-        const std::size_t bytes = static_cast<std::size_t>(round_up(size)) + sizeof(Range);
-        if (bytes > static_cast<std::size_t>(mEnd - mAt) && !add_piece(bytes, need)) [[unlikely]] {
+    // These bytes, which the message has at `offset`.
+    XBUFFER_INLINE void add(const std::byte* place, std::uint32_t offset, std::uint32_t size) {
+        expect(size);
+        write(place, offset, size);
+    }
+    XBUFFER_INLINE bool try_add(const std::byte* place, std::uint32_t offset, std::uint32_t size) noexcept {
+        if (!has_room(size) && !add_piece(entry_of(size), Need::wish)) {
             return false;
         }
-        std::memcpy(mAt, message + offset, size);
-        mAt += bytes;
-        store(mAt - sizeof(Range), Range{offset, size});
+        write(place, offset, size);
         return true;
     }
-    // use(bytes, offset, size), the last one first: so ranges that overlap come back right.
-    template <class F>
-    XBUFFER_INLINE void backwards(F use) const noexcept {
+    XBUFFER_INLINE bool try_add_block(std::uint32_t offset, std::uint32_t bytes) noexcept {
+        if (!has_room(0) && !add_piece(entry_of(0), Need::wish)) {
+            return false;
+        }
+        mAt += entry_of(0);
+        store(mAt - sizeof(Range), range_of(offset, bytes | IS_BLOCK));
+        return true;
+    }
+    // Memory for so many bytes in a few entries. Asks the program's handler, and throws what that throws.
+    XBUFFER_INLINE void expect(std::size_t bytes) {
+        if (!has_room(bytes)) [[unlikely]] {
+            static_cast<void>(add_piece(entry_of(bytes), Need::must));
+        }
+    }
+    // changed(bytes, offset, size) and dead(offset, bytes), the last one first: so ranges that overlap come back right.
+    template <class Changed, class IsDead>
+    XBUFFER_INLINE void backwards(Changed changed, IsDead dead) const noexcept {
         const std::byte* at = mAt;
-        for (Piece* piece = mPieces;; piece = piece->before) {
+        for (Memory* piece = mPieces;; piece = piece->before) {
             const std::byte* const start = start_of(piece);
             while (at != start) {
                 const Range range = load<Range>(at - sizeof(Range));
-                at -= sizeof(Range) + round_up(range.size);
-                use(at, range.offset, range.size);
+                const std::uint32_t offset = static_cast<std::uint32_t>(range);
+                const std::uint32_t size = static_cast<std::uint32_t>(range >> 32);
+                if ((size & IS_BLOCK) != 0) {
+                    at -= entry_of(0);
+                    dead(offset, size & ~IS_BLOCK);
+                } else {
+                    at -= entry_of(size);
+                    changed(at, offset, size);
+                }
             }
             if (piece == nullptr) {
                 return;
@@ -84,70 +108,77 @@ public:
             at = start_of(piece->before) + piece->place;
         }
     }
-    std::size_t bytes() const noexcept {
-        std::size_t all = static_cast<std::size_t>(mAt - start_of(mPieces));
-        for (const Piece* piece = mPieces; piece != nullptr; piece = piece->before) {
-            all += piece->place;
-        }
-        return all;
-    }
     void put_back(std::byte* message) const noexcept {
-        backwards([message](const std::byte* bytes, std::uint32_t offset, std::uint32_t size) {
-            std::memcpy(message + offset, bytes, size);
-        });
+        backwards([message](const std::byte* bytes, std::uint32_t offset, std::uint32_t size) { std::memcpy(message + offset, bytes, size); },
+                  [](std::uint32_t, std::uint32_t) {});
     }
 
 private:
-    struct Range {
-        std::uint32_t offset;
-        std::uint32_t size;
+    // An offset and, above it, a size. As one number: written in two halves and read as a whole a moment later, each entry of a
+    // short transaction would cost the processor 5 ns.
+    using Range = std::uint64_t;
+    static constexpr Range range_of(std::uint32_t offset, std::uint32_t size) noexcept { return offset | Range{size} << 32; }
+    static constexpr std::uint32_t IS_BLOCK = 1u << 31;   // more than any size
+    struct alignas(BLOCK_ALIGN) Memory {
+        Memory* before;
+        std::size_t place;   // how much of the one before is in use
     };
 
-    const std::byte* start_of(Piece* piece) const noexcept { return piece != nullptr ? piece->memory() : mFirst; }
+    static constexpr std::size_t entry_of(std::size_t size) noexcept { return static_cast<std::size_t>(round_up(size)) + sizeof(Range); }
+    XBUFFER_INLINE bool has_room(std::size_t bytes) const noexcept { return entry_of(bytes) <= static_cast<std::size_t>(mEnd - mAt); }
+    XBUFFER_INLINE void write(const std::byte* place, std::uint32_t offset, std::uint32_t size) noexcept {
+        std::memcpy(mAt, place, size);
+        mAt += entry_of(size);
+        store(mAt - sizeof(Range), range_of(offset, size));
+    }
+    const std::byte* start_of(const Memory* piece) const noexcept { return piece != nullptr ? bytes_at(piece + 1) : mFirst; }
     XBUFFER_NOINLINE bool add_piece(std::size_t bytes, Need need) {
         const std::size_t before = static_cast<std::size_t>(mAt - start_of(mPieces));
-        Piece* piece = take_spare(bytes);
-        if (piece == nullptr) {
-            piece = take_piece(std::max<std::size_t>({bytes, 2 * before, 4096}));
-        }
-        if (piece == nullptr) [[unlikely]] {
-            piece = need == Need::wish ? take_piece(bytes) : insist_on_piece(bytes);
-            if (piece == nullptr) {
+        const std::size_t least = sizeof(Memory) + bytes;
+        std::size_t taken = std::max<std::size_t>({least, 2 * before, 4096});
+        void* memory = HEAP.take(taken);
+        if (memory == nullptr) [[unlikely]] {
+            taken = least;
+            memory = need == Need::must ? insist_on_memory(HEAP, least, least, taken) : HEAP.take(least);
+            if (memory == nullptr) {
                 return false;
             }
         }
-        piece->before = mPieces;
-        piece->place = static_cast<std::uint32_t>(before);
-        mPieces = piece;
-        mAt = piece->memory();
-        mEnd = mAt + piece->bytes;
+        mPieces = ::new (memory) Memory{mPieces, before};
+        mAt = bytes_at(mPieces + 1);
+        mEnd = bytes_at(memory) + taken / BLOCK_ALIGN * BLOCK_ALIGN;
         return true;
     }
 
     std::byte* mAt;
     std::byte* mEnd;
-    Piece* mPieces = nullptr;
-    alignas(BLOCK_ALIGN) std::byte mFirst[512];
+    Memory* mPieces = nullptr;
+    alignas(BLOCK_ALIGN) std::byte mFirst[1024];
 };
 
 // One transaction. What it saved belongs to it, so transactions on different buffers can nest.
-class Transaction {
+//
+// It watches the message: see hold() in message.hpp and Watches in space.hpp. So it hears of all that the containers do, whoever
+// calls them, and only what C++ writes into numbers has to be named. A program that takes the root in another way than from the
+// function's argument can write everywhere: then the whole message is saved, once.
+class Transaction : private Watcher {
 public:
-    explicit Transaction(Buffer& buffer) noexcept {
-        mStatus = begin(mScope, buffer, &mHeld);
+    explicit Transaction(Space& space) noexcept : Watcher{&CALLS}, mSpace(&space), mStatus(hold(space, mHeld)) {
         if (mStatus) [[likely]] {
-            mMessage = buffer.data;
+            watch(space, *this);
+            mMessage = space.windows.first;
+            mToSave = mHeld.end;
         }
     }
     Transaction(const Transaction&) = delete;
     Transaction& operator=(const Transaction&) = delete;
-    ~Transaction() {  // not committed, also when the function throws: everything is put back
+    ~Transaction() {   // not committed, also when the function throws: everything is put back
         if (is_open()) {
             put_back();
         }
     }
 
-    const void* root() const noexcept { return is_open() ? root_of(mScope) : nullptr; }  // null: commit() says why
+    const std::byte* root() const noexcept { return is_open() ? mMessage + sizeof(Header) : nullptr; }   // null: commit() says why
     XStatus commit(ChangedRanges* changed = nullptr) noexcept;
     XStatus refuse() noexcept {
         if (is_open()) {
@@ -157,309 +188,644 @@ public:
         return mStatus;
     }
 
-private:
-    friend class xbuffer::XWriter;
-
-    bool is_open() const noexcept { return mMessage != nullptr; }
-    XBUFFER_NOINLINE void put_back() noexcept {
-        mSaved.put_back(std::exchange(mMessage, nullptr));
-        give_up(mScope);
-    }
-    std::size_t size_before() noexcept;
-    XErrc check_limit() noexcept;
-
-    // Before the bytes at this place change. New content does not have to be saved.
+    // Before a program changes `size` bytes here. What is new does not have to be saved. Ends the program if the place is not in
+    // this message.
     XBUFFER_INLINE void save(const void* place, std::uint32_t size) {
         const std::uintptr_t offset = address_of(place) - address_of(mMessage);
-        if (offset < mScope.used) [[likely]] {
-            mSaved.add(mMessage, static_cast<std::uint32_t>(offset), size);
+        if (offset < mToSave) [[likely]] {
+            add({static_cast<std::uint32_t>(offset), size});
         } else {
             check_new(place, size);
         }
     }
+    // Of these values, whose own bytes are saved already: the blocks of all containers in them, with their room, and so on.
+    void save_below(const std::byte* values, std::size_t count, const Table& table);
+    XBUFFER_INLINE void check(const void* place, std::uint32_t size) const noexcept {
+        if (address_of(place) - address_of(mMessage) >= mHeld.end) [[unlikely]] {
+            check_new(place, size);
+        }
+    }
+    // Before the entry at `index` of a map goes.
+    XBUFFER_INLINE void expect_erase(const Handle& map, const Contents& contents, std::uint32_t index) {
+        const std::uint32_t size = map.size;
+        const MapShape& shape = contents.map;
+        if (!map.has_room()) {
+            expect(static_cast<std::size_t>(shape.bytes(size, false)));
+        } else if (size == 1) {   // of a map without entries everything becomes 0
+            expect_block(map, contents);
+        } else {
+            const std::size_t behind = size - index;
+            expect(behind * shape.key + (shape.stays ? std::size_t{size} * 4 + shape.value : behind * shape.value));
+        }
+    }
+    // A new last element of a list that has room for it, or null.
+    XBUFFER_INLINE std::byte* push(Handle& list, std::uint32_t stride) {
+        if (!list.has_room() || before != nullptr) {
+            return nullptr;
+        }
+        std::byte* const content = content_of(mSpace->windows, list);
+        const std::uint32_t size = list.size;
+        if (size == room_at(content).capacity) {
+            return nullptr;
+        }
+        std::byte* const place = content + std::size_t{size} * stride;
+        save(&list, sizeof(Handle));
+        save(place, stride);
+        list.size = size + 1;
+        return place;
+    }
+    // Before the entries of a map from `index` on make place for one more or come nearer. `end` is their number with the one that
+    // comes or goes. If the block stays and only entries move in it, this saves all of it and calls change() without a word to
+    // the watcher that this is: that takes half the time.
+    template <class F>
+    XBUFFER_INLINE auto move_entries(Handle& map, const Contents& contents, std::uint32_t index, std::uint32_t end, F change) {
+        const MapShape& shape = contents.map;
+        if (!contents.plain || shape.stays || !map.has_room() || before != nullptr) {
+            return change();
+        }
+        std::byte* const content = content_of(mSpace->windows, map);
+        const std::uint32_t capacity = room_at(content).capacity;
+        if (end > capacity) {
+            return change();
+        }
+        save(&map, sizeof(Handle));
+        save(content + std::size_t{index} * shape.key, (end - index) * shape.key);
+        save(content + shape.values(capacity, true) + std::size_t{index} * shape.value, (end - index) * shape.value);
+        mSpace->watchers = nullptr;
+        const auto result = change();
+        mSpace->watchers = this;
+        return result;
+    }
+    // Before a change by a function that is noexcept, which saves so many bytes and a few numbers. So what the program's memory
+    // handler throws goes through the functions of an XWriter; with those of the buffer it can end the program.
+    XBUFFER_INLINE void expect(std::size_t bytes) { mSaved.expect(bytes + 256); }
+    // Before one that saves the whole block, or none of it.
+    XBUFFER_INLINE void expect_block(const Handle& container, const Contents& contents) {
+        if (container.has_room()) {
+            expect(static_cast<std::size_t>(bytes_for(contents, room_at(content_of(mSpace->windows, container)).capacity, true)));
+        } else {
+            expect(0);
+        }
+    }
+
+private:
+    static const Watches CALLS;
+
+    bool is_open() const noexcept { return mMessage != nullptr; }
+    XBUFFER_NOINLINE void put_back() noexcept {
+        mSaved.put_back(std::exchange(mMessage, nullptr));
+        stop_watching(*mSpace, *this);
+        go_back(*mSpace, mHeld);
+    }
+    std::size_t size_before() noexcept;
+    XErrc check_limit() noexcept;
+
+    struct Part {
+        std::uint32_t offset;
+        std::uint32_t size;
+    };
+    // Both ways meet before the bytes are copied. If GCC knew there that they are few, it would copy them with `rep movs`, which
+    // takes 30 ns to begin.
+    XBUFFER_INLINE void add(Part part) {
+        if (part.size >= LONG) [[unlikely]] {
+            part = not_saved(part);
+        }
+        mSaved.add(mMessage + part.offset, part.offset, part.size);
+    }
+    // A program that adds ten entries to a map of 1,000 moves the last ones ten times. They are saved once.
+    XBUFFER_NOINLINE Part not_saved(Part part) {
+        mSaved.expect(std::size_t{part.size} + 32);   // for two entries: what throws comes before the note that they are saved
+        const std::uint32_t end = part.offset + part.size;
+        for (Saved& saved : mLong) {
+            if (part.offset <= saved.end && end >= saved.offset) {
+                if (end > saved.end) {
+                    mSaved.add(mMessage + saved.end, saved.end, end - saved.end);
+                    saved.end = end;
+                }
+                const std::uint32_t start = saved.offset;
+                saved.offset = std::min(start, part.offset);
+                return {saved.offset, start - saved.offset};
+            }
+        }
+        mLong[mNextLong++ % std::size(mLong)] = {part.offset, end};
+        return part;
+    }
+
+    // What the containers change, which can reach over the old end and can lie outside of the message.
+    XBUFFER_INLINE void save_old(std::byte* place, std::uint32_t bytes) {
+        const std::uintptr_t offset = address_of(place) - address_of(mMessage);
+        if (offset >= mToSave) {
+            return;
+        }
+        const std::uint32_t old = mHeld.end - static_cast<std::uint32_t>(offset);
+        const bool all = offset == 0 && bytes >= mHeld.end;   // C++ comes in: nobody sees what it writes from now on
+        if (all) {
+            open(place, old);   // dead blocks as well
+        }
+        add({static_cast<std::uint32_t>(offset), std::min(bytes, old)});
+        if (all) {
+            mToSave = 0;
+        }
+    }
+    // An old block goes back only when the transaction has succeeded. Without memory to note it down it cannot succeed.
+    bool keep_block(std::uint32_t offset, std::uint32_t bytes) noexcept {
+        if (offset >= mHeld.end) {
+            return false;
+        }
+        mKept += bytes;
+        mNoMemory = !mSaved.try_add_block(offset, bytes) || mNoMemory;
+        return true;
+    }
     XBUFFER_NOINLINE void check_new(const void* place, std::uint32_t size) const noexcept {
-        if (place_of(mScope, place, size) == Place::elsewhere) {
+        if (!is_inside(*mSpace, bytes_at(place), size)) {
             fail("transact(): a place is named that is not in the content of this buffer");
         }
     }
-    void save_below(const std::byte* elements, std::uint32_t count, const Table& table);
-    void save_for_insert(const Head& head, std::uint32_t stride, std::uint32_t index);
-    void save_for_erase(const Head& head, std::uint32_t stride, std::uint32_t index);
 
-    std::byte* mMessage = nullptr;   // the message before the transaction, as long as it is open
-    XStatus mStatus;
-    Scope mScope;
-    SavedBytes mSaved;
+    Space* mSpace;
+    std::byte* mMessage = nullptr;   // the first piece, as long as the transaction is open. It does not move
+    static constexpr std::uint32_t LONG = 1024;
+    struct Saved {
+        std::uint32_t offset;
+        std::uint32_t end;
+    };
+    std::uint32_t mToSave = 0;       // bytes from there on that have to be saved before they change: up to the old end, or none
+    std::uint32_t mKept = 0;         // bytes of the old blocks that nobody uses any more
+    std::uint32_t mNextLong = 0;
+    Saved mLong[4]{};                // the last long parts that are saved
     Held mHeld;
+    XStatus mStatus;
+    bool mNoMemory = false;          // to note an old block down
+    SavedBytes mSaved;
 };
 
-// The blocks of all containers in these elements, with the room in them, and everything below.
-XBUFFER_NOINLINE void Transaction::save_below(const std::byte* elements, std::uint32_t count, const Table& table) {
-    for (; count != 0; --count, elements += table.size) {
+inline constexpr Watches Transaction::CALLS{
+    [](Watcher& self, Space&, std::byte* place, std::uint32_t bytes) { static_cast<Transaction&>(self).save_old(place, bytes); },
+    [](Watcher&, Space&, std::byte*, std::uint32_t) noexcept {},
+    [](Watcher&, Space&, std::uint32_t, std::uint32_t) noexcept {},
+    [](Watcher& self, Space&, std::uint32_t offset, std::uint32_t bytes) noexcept {
+        return static_cast<Transaction&>(self).keep_block(offset, bytes);
+    }};
+
+XBUFFER_NOINLINE void Transaction::save_below(const std::byte* values, std::size_t count, const Table& table) {
+    const Windows& windows = mSpace->windows;
+    for (; count != 0; --count, values += table.size) {
         for (const Slot *slot = table.slots, *const end = slot + table.slot_count; slot != end; ++slot) {
-            Head& head = *const_cast<Head*>(object_at<Head>(elements + slot->offset));
-            if (head.in_block()) {
-                const Extent block = extent_of(head, slot->stride, slot->text);
-                save(block.start, block.bytes);
-                if (!slot->plain) {
-                    save_below(head.data(), head.size, *slot->element);
-                }
+            const Handle& container = *object_at<Handle>(values + slot->offset);
+            const Contents& contents = slot->contents;
+            if (!container.in_block()) {
+                continue;
+            }
+            const Extent block = extent_of(windows, container, contents);
+            save(at(windows, block.offset), block.bytes);
+            if (contents.plain) {
+                continue;
+            }
+            const std::uint32_t size = container.size;
+            if (contents.kind == Kind::vector) {
+                save_below(content_of(windows, container), size, *contents.element);
+                continue;
+            }
+            const Parts parts = parts_of(windows, container, contents.map);
+            save_below(parts.keys, size, *contents.element);
+            for (std::uint32_t i = 0; contents.value->slot_count != 0 && i != size; ++i) {
+                save_below(parts.value(i, contents.map), 1, *contents.value);
             }
         }
     }
-}
-// Before one element comes in front of the one at `index`. If there is no room for it, all of them go to a new block.
-XBUFFER_NOINLINE void Transaction::save_for_insert(const Head& head, std::uint32_t stride, std::uint32_t index) {
-    save(&head, sizeof(Head));
-    if (head.in_block()) {
-        const std::byte* const data = head.data();
-        const std::uint32_t size = head.size;
-        if (size < capacity_of(head, data)) {
-            save(data + std::size_t{index} * stride, (size + 1 - index) * stride);
-        }
-    }
-}
-// Before elements from the one at `index` on go or move. A block that is mostly empty then gives back a part.
-XBUFFER_NOINLINE void Transaction::save_for_erase(const Head& head, std::uint32_t stride, std::uint32_t index) {
-    const std::byte* const data = head.data();
-    save(&head, sizeof(Head));
-    if (head.has_room()) {
-        save(data - sizeof(Room), sizeof(Room));
-    }
-    save(data + std::size_t{index} * stride, (head.size - index) * stride);
 }
 
 // The compact size of the content before the transaction, or 0 without memory to find out: everything is put back for a moment.
 XBUFFER_COLD std::size_t Transaction::size_before() noexcept {
     SavedBytes now;
     bool done = true;
-    mSaved.backwards([&](const std::byte* bytes, std::uint32_t offset, std::uint32_t size) {
-        done = done && now.add(mMessage, offset, size, Need::wish);
-        if (done) {
-            std::memcpy(mMessage + offset, bytes, size);
-        }
-    });
-    const std::size_t size = done ? compact_size(*mScope.buffer) : 0;
+    mSaved.backwards(
+        [&](const std::byte* bytes, std::uint32_t offset, std::uint32_t size) {
+            done = done && now.try_add(mMessage + offset, offset, size);
+            if (done) {
+                std::memcpy(mMessage + offset, bytes, size);
+            }
+        },
+        [](std::uint32_t, std::uint32_t) {});
+    const std::size_t size = done ? compact_size(*mSpace) : 0;
     now.put_back(mMessage);
     return size;
 }
 // What is over the limit may stay if it was at least as large before.
 XBUFFER_COLD XErrc Transaction::check_limit() noexcept {
-    const std::size_t size = compact_size(*mScope.buffer);
-    if (size <= mScope.buffer->limit) {
+    const std::size_t size = compact_size(*mSpace);
+    if (size <= mSpace->limit) {
         return XErrc::ok;
     }
-    const std::size_t before = size_before();
-    return before == 0 ? XErrc::no_memory : size <= before ? XErrc::ok : XErrc::over_limit;
+    const std::size_t was = size_before();
+    return was == 0 ? XErrc::no_memory : size <= was ? XErrc::ok : XErrc::over_limit;
 }
 
 XBUFFER_NOINLINE XStatus Transaction::commit(ChangedRanges* changed) noexcept {
     if (!is_open()) {
         return mStatus;
     }
-    const Buffer& buffer = *mScope.buffer;
-    XErrc error = live_bytes(buffer) <= buffer.limit ? XErrc::ok : check_limit();
-    if (error == XErrc::ok) [[likely]] {
-        EndReport report;
-        if (changed != nullptr) {
-            report.context = changed;
-            report.wrote = [](void* context, std::uint32_t offset, std::uint32_t size) noexcept {
-                static_cast<ChangedRanges*>(context)->add(offset, size);
-            };
+    Space& space = *mSpace;
+    if (mNoMemory || space.end - space.dead - mKept > space.limit) [[unlikely]] {   // with the room in blocks: can be too many
+        if (const XErrc error = mNoMemory ? XErrc::no_memory : check_limit(); error != XErrc::ok) {
+            put_back();
+            return mStatus = error;
         }
-        if (end(mScope, &report) != XErrc::no_memory) [[likely]] {   // over_limit was decided above
-            mMessage = nullptr;
-            if constexpr (XBUFFER_DEBUG != 0) {
-                if (!is_sound(bytes_of(buffer), *buffer.table)) {
-                    fail("transact(): the function has written something that is no content, or changed the order of the keys of a map");
-                }
-            }
-            if (changed != nullptr) {
-                changed->change = buffer.change;
-                changed->all |= report.laid_out;
-                mSaved.backwards([changed](const std::byte*, std::uint32_t offset, std::uint32_t size) { changed->add(offset, size); });
-            }
-            return mStatus;
-        }
-        error = XErrc::no_memory;
     }
-    put_back();
-    return mStatus = error;
+    ChangedRanges nobody;
+    ChangedRanges& ranges = changed != nullptr ? *changed : nobody;
+    ranges.add(mHeld.end, space.end - mHeld.end);
+    mMessage = nullptr;
+    stop_watching(space, *this);
+    keep(space, mHeld);
+    const bool clean = is_clean(space);
+    mSaved.backwards([&](const std::byte*, std::uint32_t offset, std::uint32_t size) { ranges.add(offset, size); },
+                     [&](std::uint32_t offset, std::uint32_t bytes) {
+                         ranges.add(offset, clean ? bytes : std::uint32_t{sizeof(Dead)});
+                         give(space, offset, bytes);
+                     });
+    ranges.change = static_cast<std::uint64_t>(space.change);
+    return mStatus;
 }
 
 }  // namespace image
 
-// Hands out places to write. Each call saves what it hands out; a value of another buffer ends the program. References are
-// valid until the function returns, except those into a container that grew.
-class XWriter {
+// ---------------------------------------------------------------- the writer
+
+// What an XWriter gives for a text of the content: all functions of XStringAccess.
+class XStringWriter : private XStringAccess {
 public:
-    explicit XWriter(image::Transaction& transaction) noexcept : mTransaction(&transaction) {}
-    XWriter(const XWriter&) = delete;
-    XWriter& operator=(const XWriter&) = delete;
-
-    template <class X>
-    X& write(const X& value) {  // the value and everything below it
-        [[maybe_unused]] const std::size_t before = XBUFFER_DEBUG != 0 ? mTransaction->mSaved.bytes() : 0;
-        mTransaction->save(&value, sizeof(X));
-        if constexpr (!std::is_arithmetic_v<X> && !std::is_enum_v<X>) {
-            if constexpr (constexpr const image::Table& TABLE = image::Layout<image::Described<X>::type>::TABLE; TABLE.slot_count != 0) {
-                mTransaction->save_below(image::bytes_at(&value), 1, TABLE);
-            }
-        }
-        if constexpr (XBUFFER_DEBUG != 0) {
-            static constinit std::atomic<bool> said{false};
-            if (mTransaction->mSaved.bytes() - before > (16u << 10)) {
-                image::hint(said, "one write() of a transaction saves more than 16 KB; it is faster to name only what changes");
-            }
-        }
-        return const_cast<X&>(value);
+    XStringWriter(const XStringWriter&) noexcept = default;
+    // The text can be a part of this very string.
+    const XStringWriter& operator=(std::string_view text) const {
+        assign(text);
+        return *this;
     }
-    template <class X>
-    void write(const X&&) = delete;  // a temporary is not in the buffer
-
-    template <class X>
-    X& append(const XVector<X>& vector) {  // a new last element, X{}
-        mTransaction->save_for_insert(head_of(vector), sizeof(X), vector.size());
-        return const_cast<XVector<X>&>(vector).emplace_back();
+    const XStringWriter& operator=(const XStringWriter& other) const { return *this = other.view(); }
+    using XStringAccess::append;
+    using XStringAccess::assign;
+    void clear() const {
+        mTransaction->expect_block(*mHandle, image::TEXT);
+        XStringAccess::clear();
     }
-    template <class X>
-    X& insert(const XVector<X>& vector, const X* at) {  // a new element X{} in front of `at`
-        mTransaction->save_for_insert(head_of(vector), sizeof(X), index_of(vector, at));
-        return *const_cast<XVector<X>&>(vector).emplace(at);
-    }
-    template <class X>
-    void erase(const XVector<X>& vector, const X* at) {
-        mTransaction->save_for_erase(head_of(vector), sizeof(X), index_of(vector, at));
-        static_cast<void>(const_cast<XVector<X>&>(vector).erase(at));
-    }
-    template <class X, std::predicate<const X&> P>
-    std::size_t erase_if(const XVector<X>& vector, P predicate) {
-        const X* first = vector.begin();
-        while (first != vector.end() && !predicate(*first)) {
-            ++first;
-        }
-        if (first == vector.end()) {
-            return 0;
-        }
-        mTransaction->save_for_erase(head_of(vector), sizeof(X), index_of(vector, first));
-        // The predicate has seen the elements up to the first one that goes. It is not asked about them again.
-        return xbuffer::erase_if(const_cast<XVector<X>&>(vector), [&](const X& element) {
-            return &element == first || (&element > first && predicate(element));
-        });
-    }
-    // A position, not an index.
-    template <class X>
-    X& insert(const XVector<X>& vector, int at) = delete;
-    template <class X>
-    void erase(const XVector<X>& vector, int at) = delete;
-
-    template <class K, class V>
-    V& entry(const XMap<K, V>& map, typename XMap<K, V>::key_argument key) {  // a new entry with V{} if there is none
-        const auto place = map.search(key);
-        if (place.found) {
-            return write(place.at->second);
-        }
-        const std::uint32_t index = map.index_of(place.at) + place.below;
-        save_for_insert(map, index);
-        return const_cast<XMap<K, V>&>(map).insert(index, key);
-    }
-    template <class K, class V>
-    bool erase(const XMap<K, V>& map, typename XMap<K, V>::key_argument key) {  // was there an entry?
-        const auto place = map.search(key);
-        if (place.found) {
-            const std::uint32_t index = map.index_of(place.at);
-            save_for_erase(map, index);
-            const_cast<XMap<K, V>&>(map).erase_at(index);
-        }
-        return place.found;
-    }
+    using XStringAccess::empty;
+    using XStringAccess::size;
+    using XStringAccess::view;
+    operator std::string_view() const noexcept { return view(); }
+    friend bool operator==(const XStringWriter& a, const XStringWriter& b) noexcept { return a.view() == b.view(); }
+    friend bool operator==(const XStringWriter& a, std::string_view b) noexcept { return a.view() == b; }
+    friend std::strong_ordering operator<=>(const XStringWriter& a, const XStringWriter& b) noexcept { return a.view() <=> b.view(); }
+    friend std::strong_ordering operator<=>(const XStringWriter& a, std::string_view b) noexcept { return a.view() <=> b; }
 
 private:
-    template <class C>
-    static const image::Head& head_of(const C& container) noexcept {   // all that a container is
-        static_assert(sizeof(C) == sizeof(image::Head));
-        return *image::object_at<image::Head>(image::bytes_at(&container));
+    friend class XWriter;
+    XStringWriter(image::Transaction& transaction, XSpace& space, XString& text) noexcept
+        : XStringAccess(space[text]), mTransaction(&transaction), mHandle(&image::handle_of(text)) {}
+
+    image::Transaction* mTransaction;
+    image::Handle* mHandle;
+};
+
+// What an XWriter gives for a list of the content: all functions of XVectorAccess. An element before which it stands is saved when
+// it is given out, with everything below it, and a walk gives constants.
+template <class T>
+class XVectorWriter : private XVectorAccess<T> {
+    using Access = XVectorAccess<T>;
+
+public:
+    using value_type = T;
+    using size_type = std::uint32_t;
+    using difference_type = std::ptrdiff_t;
+    using reference = const T&;
+    using iterator = const T*;
+
+    const T* data() const noexcept { return Access::data(); }
+    const T* begin() const noexcept { return Access::begin(); }
+    const T* end() const noexcept { return Access::end(); }
+    using Access::capacity;
+    using Access::empty;
+    using Access::size;
+
+    T& operator[](std::size_t index) const;
+    T& front() const { return (*this)[0]; }
+    T& back() const { return (*this)[std::size_t{size()} - 1]; }
+
+    T& emplace_back() const;   // T{}: fill it in place
+    template <class A>
+        requires image::Takes<T, A>
+    T& emplace_back(A&& value) const;
+    void push_back(const T& value) const
+        requires std::is_trivially_copyable_v<T>
+    {
+        static_cast<void>(emplace_back(value));
     }
-    template <class X>
-    static std::uint32_t index_of(const XVector<X>& vector, const X* at) noexcept {
-        return static_cast<std::uint32_t>(at - vector.begin());
+    void push_back(XTaken<T>&& record) const { Access::push_back(std::move(record)); }
+    using Access::append;
+    template <std::ranges::input_range R>
+        requires image::Takes<T, std::ranges::range_reference_t<R>>
+    void assign(R&& elements) const;
+    using Access::emplace;
+    using Access::insert;
+    using Access::reserve;
+    void resize(std::size_t count) const;
+    bool try_resize(std::size_t count) const;
+    void pop_back() const;
+    const T* erase(const T* at) const { return erase(at, at + 1); }
+    const T* erase(const T* first, const T* last) const;
+    const T* erase(int at) const = delete;   // a position, not an index
+    [[nodiscard]] typename Access::taken_type extract(const T* at) const;
+    typename Access::taken_type extract(int at) const = delete;
+    void clear() const;
+
+private:
+    friend class XWriter;
+    template <class U, std::predicate<const U&> P>
+    friend std::size_t erase_if(const XVectorWriter<U>& list, P predicate);
+    XVectorWriter(image::Transaction& transaction, XSpace& space, XVector<T>& list) noexcept
+        : Access(space[list]), mTransaction(&transaction), mHandle(&image::handle_of(list)) {}
+
+    image::Transaction* mTransaction;
+    image::Handle* mHandle;
+};
+
+// The same for a map.
+template <class K, class V>
+class XMapWriter : private XMapAccess<K, V> {
+    using Access = XMapAccess<K, V>;
+
+public:
+    using key_type = K;
+    using mapped_type = V;
+    using size_type = std::uint32_t;
+    using key_argument = image::KeyArgument<K>;
+    using const_iterator = XMapIterator<K, const V>;
+    using iterator = const_iterator;
+
+    V& operator[](key_argument key) const;   // the value of the key; a new entry with V{} if there is none
+    const_iterator find(key_argument key) const noexcept { return Access::find(key); }
+    const_iterator begin() const noexcept { return Access::begin(); }
+    const_iterator end() const noexcept { return Access::end(); }
+    using Access::contains;
+    using Access::empty;
+    using Access::reserve;
+    using Access::size;
+    bool erase(key_argument key) const;                    // was there an entry?
+    const_iterator erase(const_iterator at) const;   // the entry behind it
+    void clear() const;
+
+private:
+    friend class XWriter;
+    XMapWriter(image::Transaction& transaction, XSpace& space, XMap<K, V>& map) noexcept
+        : Access(space[map]), mTransaction(&transaction), mSpace(&image::space_of(space)), mHandle(&image::handle_of(map)) {}
+    void erase_entry(std::uint32_t index) const;
+
+    image::Transaction* mTransaction;
+    image::Space* mSpace;
+    image::Handle* mHandle;
+};
+
+// The same for an XOptional.
+template <class T>
+class XOptionalWriter : private XOptionalAccess<T> {
+    using Access = XOptionalAccess<T>;
+
+public:
+    template <class A>
+        requires image::Takes<T, A>
+    const XOptionalWriter& operator=(A&& value) const {
+        mTransaction->expect(sizeof(XOptional<T>));
+        Access::operator=(std::forward<A>(value));
+        return *this;
     }
-    // What XMap::insert() and erase_at() write to the blocks that are there. A place can be saved twice, and one that does not
-    // change.
-    template <class K, class V>
-    void save_for_insert(const XMap<K, V>& map, std::uint32_t index);
-    template <class K, class V>
-    void save_for_erase(const XMap<K, V>& map, std::uint32_t index);
+    XOptionalWriter(const XOptionalWriter&) noexcept = default;
+    XOptionalWriter& operator=(const XOptionalWriter&) = delete;
+
+    T& emplace() const;   // T{}, in place of what was there
+    using Access::has_value;
+    using Access::operator bool;
+    void reset() const;
+    T& operator*() const;
+    T* operator->() const { return &**this; }
+
+private:
+    friend class XWriter;
+    XOptionalWriter(image::Transaction& transaction, const Access& access) noexcept : Access(access), mTransaction(&transaction) {}
 
     image::Transaction* mTransaction;
 };
 
-template <class K, class V>
-void XWriter::save_for_insert(const XMap<K, V>& map, std::uint32_t index) {
-    using namespace image;
-    using Map = XMap<K, V>;
-    using Entry = typename Map::Entry;
-    const Head& head = map.mHead;
-    const std::uint32_t size = head.size;
-    mTransaction->save(&head, sizeof(head));
-    if (!head.in_block() || size == capacity_of(head, head.data())) {
-        return;   // it gets another block
+// Gives out places to write, and saves them first. A place in another buffer ends the program. References are valid until the
+// function returns, except those into a list or a map that has changed: see XVectorAccess and XMapAccess.
+class XWriter {
+public:
+    XWriter(image::Transaction& transaction, XSpace& space) noexcept : mTransaction(&transaction), mSpace(&space) {}
+    XWriter(const XWriter&) = delete;
+    XWriter& operator=(const XWriter&) = delete;
+    operator XConstSpace() const noexcept { return *mSpace; }   // for a function that reads a part of any message
+
+    // The value and everything below it: what the program does with the reference, also through the buffer, is undone if need be.
+    template <class X>
+    XBUFFER_INLINE X& write(const X& value) {
+        return write(*mTransaction, value);
     }
-    const std::byte* const data = head.data();
-    if constexpr (constexpr std::uint32_t SIGN = Map::signpost(); SIGN != 0) {
-        const bool had_signs = map.has_signs();
-        if (had_signs || size - index > Map::FEW_TO_MOVE) {
-            if (front_at(data) != 0) {
-                // The signposts from `index` on move by one. If there were none, all of them are written, and the Room says so.
-                const std::uint32_t first = had_signs ? index : 0;
-                mTransaction->save(signpost_at(data, size, SIGN),
-                                   (size + 1 - first) * SIGN + (had_signs ? 0 : std::uint32_t{sizeof(Room)}));
-                mTransaction->save(data + std::size_t{size} * sizeof(Entry), sizeof(Entry));
-            }
-            return;
+    template <class X>
+    void write(const X&&) = delete;   // a temporary is not in the buffer
+
+    // The same as buffer[field], but each change is undone if need be.
+    XStringWriter operator[](const XString& text) { return {*mTransaction, *mSpace, named(text)}; }
+    template <class T>
+    XVectorWriter<T> operator[](const XVector<T>& list) {
+        return {*mTransaction, *mSpace, named(list)};
+    }
+    template <class K, class V>
+    XMapWriter<K, V> operator[](const XMap<K, V>& map) {
+        return {*mTransaction, *mSpace, named(map)};
+    }
+    template <class T>
+    XOptionalWriter<T> operator[](const XOptional<T>& optional) {
+        return {*mTransaction, (*mSpace)[named(optional)]};
+    }
+
+    // Gives `to` the content of `from`, see XSpace::copy().
+    template <class X>
+    void copy(const X& to, XConstSpace source, const X& from) {
+        mTransaction->save(&to, sizeof(X));
+        mSpace->copy(const_cast<X&>(to), source, from);
+    }
+
+private:
+    template <class>
+    friend class XVectorWriter;
+    template <class, class>
+    friend class XMapWriter;
+    template <class>
+    friend class XOptionalWriter;
+
+    template <class X>
+    XBUFFER_INLINE static X& write(image::Transaction& transaction, const X& value) {
+        transaction.save(&value, sizeof(X));
+        if constexpr (!image::IS_PLAIN<X>) {
+            transaction.save_below(image::bytes_at(&value), 1, image::TABLE_OF<X>);
         }
+        return const_cast<X&>(value);
     }
-    mTransaction->save(data + std::size_t{index} * sizeof(Entry), (size + 1 - index) * std::uint32_t{sizeof(Entry)});
+    template <class C>
+    XBUFFER_INLINE C& named(const C& field) const noexcept {
+        mTransaction->check(&field, sizeof(C));
+        return const_cast<C&>(field);
+    }
+
+    image::Transaction* mTransaction;
+    XSpace* mSpace;
+};
+
+template <class T>
+inline T& XVectorWriter<T>::operator[](std::size_t index) const {
+    return XWriter::write(*mTransaction, Access::operator[](index));
+}
+// The most frequent change does without the way over the functions that tell the watchers.
+template <class T>
+XBUFFER_INLINE T& XVectorWriter<T>::emplace_back() const {
+    std::byte* const place = mTransaction->push(*mHandle, sizeof(T));
+    return place != nullptr ? *::new (static_cast<void*>(place)) T{} : Access::emplace_back();
+}
+template <class T>
+template <class A>
+    requires image::Takes<T, A>
+XBUFFER_INLINE T& XVectorWriter<T>::emplace_back(A&& value) const {
+    if constexpr (std::is_same_v<T, XString>) {
+        return Access::emplace_back(std::forward<A>(value));
+    } else {
+        const T made = image::made_from<T>(std::forward<A>(value));
+        std::byte* const place = mTransaction->push(*mHandle, sizeof(T));
+        return place != nullptr ? *::new (static_cast<void*>(place)) T(made) : Access::emplace_back(made);
+    }
+}
+template <class T>
+template <std::ranges::input_range R>
+    requires image::Takes<T, std::ranges::range_reference_t<R>>
+void XVectorWriter<T>::assign(R&& elements) const {
+    if constexpr (image::IS_ARRAY_OF<T, std::ranges::iterator_t<R>, std::ranges::sentinel_t<R>>) {
+        mTransaction->expect_block(*mHandle, image::CONTENTS_OF<XVector<T>>);
+        Access::assign(std::forward<R>(elements));
+    } else {
+        const std::uint32_t before = size();
+        append(std::forward<R>(elements));
+        erase(begin(), begin() + before);
+    }
+}
+template <class T>
+inline void XVectorWriter<T>::resize(std::size_t count) const {
+    if (count < size()) {
+        erase(begin() + count, end());
+    } else {
+        Access::resize(count);
+    }
+}
+template <class T>
+inline bool XVectorWriter<T>::try_resize(std::size_t count) const {
+    if (count < size()) {
+        resize(count);
+        return true;
+    }
+    return Access::try_resize(count);
+}
+template <class T>
+inline void XVectorWriter<T>::pop_back() const {
+    mTransaction->expect(sizeof(T));
+    Access::pop_back();
+}
+template <class T>
+inline const T* XVectorWriter<T>::erase(const T* first, const T* last) const {
+    mTransaction->expect(static_cast<std::size_t>(image::bytes_at(end()) - image::bytes_at(first)));
+    return Access::erase(first, last);
+}
+template <class T>
+inline auto XVectorWriter<T>::extract(const T* at) const -> typename Access::taken_type {
+    if constexpr (!std::is_trivially_copyable_v<T>) {
+        static_cast<void>(XWriter::write(*mTransaction, *at));   // it goes on with the program, which can change it
+    }
+    mTransaction->expect(static_cast<std::size_t>(image::bytes_at(end()) - image::bytes_at(at)));
+    return Access::extract(at);
+}
+template <class T>
+inline void XVectorWriter<T>::clear() const {
+    mTransaction->expect_block(*mHandle, image::CONTENTS_OF<XVector<T>>);
+    Access::clear();
 }
 
 template <class K, class V>
-void XWriter::save_for_erase(const XMap<K, V>& map, std::uint32_t index) {
+inline V& XMapWriter<K, V>::operator[](key_argument key) const {
     using namespace image;
-    using Map = XMap<K, V>;
-    using Entry = typename Map::Entry;
-    const Head& head = map.mHead;
-    const std::uint32_t size = head.size;
-    const std::byte* const data = head.data();
-    mTransaction->save(&head, sizeof(head));
-    if (head.has_room()) {
-        mTransaction->save(data - sizeof(Room), sizeof(Room));   // a block that is mostly empty gives back a part
+    constexpr const Contents& CONTENTS = CONTENTS_OF<XMap<K, V>>;
+    const Found place = search<K>(mSpace->windows, content_of(mSpace->windows, *mHandle), mHandle->size, key);
+    if (place.found) {
+        return XWriter::write(*mTransaction, *object_at<V>(value_at(mSpace->windows, *mHandle, CONTENTS, place.index)));
     }
-    if constexpr (constexpr std::uint32_t SIGN = Map::signpost(); SIGN != 0) {
-        const bool had_signs = map.has_signs();
-        if (had_signs || (size - 1 - index > Map::FEW_TO_MOVE && head.has_room() && front_at(data) != 0)) {
-            const std::byte* const last = data + std::size_t{size - 1} * sizeof(Entry);
-            std::uint32_t first = 0;
-            std::size_t gap = std::size_t{index} * sizeof(Entry);
-            if (had_signs) {
-                // Those from `index` on move by one, and that of the last entry gets the place of the gap.
-                first = index;
-                gap = entry_of(signpost_at(data, index, SIGN), SIGN);
-                const auto sign_of = [&](typename Map::key_argument key) {
-                    return signpost_at(data, map.index_of(map.search(key).at), SIGN);
-                };
-                if constexpr (std::is_same_v<K, XString>) {
-                    mTransaction->save(sign_of(text_at(last)), SIGN);
-                } else {
-                    mTransaction->save(sign_of(object_at<Entry>(last)->first), SIGN);
-                }
-            }
-            mTransaction->save(signpost_at(data, size - 1, SIGN), (size - first) * SIGN);
-            mTransaction->save(data + gap, sizeof(Entry));
-            mTransaction->save(last, sizeof(Entry));
-            return;
-        }
+    return *object_at<V>(mTransaction->move_entries(*mHandle, CONTENTS, place.index, mHandle->size + 1, [&] {
+        return insert_entry(*mSpace, *mHandle, CONTENTS, place.index, new_key<K>(key));
+    }));
+}
+template <class K, class V>
+inline void XMapWriter<K, V>::erase_entry(std::uint32_t index) const {
+    using namespace image;
+    constexpr const Contents& CONTENTS = CONTENTS_OF<XMap<K, V>>;
+    mTransaction->expect_erase(*mHandle, CONTENTS, index);
+    static_cast<void>(mTransaction->move_entries(*mHandle, CONTENTS, index, mHandle->size, [&] {
+        image::erase_entry(*mSpace, *mHandle, CONTENTS, index);
+        return true;
+    }));
+}
+template <class K, class V>
+inline bool XMapWriter<K, V>::erase(key_argument key) const {
+    const image::Found place = image::search<K>(mSpace->windows, image::content_of(mSpace->windows, *mHandle), mHandle->size, key);
+    if (place.found) {
+        erase_entry(place.index);
     }
-    mTransaction->save(data + std::size_t{index} * sizeof(Entry), (size - index) * std::uint32_t{sizeof(Entry)});
+    return place.found;
+}
+template <class K, class V>
+inline auto XMapWriter<K, V>::erase(const_iterator at) const -> const_iterator {
+    const std::uint32_t index = static_cast<std::uint32_t>(at - begin());
+    image::expects(index < size(), "a position belongs to another map, or its map has changed since");
+    erase_entry(index);
+    return begin() + index;
+}
+template <class K, class V>
+inline void XMapWriter<K, V>::clear() const {
+    mTransaction->expect_block(*mHandle, image::CONTENTS_OF<XMap<K, V>>);
+    Access::clear();
+}
+
+template <class T>
+inline T& XOptionalWriter<T>::operator*() const {
+    return XWriter::write(*mTransaction, Access::operator*());
+}
+template <class T>
+inline T& XOptionalWriter<T>::emplace() const {
+    mTransaction->expect(sizeof(XOptional<T>));
+    return Access::emplace();
+}
+template <class T>
+inline void XOptionalWriter<T>::reset() const {
+    mTransaction->expect(sizeof(XOptional<T>));
+    Access::reset();
+}
+
+// Removes the elements for which the predicate is true, and keeps the order of the others. Returns how many were removed.
+template <class T, std::predicate<const T&> P>
+std::size_t erase_if(const XVectorWriter<T>& list, P predicate) {
+    const T* const first = std::ranges::find_if(list, std::ref(predicate));
+    if (first == list.end()) {
+        return 0;
+    }
+    const std::uint32_t bytes = static_cast<std::uint32_t>(image::bytes_at(list.end()) - image::bytes_at(first));
+    list.mTransaction->save(first, bytes);
+    list.mTransaction->expect(bytes);
+    // The predicate has seen the elements up to the first one that goes. It is not asked about them again.
+    return erase_if(static_cast<const XVectorAccess<T>&>(list), [&](const T& element) {
+        return &element == first || (&element > first && predicate(element));
+    });
 }
 
 namespace image {
@@ -469,10 +835,10 @@ template <class T, class F, class C>
 XStatus transact(XBuffer<T>& buffer, F&& f, C changed) {
     static_assert(std::is_same_v<std::invoke_result_t<F, const T&, XWriter&>, bool>,
                   "transact(): the function returns bool, true to keep the changes");
-    Transaction transaction(buffer_of(buffer));
-    if (const void* const root = transaction.root()) {
-        XWriter writer(transaction);
-        if (!std::forward<F>(f)(*static_cast<const T*>(root), writer)) {
+    Transaction transaction(space_of(buffer));
+    if (const std::byte* const root = transaction.root()) {
+        XWriter writer(transaction, buffer);
+        if (!std::forward<F>(f)(*object_at<T>(root), writer)) {
             return transaction.refuse();
         }
     }
@@ -481,7 +847,7 @@ XStatus transact(XBuffer<T>& buffer, F&& f, C changed) {
 
 }  // namespace image
 
-// Calls f(const T&, XWriter&). If the result is not ok, the image is byte for byte the one before: f returned false
+// Calls f(const T&, XWriter&). If the result is not ok, the message is byte for byte the one before: f returned false
 // (refused), the content is over the limit and larger than before (over_limit), or there is no memory (no_memory).
 template <class T, class F>
 XStatus transact(XBuffer<T>& buffer, F&& f) {
@@ -489,3 +855,8 @@ XStatus transact(XBuffer<T>& buffer, F&& f) {
 }
 
 }  // namespace xbuffer
+
+template <class T>
+inline constexpr bool std::ranges::enable_borrowed_range<xbuffer::XVectorWriter<T>> = true;
+template <class K, class V>
+inline constexpr bool std::ranges::enable_borrowed_range<xbuffer::XMapWriter<K, V>> = true;

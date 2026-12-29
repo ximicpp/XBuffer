@@ -1,11 +1,13 @@
-// transact() with declarations as fine as they can be: single fields, single elements, keys. A committed transaction leaves
-// the content that the same changes give in std containers. One that is refused, throws, goes over the limit or gets no
-// memory at its end leaves the image byte for byte as it was.
+// transact() with names as fine as they can be: single fields, single elements, keys. A committed transaction leaves the content
+// that the same changes give in std containers. One that is refused, throws, goes over the limit or gets no memory leaves the
+// message byte for byte as it was, and its change numbers too.
 //
 //   test_transactions [SEED [ROUNDS]]
 #include "heap.hpp"
 #include "random_transaction.hpp"
 #include "verify.hpp"
+
+#include <xbuffer/ext/transact.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -21,11 +23,33 @@ using Model = game::Unit<game::Std>;
 
 struct Thrown {};
 
-int gAsked = 0;
 [[maybe_unused]] bool gives_memory(std::size_t) {
-    ++gAsked;
     test::gNoMemory = false;
     return true;
+}
+
+// The bytes as they are, without the borrow() that would lay them out anew. Not in a debug build, which keeps dead blocks for a
+// while and gives them back when the transaction begins.
+template <class Message>
+std::string raw(const lib::XBuffer<Message>& buffer) {
+    const lib::image::Space& space = lib::image::space_of(buffer);
+    return space.ledger != nullptr || space.pieces != nullptr ? "" : std::string(reinterpret_cast<const char*>(space.windows.first), space.end);
+}
+struct Numbers {
+    explicit Numbers(const lib::image::Space& space)
+        : change(static_cast<std::uint64_t>(space.change)), base(static_cast<std::uint64_t>(space.base)),
+          enter(static_cast<std::uint32_t>(space.enter)), end(space.end), dead(space.dead) {}
+    bool operator==(const Numbers&) const = default;
+    std::string text() const {
+        return "change " + std::to_string(change) + " base " + std::to_string(base) + " enter " + std::to_string(enter) + " end " +
+               std::to_string(end) + " dead " + std::to_string(dead);
+    }
+    std::uint64_t change, base;
+    std::uint32_t enter, end, dead;
+};
+template <class Message>
+Numbers numbers(const lib::XBuffer<Message>& buffer) {
+    return Numbers(lib::image::space_of(buffer));
 }
 
 template <class Message>
@@ -34,21 +58,17 @@ public:
     explicit Transactions(std::uint64_t seed) : mRandom(seed) {}
 
     void run(int rounds) {
-#if TEST_HEAP && !TEST_ON_2X
         lib::set_memory_handler(&gives_memory);
-#endif
         for (int i = 0; i != rounds && test::gFailures == 0; ++i) {
             test::gWhere = "round " + std::to_string(i) + (test::IS_MARKED<Message> ? ", marked" : "");
             round();
         }
         test::gNoMemory = false;
         test::gWhere.clear();
-        EXPECT_THAT(mPutBack > rounds / 10, "few transactions were put back");
-#if TEST_HEAP && !TEST_ON_2X
-        EXPECT_THAT(mWithoutMemory > 0 && mOverLimit > 0,
-                    std::to_string(mWithoutMemory) + " without memory, " + std::to_string(mOverLimit) + " over the limit");
         lib::set_memory_handler(nullptr);
-#endif
+        EXPECT_THAT(mPutBack > rounds / 10 && mOverLimit > 0,
+                    std::to_string(mPutBack) + " put back, " + std::to_string(mOverLimit) + " over the limit");
+        EXPECT_THAT(mWithoutMemory > 0 || !TEST_HEAP, "no transaction was without memory");
     }
 
 private:
@@ -60,20 +80,29 @@ private:
     }
 
     void round() {
+        const End end = static_cast<End>(mRandom() % (TEST_HEAP ? 5 : 4));
+        const bool in_pieces = end == End::no_memory || mRandom() % 4 == 0;
+        std::string image;
+        if (in_pieces) {   // the transaction has to join them
+            const auto grow = [](auto&& in, auto& unit) {
+                const std::size_t size = in[unit.steps].size();
+                in[unit.steps].resize(size > 8000 ? 10 : size + 4000);
+            };
+            grow(game::Direct{}, mModel);
+            grow(mBuffer, *mBuffer);
+        } else {
+            image = test::borrowed(mBuffer);
+        }
         std::vector<Random> changes;
         for (std::uint64_t n = 1 + mRandom() % 6; n != 0; --n) {
             changes.emplace_back(mRandom());
         }
-        End end = static_cast<End>(mRandom() % 5);
-        if (test::ON_2X && end >= End::limit) {  // these leave what the change that failed has not done
-            end = End::commit;
-        }
         const Model before = mModel;
-        const std::string image(test::text_of(mBuffer.borrow()));
         std::vector<std::size_t> expected, returned;
+        game::Direct direct;
         for (const Random& random : changes) {
             test::ModelWriter writer;
-            expected.push_back(test::change_named(std::as_const(mModel), writer, random));
+            expected.push_back(test::change_named(direct, writer, std::as_const(mModel), random));
         }
         XErrc right = end == End::refuse || end == End::throws ? XErrc::refused : XErrc::ok;
         if (end == End::limit) {
@@ -82,23 +111,30 @@ private:
             mBuffer.set_limit(limit);
             right = is <= limit || is <= was ? XErrc::ok : XErrc::over_limit;
         }
+        const std::string bytes = raw(mBuffer);
+        const Numbers old = numbers(mBuffer);
         XErrc code = XErrc::refused;
-        bool thrown = false;
+        bool thrown = false, ran = false;
+        void* const last = end == End::no_memory ? lib::image::take_reserve(1) : nullptr;   // the library's own last 64 KB
+        test::gNoMemory = end == End::no_memory;
         try {
             code = transact(mBuffer, [&](const Message& unit, lib::XWriter& writer) {
+                       ran = true;
                        for (const Random& random : changes) {
-                           returned.push_back(test::change_named(unit, writer, random));
+                           returned.push_back(test::change_named(mBuffer, writer, unit, random));
                        }
                        if (end == End::throws) {
                            throw Thrown{};
                        }
-                       test::gNoMemory = end == End::no_memory;
                        return end != End::refuse;
                    }).code();
         } catch (const Thrown&) {
             thrown = true;
         }
         test::gNoMemory = false;
+        if (last != nullptr) {
+            lib::image::give_to_heap(last);
+        }
         mBuffer.set_limit(test::LARGE_LIMIT);
         EXPECT(thrown == (end == End::throws));
         if (end == End::no_memory && code == XErrc::no_memory) {
@@ -106,24 +142,30 @@ private:
             right = XErrc::no_memory;
         }
         EXPECT(code == right);
-        EXPECT(returned == expected);
+        EXPECT(returned == expected || !ran);
         if (right != XErrc::ok) {
             ++mPutBack;
             mOverLimit += right == XErrc::over_limit;
             mModel = before;
-            EXPECT(test::ON_2X || test::text_of(mBuffer.borrow()) == image);
+            EXPECT_THAT(bytes.empty() || raw(mBuffer) == bytes, test::difference(raw(mBuffer), bytes));
+            // An empty buffer keeps the memory that it took.
+            EXPECT_THAT(bytes.empty() || numbers(mBuffer) == old || old.enter == static_cast<std::uint32_t>(lib::image::EMPTY_BUFFER),
+                        old.text() + ", now " + numbers(mBuffer).text());
+            EXPECT(in_pieces || test::borrowed(mBuffer) == image);
+        } else {
+            EXPECT(numbers(mBuffer).change != old.change && numbers(mBuffer).base != old.base);
         }
         test::verify(mBuffer, mModel);
-        // Now and then an edit(), a new layout, or a content that starts again.
+        // Now and then a change outside, a new layout, or a content that starts again.
         switch (mRandom() % 16) {
             case 0: {
                 const Random random(mRandom());
-                EXPECT(mBuffer.edit([&](Message& unit) { test::change(unit, random); }));
-                test::change(mModel, random);
+                test::change(mBuffer, *mBuffer, random);
+                test::change(direct, mModel, random);
                 break;
             }
             case 1:
-                EXPECT(lib::XReceiver<lib::XLink::untrusted>(test::LARGE_LIMIT).load(mBuffer, test::packed(mBuffer)));
+                EXPECT(test::Untrusted(test::LARGE_LIMIT).load(mBuffer, test::packed(mBuffer)));
                 break;
             case 2:
                 EXPECT(mBuffer.reserve(mRandom() % 50000));
@@ -145,8 +187,9 @@ private:
     int mPutBack = 0, mWithoutMemory = 0, mOverLimit = 0;
 };
 
-#if TEST_HEAP && !TEST_ON_2X
-// Every allocation inside and at the end of a transaction fails once; the handler helps where it is asked.
+// ---------------------------------------------------------------- memory
+
+// Every allocation of a transaction fails once; the handler helps where it is asked.
 template <class Message>
 void every_allocation() {
     lib::set_memory_handler(&gives_memory);
@@ -157,30 +200,27 @@ void every_allocation() {
         changes.emplace_back(random());
     }
     lib::XBuffer<Message> source(test::LARGE_LIMIT);
+    game::Direct direct;
     Model model{};
-    EXPECT(source.edit([&](Message& unit) {
-        for (const Random& each : start) {
-            test::change(unit, each);
-        }
-    }));
     for (const Random& each : start) {
-        test::change(model, each);
+        test::change(source, *source, each);
+        test::change(direct, model, each);
     }
     Model after = model;
     for (const Random& each : changes) {
         test::ModelWriter writer;
-        test::change_named(std::as_const(after), writer, each);
+        test::change_named(direct, writer, std::as_const(after), each);
     }
     for (const bool keep : {true, false}) {
         for (long number = 0;; ++number) {
             test::gWhere = "allocation " + std::to_string(number) + (keep ? "" : ", refused");
             lib::XBuffer<Message> buffer(test::LARGE_LIMIT);
             EXPECT(buffer.copy_from(source));
-            const std::string image(test::text_of(buffer.borrow()));
+            const std::string image = test::borrowed(buffer);
             test::fail_at(number);
             const XErrc code = transact(buffer, [&](const Message& unit, lib::XWriter& writer) {
                                    for (const Random& each : changes) {
-                                       test::change_named(unit, writer, each);
+                                       test::change_named(buffer, writer, unit, each);
                                    }
                                    return keep;
                                }).code();
@@ -188,7 +228,7 @@ void every_allocation() {
             test::gFailAt = -1;
             EXPECT(code == XErrc::no_memory || code == (keep ? XErrc::ok : XErrc::refused));
             if (code != XErrc::ok) {
-                EXPECT(test::text_of(buffer.borrow()) == image);
+                EXPECT(test::borrowed(buffer) == image);
             }
             test::verify(buffer, code == XErrc::ok ? after : model);
             if (!failed || test::gFailures != 0) {
@@ -199,18 +239,278 @@ void every_allocation() {
     lib::set_memory_handler(nullptr);
     test::gWhere.clear();
 }
-#endif
+
+// The handler throws. The program can catch that inside the transaction and go on; whatever it does then, putting back works.
+template <class Message>
+void a_handler_throws() {
+    lib::set_memory_handler([](std::size_t) -> bool { throw Thrown{}; });
+    void* const last = lib::image::take_reserve(1);   // the library's own last 64 KB, which would help
+    Random random(12);
+    lib::XBuffer<Message> buffer(test::LARGE_LIMIT);
+    game::Direct direct;
+    Model model{};
+    for (int i = 0; i != 60; ++i) {
+        const Random each(random());
+        test::change(buffer, *buffer, each);
+        test::change(direct, model, each);
+    }
+    const std::string image = test::borrowed(buffer);
+    int caught = 0;
+    for (int round = 0; round != 60; ++round) {
+        test::gWhere = "round " + std::to_string(round) + ", the handler throws";
+        std::vector<Random> changes;
+        for (int i = 0; i != 30; ++i) {
+            changes.emplace_back(random());
+        }
+        EXPECT(transact(buffer, [&](const Message& unit, lib::XWriter& writer) {
+                   for (const Random& each : changes) {
+                       test::gNoMemory = random() % 3 == 0;
+                       try {
+                           test::change_named(buffer, writer, unit, each);
+                       } catch (const Thrown&) {
+                           ++caught;
+                       }
+                       test::gNoMemory = false;
+                   }
+                   return false;
+               }).code() == XErrc::refused);
+        EXPECT(test::borrowed(buffer) == image);
+        test::verify(buffer, model);
+    }
+    EXPECT_THAT(last != nullptr && caught > 20, std::to_string(caught));
+    lib::image::give_to_heap(last);
+    lib::set_memory_handler(nullptr);
+    test::gWhere.clear();
+}
+
+// ---------------------------------------------------------------- one rule after the other
+
+template <class In, class Unit>
+void fill(In&& in, Unit& unit, std::uint32_t items) {
+    in[unit.items].clear();
+    for (std::uint32_t i = 0; i != items; ++i) {
+        auto& item = in[unit.items].emplace_back();
+        item.id = i;
+        in[item.name] = "item number " + std::to_string(i);
+        in[in[unit.bag][3 * i].name] = "in the bag";
+        in[unit.counts][static_cast<std::int16_t>(i)] = i;
+    }
+}
+template <class Message>
+Model filled(lib::XBuffer<Message>& buffer, std::uint32_t items) {
+    Model model{};
+    fill(game::Direct{}, model, items);
+    fill(buffer, *buffer, items);
+    return model;
+}
+
+// While a transaction is open, all calls for the whole message say `busy`, and reading works.
+template <class Message>
+void inside() {
+    lib::XBuffer<Message> buffer(test::LARGE_LIMIT), other(test::LARGE_LIMIT), empty(test::LARGE_LIMIT);
+    Model model = filled(buffer, 20);
+    const Model other_model = filled(other, 3);
+    const std::string message = test::packed(other);
+    const std::string image = test::borrowed(other);
+    auto incoming = test::Untrusted(test::LARGE_LIMIT).prepare(empty, message.size());
+    REQUIRE(incoming);
+    std::copy_n(reinterpret_cast<const std::byte*>(message.data()), message.size(), incoming.data());
+    const auto first = [](auto&& in, const auto& unit) {
+        in[unit.name] = "changed before the calls";
+        in.write(unit.level) += 1;
+    };
+    EXPECT(transact(buffer, [&](const Message& unit, lib::XWriter& writer) {
+        first(writer, unit);
+        first(test::ModelWriter{}, std::as_const(model));
+        EXPECT(buffer.borrow().status().code() == XErrc::busy);
+        std::string text = "earlier content";
+        EXPECT(buffer.pack(text).code() == XErrc::busy);
+        std::vector<std::byte> bytes(100000);
+        EXPECT(buffer.pack_into(bytes).status().code() == XErrc::busy);
+        EXPECT(transact(buffer, [](const Message&, lib::XWriter&) { return true; }).code() == XErrc::busy);
+        EXPECT(test::Trusted(test::LARGE_LIMIT).load(buffer, image).code() == XErrc::busy);
+        EXPECT(test::Untrusted(test::LARGE_LIMIT).load(buffer, message).code() == XErrc::busy);
+        EXPECT(incoming.commit(buffer).code() == XErrc::busy);
+        EXPECT(test::Trusted(test::LARGE_LIMIT).prepare(buffer, message.size()).status().code() == XErrc::busy);
+        EXPECT(buffer.copy_from(other).code() == XErrc::busy);
+        EXPECT(other.copy_from(buffer).code() == XErrc::busy);
+        EXPECT(buffer.clear().code() == XErrc::busy);
+        EXPECT(buffer.reserve(400).code() == XErrc::busy);
+        EXPECT(buffer.limit() == test::LARGE_LIMIT && buffer.size_bytes() > 0 && buffer.memory_bytes() > 0);
+        EXPECT(test::content_in(buffer) == test::content_of(model));
+        // A record can be copied from here, and from there.
+        writer.copy(unit.items, other, (*std::as_const(other)).items);
+        return true;
+    }));
+    model.items = other_model.items;
+    test::verify(buffer, model);
+    test::verify(other, other_model);
+}
+
+// transact() refuses to make a message larger that is over its limit, and commits what makes it smaller.
+template <class Message>
+void limits() {
+    lib::XBuffer<Message> buffer(4096);
+    Model model = filled(buffer, 100);
+    const std::string before = test::borrowed(buffer);
+    EXPECT(buffer.borrow().status().code() == XErrc::over_limit);
+    EXPECT(transact(buffer, [](const Message& unit, lib::XWriter& writer) {
+               writer[unit.lines].emplace_back("one more line, longer than the record");
+               return true;
+           }).code() == XErrc::over_limit);
+    EXPECT(test::borrowed(buffer) == before);
+    EXPECT(transact(buffer, [](const Message& unit, lib::XWriter& writer) {
+        writer[unit.items].erase(writer[unit.items].begin());
+        writer.write(unit.level) = 4;
+        return true;
+    }));
+    model.items.erase(model.items.begin());
+    model.level = 4;
+    test::verify(buffer, model);
+    EXPECT(test::packed(buffer).size() > buffer.limit());
+}
+
+// Ten entries to a map of 1,000, in front of all others: what moves ten times is saved once, and comes back.
+template <class Message>
+void large_containers() {
+    lib::XBuffer<Message> source(test::LARGE_LIMIT);
+    Model model{};
+    const auto start = [](auto&& in, auto& unit) {
+        for (std::int16_t key = 0; key != 1000; ++key) {
+            in[unit.counts][static_cast<std::int16_t>(key * 10)] = key;
+            in[in[unit.bag][static_cast<std::uint32_t>(key) * 10].name] = "an item with a name";
+            in[unit.steps].push_back(static_cast<std::uint16_t>(key));
+        }
+    };
+    start(source, *source);
+    start(game::Direct{}, model);
+    const auto change = [](auto&& w, const auto& unit, Random& random) {
+        const std::uint32_t number = static_cast<std::uint32_t>(random() % 10000);
+        const std::int16_t key = static_cast<std::int16_t>(number);
+        switch (random() % 6) {
+            case 0:
+                w[unit.counts][key] = key;
+                break;
+            case 1:
+                w[unit.counts].erase(static_cast<std::int16_t>(key / 10 * 10));
+                break;
+            case 2:
+                w[unit.bag][number].id = number;
+                break;
+            case 3:
+                w[unit.bag].erase(number / 10 * 10);
+                break;
+            case 4:
+                w[unit.steps].insert(w[unit.steps].begin() + number / 20, static_cast<std::uint16_t>(key));
+                break;
+            default:
+                test::erase_at(w[unit.steps], number / 20);
+        }
+    };
+    Random random(21);
+    for (const bool room : {true, false}) {
+        if (!room) {
+            EXPECT(test::Trusted(test::LARGE_LIMIT).load(source, test::packed(source)));
+        }
+        for (int round = 0; round != 60; ++round) {
+            test::gWhere = "round " + std::to_string(round) + (room ? "" : ", without room");
+            const bool keep = round % 3 == 0;
+            lib::XBuffer<Message> buffer(test::LARGE_LIMIT);
+            EXPECT(buffer.copy_from(source));
+            const std::string image = test::borrowed(buffer);
+            const Random same(random());
+            Model after = model;
+            EXPECT(transact(buffer, [&](const Message& unit, lib::XWriter& writer) {
+                       Random each = same;
+                       for (int i = 0; i != 30; ++i) {
+                           change(writer, unit, each);
+                       }
+                       return keep;
+                   }).code() == (keep ? XErrc::ok : XErrc::refused));
+            if (keep) {
+                Random each = same;
+                for (int i = 0; i != 30; ++i) {
+                    change(test::ModelWriter{}, std::as_const(after), each);
+                }
+            } else {
+                EXPECT(test::borrowed(buffer) == image);
+            }
+            test::verify(buffer, after);
+        }
+    }
+    test::gWhere.clear();
+}
+
+// Two buffers change together or not at all.
+template <class Message>
+void two_buffers() {
+    lib::XBuffer<Message> player(test::LARGE_LIMIT), city(test::LARGE_LIMIT);
+    Model player_now = filled(player, 40), city_now = filled(city, 9);
+    for (const bool agrees : {false, true}) {
+        XErrc inner = XErrc::ok;
+        const XErrc outer = transact(player, [&](const Message& unit, lib::XWriter& writer) {
+                                writer.write(unit.level) += 1;
+                                inner = transact(city, [&](const Message& place, lib::XWriter& builder) {
+                                            // A record goes over, and comes back with the two transactions.
+                                            auto taken = writer[unit.items].extract(writer[unit.items].begin() + 2);
+                                            builder[place.items].push_back(std::move(taken));
+                                            builder.write(place.weight) = 7;
+                                            return agrees;
+                                        }).code();
+                                return inner == XErrc::ok;
+                            }).code();
+        EXPECT(outer == inner && inner == (agrees ? XErrc::ok : XErrc::refused));
+        if (agrees) {
+            player_now.level += 1;
+            city_now.items.push_back(player_now.items[2]);
+            player_now.items.erase(player_now.items.begin() + 2);
+            city_now.weight = 7;
+        }
+        test::verify(player, player_now);
+        test::verify(city, city_now);
+    }
+}
+
+// An empty buffer has a content like any other.
+template <class Message>
+void empty_buffers() {
+    for (const bool keep : {false, true}) {
+        lib::XBuffer<Message> buffer(test::LARGE_LIMIT);
+        Model model{};
+        EXPECT(transact(buffer, [&](const Message& unit, lib::XWriter& writer) {
+                   EXPECT(unit.level == 0 && writer[unit.items].empty());
+                   writer.write(unit.level) = 3;
+                   writer[unit.name] = "a name for a new object";
+                   return keep;
+               }).code() == (keep ? XErrc::ok : XErrc::refused));
+        if (keep) {
+            model.level = 3;
+            model.name = "a name for a new object";
+        }
+        test::verify(buffer, model);
+    }
+}
+
+template <class Message>
+void all(std::uint64_t seed, int rounds) {
+    inside<Message>();
+    limits<Message>();
+    large_containers<Message>();
+    two_buffers<Message>();
+    empty_buffers<Message>();
+    if (TEST_HEAP) {
+        every_allocation<Message>();
+        a_handler_throws<Message>();
+    }
+    Transactions<Message>(seed).run(rounds);
+}
 
 }  // namespace
 
 int main(int argc, char** argv) {
     const std::uint64_t seed = test::argument(argc, argv, 1, 1);
-    const int rounds = static_cast<int>(test::argument(argc, argv, 2, 3000));
-    Transactions<game::Unit<game::Lib>>(seed).run(rounds);
-    Transactions<game::Unit<game::Marked>>(seed).run(rounds);
-#if TEST_HEAP && !TEST_ON_2X
-    every_allocation<game::Unit<game::Lib>>();
-    every_allocation<game::Unit<game::Marked>>();
-#endif
+    const int rounds = static_cast<int>(test::argument(argc, argv, 2, 1000));
+    all<game::Unit<game::Lib>>(seed, rounds);
+    all<game::Unit<game::Marked>>(seed, rounds);
     return test::finish("test_transactions");
 }

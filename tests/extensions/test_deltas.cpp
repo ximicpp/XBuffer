@@ -6,6 +6,8 @@
 #include "random_transaction.hpp"
 #include "verify.hpp"
 
+#include <xbuffer/ext/delta.hpp>
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -33,10 +35,10 @@ struct Copy {
     Model model{};
 
     XErrc apply(std::string_view frame, std::size_t limit = LIMIT) {
-        const std::string image(test::text_of(buffer.borrow()));
+        const std::string image = test::borrowed(buffer);
         const std::vector<char> exact(frame.begin(), frame.end());   // ASan sees a read behind it
         const XErrc code = receiver.apply(buffer, std::string_view(exact.data(), exact.size()), limit).code();
-        EXPECT(code == XErrc::ok || test::ON_2X || test::text_of(buffer.borrow()) == image);
+        EXPECT(code == XErrc::ok || test::text_of(buffer.borrow()) == image);
         return code;
     }
     void takes(std::string_view frame, const Model& now) {
@@ -58,34 +60,45 @@ std::string next(lib::XDeltaSender<Message>& sender, lib::XBuffer<Message>& buff
     return frame;
 }
 
+// The same change to the message and to its model: f(in, unit).
+template <class Message, class F>
+void both(lib::XBuffer<Message>& buffer, Model& model, F&& f) {
+    f(buffer, *buffer);
+    const game::Direct direct;
+    f(direct, model);
+}
 template <class Message>
 void set(lib::XBuffer<Message>& buffer, Model& model, std::uint32_t items) {
-    const auto fill = [&](auto& unit) {
-        unit.items.clear();
-        unit.notes.clear();
-        unit.name = "a name that is longer than the record";
+    both(buffer, model, [&](auto& in, auto& unit) {
+        in[unit.items].clear();
+        in[unit.notes].clear();
+        in[unit.name] = "a name that is longer than the record";
         for (std::uint32_t i = 0; i != items; ++i) {
-            auto& item = unit.items.emplace_back();
+            auto& item = in[unit.items].emplace_back();
+            const std::string name = "item number " + std::to_string(i);
             item.id = i;
-            item.name = "item number " + std::to_string(i);
-            unit.notes[item.name] = 7;
+            in[item.name] = name;
+            in[unit.notes][name] = 7;
         }
-        unit.steps.resize(items);
-    };
-    EXPECT(buffer.edit(fill));
-    fill(model);
+        in[unit.steps].resize(items);
+    });
 }
 template <class Message>
 void raise(lib::XBuffer<Message>& buffer, Model& model) {
-    EXPECT(buffer.edit([](Message& unit) { unit.level += 1; }));
-    model.level += 1;
+    both(buffer, model, [](auto&, auto& unit) { unit.level += 1; });
 }
 
-// Somebody else writes to a buffer that follows a sender.
+// The program reads a buffer that follows a sender, in every way there is, also in those that could write.
 template <class Message>
-void interfere(Copy<Message>& copy) {
-    EXPECT(copy.buffer.edit([](Message& unit) { unit.weight += 1; }));
-    copy.model.weight += 1;
+void read(Copy<Message>& copy) {
+    EXPECT(copy.buffer->level == copy.model.level);
+    EXPECT(copy.buffer[copy.buffer->items].size() == copy.model.items.size());
+    for (auto& item : copy.buffer[copy.buffer->items]) {
+        EXPECT(copy.buffer[item.name].size() <= 1000000);
+    }
+    EXPECT(test::content_in(copy.buffer) == test::content_of(copy.model));
+    (void)test::packed(copy.buffer);
+    (void)test::borrowed(copy.buffer);
 }
 
 // ---------------------------------------------------------------- everything at random
@@ -127,12 +140,11 @@ private:
             case 4:
             case 5:
             case 6:
-                EXPECT(mBuffer.edit([&](Message& unit) { test::change(unit, random); }));
-                test::change(mModel, random);
+                both(mBuffer, mModel, [&](auto& in, auto& unit) { test::change(in, unit, random); });
                 break;
             case 7: {  // the same content as other bytes
                 const std::string message = test::packed(mBuffer);
-                EXPECT(lib::XReceiver<lib::XLink::untrusted>(LIMIT).load(mBuffer, message));
+                EXPECT(test::Untrusted(LIMIT).load(mBuffer, message));
                 break;
             }
             case 8:
@@ -178,14 +190,15 @@ private:
         }
         EXPECT(run([&](const Message& unit, lib::XWriter& writer) {
                    for (const Random& each : changes) {
-                       test::change_named(unit, writer, each);
+                       test::change_named(mBuffer, writer, unit, each);
                    }
                    return keep;
                }).code() == (keep ? XErrc::ok : XErrc::refused));
         for (const Random& each : changes) {
             test::ModelWriter writer;
+            game::Direct direct;
             if (keep) {
-                test::change_named(std::as_const(mModel), writer, each);
+                test::change_named(direct, writer, std::as_const(mModel), each);
             }
         }
     }
@@ -211,18 +224,20 @@ private:
 
         bool restart = false;
         for (Copy<Message>& copy : mCopies) {
-            if (frame.empty()) {  // 2.x, without a change
-                continue;
-            }
             if (below(12) == 0) {
                 ++mLost;
                 continue;
             }
-            if (below(16) == 0) {
-                interfere(copy);
+            if (below(8) == 0) {
+                read(copy);   // which changes nothing
             }
             if (below(16) == 0) {
-                copy.buffer = std::exchange(copy.buffer, lib::XBuffer<Message>(LIMIT));
+                lib::XBuffer<Message> moved = std::move(copy.buffer);
+                copy.buffer = std::move(moved);
+            }
+            if (below(16) == 0) {   // another content comes in between
+                EXPECT(copy.buffer.copy_from(mSpare));
+                copy.model = mSpareModel;
             }
             const XErrc code = copy.apply(frame);
             if (code == XErrc::ok) {
@@ -271,7 +286,7 @@ void stream() {
     EXPECT(result && result.whole() && !result.empty());
     copy.takes(frame, model);
 
-    // Without a change there is a frame that says so, or none in 2.x.
+    // Without a change there is a frame that says so.
     result = sender.next(buffer, frame);
     EXPECT(result && result.empty() && !result.whole());
     copy.takes(frame, model);
@@ -291,9 +306,7 @@ void stream() {
     EXPECT(result && result.whole() && !result.empty());
     late.takes(frame, sent);
     (void)next(sender, buffer);  // this one is lost
-#if !TEST_ON_2X
     copy.refuses(next(sender, buffer));  // a frame without a change tells it
-#endif
     EXPECT(sender.whole(frame));
     copy.takes(frame, model);
 
@@ -329,8 +342,7 @@ void lost_frames() {
         models.push_back(model);
         raise(buffer, model);
         const Random each(random());
-        EXPECT(buffer.edit([&](Message& unit) { test::change(unit, each); }));
-        test::change(model, each);
+        both(buffer, model, [&](auto& in, auto& unit) { test::change(in, unit, each); });
     }
     for (std::size_t lost = 0; lost + 1 != frames.size(); ++lost) {
         Copy<Message> copy;
@@ -381,7 +393,7 @@ void sizes() {
         test::gWhere = std::to_string(items) + " items";
         set(buffer, model, items);
         copy.takes(next(sender, buffer), model);
-        EXPECT(lib::XReceiver<lib::XLink::untrusted>(LIMIT).load(buffer, test::packed(buffer)));
+        EXPECT(test::Untrusted(LIMIT).load(buffer, test::packed(buffer)));
         copy.takes(next(sender, buffer), model);
         if (items < 100) {
             EXPECT(buffer.clear());
@@ -408,20 +420,16 @@ void small_memory() {
             EXPECT(std::all_of(bytes.begin() + static_cast<std::ptrdiff_t>(room), bytes.end(),
                                [](std::byte b) { return b == std::byte{0x77}; }));
         }
-#if !TEST_ON_2X  // sends first what did not fit
         raise(buffer, model);  // the frame that was not sent takes this along
-#endif
         const lib::XDeltaFrame result = sender.next_into(buffer, bytes);
         EXPECT(result && result.whole() == (i == 0));
         EXPECT(result.size() == bytes.size() || bytes[result.size()] == std::byte{0x77});
         copy.takes(test::text_of(std::span(bytes).first(result.size())), model);
-#if !TEST_ON_2X
         EXPECT(sender.whole_into(std::span(bytes).first(20)).status().code() == XErrc::no_space);
         const lib::XDeltaFrame whole = sender.whole_into(bytes);
         EXPECT(whole && whole.whole());
         Copy<Message> late;
         late.takes(test::text_of(std::span(bytes).first(whole.size())), model);
-#endif
         raise(buffer, model);
     }
     test::gWhere.clear();
@@ -441,7 +449,7 @@ void other_changes() {
         writer.write(unit.level) += 1;
         return true;
     };
-    const auto rename = [](auto& unit) { unit.items[3].name = "another name, with more characters"; };
+    const auto rename = [](auto& in, auto& unit) { in[in[unit.items][3].name] = "another name, with more characters"; };
     for (int order = 0; order != 6; ++order) {
         test::gWhere = "order " + std::to_string(order);
         if (order % 2 != 0) {
@@ -449,11 +457,10 @@ void other_changes() {
             model.level += 1;
         }
         if (order / 2 == 0) {
-            EXPECT(buffer.edit(rename));
-            rename(model);
+            both(buffer, model, rename);
         } else if (order / 2 == 1) {
             EXPECT(lib::transact(buffer, [](const Message& unit, lib::XWriter& writer) {
-                writer.write(unit.items[5].id) = 77;
+                writer[unit.items][5].id = 77;
                 return true;
             }));
             model.items[5].id = 77;
@@ -481,12 +488,12 @@ void other_changes() {
     twin.takes(frame, model);
     copy.takes(frame, model);
 
-    // Whatever writes to the copy does.
+    // What gives the copy another content does.
     lib::XBuffer<Message> other(LIMIT);
     Model other_model{};
     set(other, other_model, 2);
     const std::string message = test::packed(other);
-    for (int way = 0; way != (test::ON_2X ? 1 : 6); ++way) {
+    for (int way = 0; way != 5; ++way) {
         test::gWhere = "way " + std::to_string(way);
         Copy<Message> changed;
         EXPECT(sender.whole(frame));
@@ -494,20 +501,21 @@ void other_changes() {
         lib::XDeltaReceiver<Message> second;
         switch (way) {
             case 0:
-                interfere(changed);
+                EXPECT(transact(changed.buffer, [](const Message& unit, lib::XWriter& writer) {
+                    writer.write(unit.weight) = 8;
+                    return true;
+                }));
+                changed.model.weight = 8;
                 break;
             case 1:
-                EXPECT(changed.buffer.edit([](Message&) {}));  // wrote nothing, but could have
-                break;
-            case 2:
-                EXPECT(lib::XReceiver<lib::XLink::trusted>(LIMIT).load(changed.buffer, message));
+                EXPECT(test::Trusted(LIMIT).load(changed.buffer, message));
                 changed.model = other_model;
                 break;
-            case 3:
+            case 2:
                 EXPECT(changed.buffer.clear());
                 changed.model = {};
                 break;
-            case 4:
+            case 3:
                 EXPECT(changed.buffer.copy_from(other));
                 changed.model = other_model;
                 break;
@@ -530,10 +538,10 @@ void refused_frames() {
     set(buffer, model, 3);
     Copy<Message> copy;
     const std::string first = next(sender, buffer);
-    EXPECT(copy.apply({}) != XErrc::ok || test::ON_2X);
+    EXPECT(copy.apply({}) != XErrc::ok);
     for (std::size_t size = 1; size != first.size(); ++size) {
         const XErrc code = copy.apply(std::string_view(first).substr(0, size));
-        EXPECT_THAT(code == XErrc::damaged || (test::ON_2X && code == XErrc::wrong_type), std::to_string(size));
+        EXPECT_THAT(code == XErrc::damaged, std::to_string(size));
     }
     copy.refuses(first + '\0', XErrc::damaged);
     copy.takes(first, model);
@@ -546,9 +554,7 @@ void refused_frames() {
     }
     test::verify(copy.buffer, small);
     copy.refuses("no frame at all, but long enough for the header of one", XErrc::wrong_type);
-#if !TEST_ON_2X
     copy.refuses(second, XErrc::over_limit, buffer.size_bytes() - 8);
-#endif
     EXPECT(copy.apply(second, buffer.size_bytes()) == XErrc::ok);
     copy.model = model;
     test::verify(copy.buffer, model);
@@ -574,39 +580,126 @@ void refused_frames() {
     }
 }
 
+// Inside a transaction, and what a transaction does to the numbers by which next() and apply() know a buffer again.
 template <class Message>
-void inside_a_scope() {
+void transactions() {
     lib::XBuffer<Message> buffer(LIMIT);
     Model model{};
     lib::XDeltaSender<Message> sender;
     Copy<Message> copy;
-    set(buffer, model, 3);
-    const std::string first = next(sender, buffer);
-    copy.takes(first, model);
-    raise(buffer, model);
+    set(buffer, model, 30);
+    copy.takes(next(sender, buffer), model);
     std::string frame;
-    EXPECT(buffer.edit([&](Message& unit) {
-        EXPECT(sender.next(buffer, frame).status().code() == XErrc::busy);
-        unit.level += 1;
-    }));
-    model.level += 1;
-    frame = next(sender, buffer);
-    EXPECT(copy.buffer.edit([&](Message&) { EXPECT(copy.receiver.apply(copy.buffer, frame, LIMIT).code() == XErrc::busy); }));
-#if !TEST_ON_2X
-    copy.refuses(frame);
-#endif
-    // Two buffers: what one of them does concerns only itself.
-    EXPECT(sender.whole(frame));
-    EXPECT(buffer.edit([&](Message& unit) {
+    const auto empty = [&] {
+        const lib::XDeltaFrame result = sender.next(buffer, frame);
+        EXPECT(result && result.empty());
         copy.takes(frame, model);
-        unit.level += 1;
+    };
+    const auto refused = [&](auto&& change) {
+        EXPECT(sender.transact(buffer, [&](const Message& unit, lib::XWriter& writer) {
+                   change(unit, writer);
+                   EXPECT(sender.next(buffer, frame).status().code() == XErrc::busy);
+                   return false;
+               }).code() == XErrc::refused);
+    };
+    const auto name = [](const Message& unit, lib::XWriter& writer) { writer[unit.name] = "a name that nobody will see"; };
+    const auto by_root = [&](const Message&, lib::XWriter&) { buffer->weight = 99; };
+
+    // A refused one: nobody has changed anything, and the sender compares nothing.
+    refused(name);
+    EXPECT(lib::image::enter_of(lib::image::space_of(buffer)) == lib::image::UNTOUCHED);
+    empty();
+    refused(by_root);
+    EXPECT(lib::image::enter_of(lib::image::space_of(buffer)) == lib::image::UNTOUCHED);
+    empty();
+    // What was changed before it is sent after it.
+    raise(buffer, model);
+    refused(name);
+    copy.takes(next(sender, buffer), model);
+
+    // A committed one that names all it does, and one that also writes through the root: in both cases everything arrives.
+    for (int kind = 0; kind != 6; ++kind) {
+        test::gWhere = "kind " + std::to_string(kind);
+        if (kind / 2 == 1) {   // somebody was there before
+            buffer->id = 5;
+            model.id = 5;
+        }
+        EXPECT(sender.transact(buffer, [&](const Message& unit, lib::XWriter& writer) {
+            writer.write(unit.level) += 1;
+            if (kind % 2 != 0) {
+                buffer->weight += 1;
+            }
+            return true;
+        }));
+        model.level += 1;
+        model.weight += kind % 2;
+        if (kind / 2 == 2) {   // and afterwards
+            buffer->id = 6;
+            model.id = 6;
+        }
+        copy.takes(next(sender, buffer), model);
+        empty();
+    }
+    test::gWhere.clear();
+
+    // On the buffer of a receiver. A refused one is no reason to ask for everything.
+    raise(buffer, model);
+    frame = next(sender, buffer);
+    EXPECT(transact(copy.buffer, [&](const Message& unit, lib::XWriter& writer) {
+               writer.write(unit.level) = 7;
+               EXPECT(copy.receiver.apply(copy.buffer, frame, LIMIT).code() == XErrc::busy);
+               return false;
+           }).code() == XErrc::refused);
+    copy.takes(frame, model);
+
+    // Two buffers: what one of them does concerns only itself.
+    raise(buffer, model);
+    frame = next(sender, buffer);
+    EXPECT(sender.transact(buffer, [&](const Message& unit, lib::XWriter& writer) {
+        copy.takes(frame, model);
+        writer.write(unit.level) += 1;
+        return true;
     }));
     model.level += 1;
     copy.takes(next(sender, buffer), model);
 }
 
-#if !TEST_ON_2X
-#if !TEST_ON_2X
+// The usual life of a copy: it is read between two frames, in every way, and passed on. That never costs a whole frame, also when
+// most of the content goes at once.
+template <class Message>
+void never_whole() {
+    lib::XBuffer<Message> buffer(LIMIT), third(LIMIT);
+    Model model{};
+    lib::XDeltaSender<Message> sender, onward;
+    Copy<Message> copy, last;
+    set(buffer, model, 100);
+    Random random(17);
+    for (int i = 0; i != 100; ++i) {
+        test::gWhere = "frame " + std::to_string(i);
+        std::string frame;
+        const lib::XDeltaFrame result = sender.next(buffer, frame);
+        EXPECT(result && result.whole() == (i == 0));
+        copy.takes(frame, model);
+        read(copy);
+        const lib::XDeltaFrame second = onward.next(copy.buffer, frame);
+        EXPECT(second && second.whole() == (i == 0));
+        last.takes(frame, model);
+        read(last);
+        if (i % 20 == 10) {   // nearly half of the content goes in one frame
+            both(buffer, model, [](auto& in, auto& unit) {
+                auto&& items = in[unit.items];
+                items.erase(items.begin() + 10, items.end());
+            });
+        } else if (i % 20 == 15) {
+            set(buffer, model, 100);
+        } else {
+            const Random each(random());
+            both(buffer, model, [&](auto& in, auto& unit) { test::change(in, unit, each); });
+        }
+    }
+    test::gWhere.clear();
+}
+
 // Two buffers change together or not at all, each with a transaction of its sender: the example in API.md.
 template <class Message>
 void two_buffers() {
@@ -625,15 +718,15 @@ void two_buffers() {
             writer.write(unit.level) += 1;
             inner = city_sender.transact(city, [&](const Message& place, lib::XWriter& builder) {
                 for (int i = 0; i != MORE; ++i) {
-                    builder.append(place.items).id = 4000;
+                    builder[place.items].emplace_back().id = 4000;
                 }
-                builder.write(place.items[7].id) = 70;
+                builder[place.items][7].id = 70;
                 return agrees;
             }).code();
             return inner == XErrc::ok;
         }).code();
     };
-    const auto both = [&] {
+    const auto check = [&] {
         test::verify(player, player_now);
         test::verify(city, city_now);
         player_copy.takes(next(player_sender, player), player_now);
@@ -642,10 +735,10 @@ void two_buffers() {
     for (int round = 0; round != 3; ++round) {
         test::gWhere = "round " + std::to_string(round);
         EXPECT(change(false) == XErrc::refused && inner == XErrc::refused);
-        both();
+        check();
         city.set_limit(city.size_bytes());
         EXPECT(change(true) == XErrc::refused && inner == XErrc::over_limit);
-        both();
+        check();
         city.set_limit(LIMIT);
         EXPECT(change(true) == XErrc::ok && inner == XErrc::ok);
         player_now.level += 1;
@@ -653,11 +746,10 @@ void two_buffers() {
             city_now.items.emplace_back().id = 4000;
         }
         city_now.items[7].id = 70;
-        both();
+        check();
     }
     test::gWhere.clear();
 }
-#endif
 
 // A server without the mark sends to one with it, which sends to players: nothing that was removed goes along.
 void rolling_upgrade() {
@@ -674,8 +766,7 @@ void rolling_upgrade() {
     for (int i = 0; i != 600; ++i) {
         test::gWhere = "step " + std::to_string(i);
         const Random each(random());
-        EXPECT(old.edit([&](Unmarked& unit) { test::change(unit, each); }));
-        test::change(model, each);
+        both(old, model, [&](auto& in, auto& unit) { test::change(in, unit, each); });
         XErrc code = receiver.apply(relay, next(from_old, old), LIMIT).code();
         if (code == XErrc::need_whole) {  // the relay laid the content out again before it sent it
             ++asked;
@@ -693,9 +784,7 @@ void rolling_upgrade() {
     test::gWhere.clear();
     EXPECT(asked < 300);
 }
-#endif
 
-#if TEST_HEAP && !TEST_ON_2X
 // Each allocation fails once: nothing is sent, nothing is applied, and the same call works afterwards.
 template <class Message>
 void no_memory() {
@@ -737,7 +826,6 @@ void no_memory() {
     EXPECT(failed >= 4);
     test::gWhere.clear();
 }
-#endif
 
 template <class Message>
 void all(std::uint64_t seed, int rounds) {
@@ -748,13 +836,12 @@ void all(std::uint64_t seed, int rounds) {
     small_memory<Message>();
     other_changes<Message>();
     refused_frames<Message>();
-    inside_a_scope<Message>();
-#if !TEST_ON_2X
+    transactions<Message>();
+    never_whole<Message>();
     two_buffers<Message>();
-#endif
-#if TEST_HEAP && !TEST_ON_2X
-    no_memory<Message>();
-#endif
+    if (TEST_HEAP) {
+        no_memory<Message>();
+    }
     Link<Message>(seed).run(rounds);
 }
 
@@ -763,13 +850,9 @@ void all(std::uint64_t seed, int rounds) {
 int main(int argc, char** argv) {
     const std::uint64_t seed = test::argument(argc, argv, 1, 1);
     const int rounds = static_cast<int>(test::argument(argc, argv, 2, 3000));
-#if TEST_HEAP
     test::gFill = 0xa5;  // memory that has been used for something else
-#endif
     all<Unmarked>(seed, rounds);
     all<Marked>(seed, rounds);
-#if !TEST_ON_2X
     rolling_upgrade();
-#endif
     return test::finish("test_deltas");
 }
