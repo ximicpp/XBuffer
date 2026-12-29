@@ -373,12 +373,16 @@ void a_change_without_memory_to_save() {
     const checker::Value before = test::content_in(buffer);
     int caught[3] = {};
     for (int change = 0; change != 3; ++change) {
-        for (int saved = 0; saved != 70; ++saved) {
-            test::gWhere = "change " + std::to_string(change) + ", " + std::to_string(saved) + " numbers saved before";
+        for (int at = 0; at != 140; ++at) {
+            const int saved = at / 2;   // entries of 16 bytes, and one of 24 or not: so the memory ends at each multiple of 8
+            test::gWhere = "change " + std::to_string(change) + ", " + std::to_string(at) + " halves saved before";
             const std::string image = test::borrowed(buffer);
             const lib::XStatus status = transact(buffer, [&](const Message& unit, lib::XWriter& writer) {
                 const lib::XConstSpace reading(writer);
                 const std::uint32_t level = unit.level;
+                if (at % 2 != 0) {
+                    writer.write(unit.tags);
+                }
                 for (int i = 0; i != saved; ++i) {
                     writer.write(unit.level) = level;
                 }

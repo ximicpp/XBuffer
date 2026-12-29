@@ -293,7 +293,7 @@ void handles_in_front_of_the_blocks() {
                                         static_cast<const void*>(&item.name), static_cast<const void*>(&item.marks)}) {
         const std::size_t handle = static_cast<std::size_t>(static_cast<const std::byte*>(container) - bytes.bytes().data());
         for (std::size_t at = 0; at != blocks; at += 8) {
-            for (const std::size_t size : {1, 7, 8, 20, 400}) {
+            for (const std::size_t size : {1u, 7u, 8u, 20u, 400u}) {
                 std::string damaged = message;
                 checker::write_handle(damaged, handle, checker::State::exact, at, size);
                 const test::Aligned given(damaged);

@@ -184,8 +184,8 @@ XBUFFER_INLINE bool fit_in_their_blocks(const Space& space, const std::byte* to,
 }
 XBUFFER_INLINE void copy_in_place(Space& space, std::byte* to, const Windows& source, const std::byte* from, const Table& table) {
     std::uint32_t done = 0;
+    will_write(space, to, table.size);
     for (const Slot *slot = table.slots, *const end = slot + table.slot_count; slot != end; ++slot) {
-        will_write(space, to + done, slot->offset - done);
         std::memcpy(to + done, from + done, slot->offset - done);
         done = slot->offset + std::uint32_t{sizeof(Handle)};
         Handle& mine = *object_at<Handle>(to + slot->offset);
@@ -201,7 +201,6 @@ XBUFFER_INLINE void copy_in_place(Space& space, std::byte* to, const Windows& so
             const std::uint32_t capacity = capacity_of(space, mine);
             const std::size_t bytes = static_cast<std::size_t>(bytes_for(contents, capacity, has_room));
             const std::size_t in_front = has_room ? sizeof(Room) : 0;
-            will_write(space, &mine, sizeof(Handle));
             will_write(space, content - in_front, in_front + bytes);
             will_end(space, content, bytes);
             copy_entries(content, parts_of(source, theirs, contents.map), theirs.size, has_room ? capacity : 0, contents.map);
@@ -211,7 +210,6 @@ XBUFFER_INLINE void copy_in_place(Space& space, std::byte* to, const Windows& so
             mine.size = theirs.size;
         }
     }
-    will_write(space, to + done, table.size - done);
     std::memcpy(to + done, from + done, table.size - done);
 }
 XBUFFER_NOINLINE void copy(Space& space, std::byte* to, const Windows& source, const std::byte* from, const Table& table) {

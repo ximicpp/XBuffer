@@ -223,21 +223,23 @@ XErrc inspect_content(XBytes message, const Table& table) noexcept {
 struct Reach {
     const std::byte* message;
     std::uint64_t end;
-    std::uint64_t blocks;       // where the first block can be. In front of it lies nothing that a handle can lead to
-    std::uint64_t sum = 0;      // the bytes of the blocks so far
+    std::uint64_t most;         // so many bytes lie behind the root
+    std::uint32_t first;        // what the handle of the first block there begins with
     bool room = false;          // see Check
+    std::uint64_t sum = 0;      // the bytes of the blocks so far
 };
-// Does the handle lead to a block of this size inside the message?
+// Does the handle lead to a block of this size behind the root? In front of its end `from_there` is larger than a message can be.
 XBUFFER_INLINE bool reach_block(Reach& reach, std::uint64_t word, std::uint64_t bytes) noexcept {
-    const std::uint64_t at = word & 0xffff'fff8;
-    if ((word & 7) != EXACT || bytes == 0 || at < reach.blocks || at + bytes > reach.end) [[unlikely]] {
-        reach.room = (word & 7) == 0 && at < reach.end;
+    const std::uint32_t from_there = static_cast<std::uint32_t>(word) - reach.first;
+    if ((from_there & 7) != 0 || bytes == 0 || from_there + bytes > reach.most) [[unlikely]] {
+        reach.room = (word & 7) == 0 && (word & 0xffff'fff8) < reach.end;
         return false;
     }
     return true;
 }
 XBUFFER_INLINE bool reach_texts(Reach& reach, const std::byte* handle, const std::byte* end, std::size_t stride) noexcept {
     std::uint64_t sum = reach.sum;
+    std::uint32_t states = 0;   // 0 if all are EXACT, and 7 if there is one with room
     for (; handle < end; handle += stride) {
         const std::uint64_t word = load<std::uint64_t>(handle);
         if ((word & 3) == 2) {
@@ -246,14 +248,17 @@ XBUFFER_INLINE bool reach_texts(Reach& reach, const std::byte* handle, const std
             }
         } else if (word != 0) {
             const std::uint64_t bytes = round_up(word >> 32);
+            const std::uint32_t from_there = static_cast<std::uint32_t>(word) - reach.first;
             sum += bytes;
-            if (!reach_block(reach, word, bytes)) {
-                return false;
+            states |= from_there;
+            if (bytes == 0 || from_there + bytes > reach.most) [[unlikely]] {
+                return reach_block(reach, word, bytes);
             }
         }
     }
     reach.sum = sum;
-    return sum <= reach.end;
+    reach.room = (states & 7) == 7;
+    return (states & 7) == 0 && sum <= reach.end;
 }
 // A map of an image: are its keys in their order, and what lies below its values, which can have places?
 template <bool IMAGE>
@@ -305,7 +310,7 @@ XBUFFER_NOINLINE bool reach_values(Reach& reach, const std::byte* value, std::ui
             const std::byte* const content = reach.message + at;
             Room room{size, 0};
             const bool has_room = IMAGE && (word & 7) == 0;
-            if (has_room && at >= reach.blocks + sizeof(Room) && at < reach.end) {
+            if (has_room && at >= reach.first - EXACT + sizeof(Room) && at < reach.end) {
                 room = load<Room>(content - sizeof(Room));
                 reach.sum += sizeof(Room);
                 word |= EXACT;
@@ -335,7 +340,7 @@ XBUFFER_NOINLINE XErrc inspect_reach(XBytes message, const Table& table) noexcep
     if (!may_be_compact(load<Header>(message.data()))) {
         return XErrc::not_compact;
     }
-    Reach reach{message.data(), message.size(), root_end(table)};
+    Reach reach{message.data(), message.size(), message.size() - root_end(table), root_end(table) | EXACT};
     if (reach_values<false>(reach, message.data() + sizeof(Header), 1, table)) {
         return XErrc::ok;
     }
@@ -343,7 +348,7 @@ XBUFFER_NOINLINE XErrc inspect_reach(XBytes message, const Table& table) noexcep
 }
 // A trusted link carries images. In a debug build a receiver goes through them all the same.
 XBUFFER_COLD bool is_sound(XBytes message, const Table& table) noexcept {
-    Reach reach{message.data(), message.size(), root_end(table)};
+    Reach reach{message.data(), message.size(), message.size() - root_end(table), root_end(table) | EXACT};
     return reach_values<true>(reach, message.data() + sizeof(Header), 1, table);
 }
 
