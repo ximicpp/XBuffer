@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -110,6 +111,30 @@ void change_apart() {
     }
 }
 
+// Two buffers with the same change number have the same bytes, or next() would leave out a change. A thread takes many numbers
+// at a time from a counter of the process. All go to that counter twice here, and the numbers around it are compared.
+void change_numbers() {
+    constexpr std::uint32_t AT_A_TIME = 1u << lib::image::NUMBERS_BITS, NEAR = 100;
+    std::vector<std::uint64_t> numbers[THREADS];
+    in_threads([&](int i) {
+        lib::XBuffer<Message> own;
+        for (std::uint32_t n = 0; n != AT_A_TIME + NEAR; ++n) {
+            *own;
+            const std::uint64_t number = lib::image::change_of(lib::image::space_of(own));
+            if (n < NEAR || n >= AT_A_TIME - NEAR) {
+                numbers[i].push_back(number);
+            }
+        }
+    });
+    std::set<std::uint64_t> seen;
+    std::size_t count = 0;
+    for (const auto& each : numbers) {
+        seen.insert(each.begin(), each.end());
+        count += each.size();
+    }
+    EXPECT(count == THREADS * 3 * NEAR && seen.size() == count);
+}
+
 // Changes its buffer when it is destroyed, as a program does that saves its data at the end.
 template <class T>
 class Saver {
@@ -157,6 +182,7 @@ int main() {
     read_together<Marked>();
     change_apart<Message>();
     change_apart<Marked>();
+    change_numbers();
     gFirst.start();
     gSecond.start();
     tFirst.start();
