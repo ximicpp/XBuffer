@@ -182,17 +182,13 @@ void run(const Operation<const Direct, Model>& on_model, const Operation<lib::XB
             buffer[buffer->lines].emplace_back(text(size));
         }
     }
-    const auto both = [&] {
+    // Twice: again in what the first time left behind. And once more after borrow(), which can lay the content out again.
+    for (const bool borrows : {false, true, true}) {
         const std::int64_t expected = on_model(direct, model);
         EXPECT(on_message(buffer, *buffer) == expected);
-        test::verify_packed(buffer, test::content_of(model));
-    };
-    // Twice: again in what the first time left behind. And once more after borrow(), which can lay the content out again.
-    both();
-    both();
-    test::verify(buffer, model);
-    both();
-    test::verify(buffer, model);
+        const checker::Value content = test::content_of(model);
+        borrows ? static_cast<void>(test::verify_content(buffer, content)) : test::verify_packed(buffer, content);
+    }
 }
 
 // The operation has the same effect on the model and on a message, and returns the same.

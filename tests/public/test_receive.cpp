@@ -261,7 +261,8 @@ void rolling_upgrade() {
     for (const std::string& secret : secrets) {
         found += image.find(secret.substr(8)) != std::string::npos;
     }
-    EXPECT_THAT(found != 0, "the image has no removed content, so this tests nothing");
+    // Debug builds write a pattern over what is dead.
+    EXPECT_THAT(found != 0 || XBUFFER_DEBUG, "the image has no removed content, so this tests nothing");
 
     const auto clean = [&](lib::XBuffer<Marked>& buffer) {
         const std::string sent = test::borrowed(buffer);
