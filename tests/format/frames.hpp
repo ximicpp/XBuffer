@@ -39,8 +39,7 @@ inline Result check_fixed(const Message& message, u64 type, std::string_view byt
     }
     // The record follows the rules of one in a compact message, which is this one:
     std::string same(static_cast<std::size_t>(HEADER + round_up(size, 8)), '\0');
-    write(same, 0, u64{'X'} | u64{'B'} << 8 | 1 << 16 | 1 << 24 | same.size() << 32, 8);
-    write(same, 8, type, 8);
+    write_header(same, type, true);
     bytes.substr(FIXED_HEADER).copy(&same[HEADER], size);
     result = check_compact(message, type, same);
     if (result.verdict == Verdict::ok && without_padding(result, same) != same) {
@@ -186,9 +185,6 @@ public:
     DeltaReader(const Message& message, u64 type) : mType(type), mLeast(HEADER + round_up(message.root->size, 8)) {}
 
     const std::string& image() const { return mImage; }
-    // How often each of the masks was used that also say which bytes are inverted.
-    using Uses = std::array<u64, 5>;
-    const Uses& inverting() const { return mInverting; }
 
     // Nothing changes unless the answer is ok.
     Answer apply(std::string_view frame) {
@@ -220,16 +216,12 @@ public:
                 return Answer::damaged;                                                        // [D2]
             }
             image.resize(static_cast<std::size_t>(used));
-            image[0] = 'X';
-            image[1] = 'B';
-            image[2] = 1;
-            image[3] = flags & CLEAN ? 1 : 0;
-            write(image, 4, used, 4);
-            write(image, 8, mType, 8);
+            std::string header(HEADER, '\0');
+            write_header(header, mType, (flags & CLEAN) != 0);
+            write(header, 4, used, 4);
+            image.replace(0, 16, header, 0, 16);
         }
-        const Uses inverting = mInverting;
         if ((blocks && !read_blocks(image)) || !mOk || mAt != frame.size()) {                  // [D4]
-            mInverting = inverting;
             return Answer::damaged;
         }
         mImage = std::move(image);
@@ -299,37 +291,20 @@ private:
                 }
             }
             for (u32 i = 0; i != WORDS; ++i) {
-                read_word(image, start + i * WORD, masks[i]);
+                for (u32 k = 0; k != WORD; ++k) {
+                    if (masks[i] >> k & 1) {
+                        image[start + i * WORD + k] = static_cast<char>(take(1));
+                    }
+                }
             }
         }
         return mOk;
-    }
-
-    void read_word(std::string& image, std::size_t at, u64 mask) {
-        static constexpr u64 INVERTING[][3] = {{0x81, 0x03, 0xfc}, {0x83, 0x07, 0xf8}, {0x90, 0x30, 0xc0}, {0x91, 0x31, 0xc0},
-                                               {0x82, 0x30, 0x0f}};
-        u64 follow = mask, invert = 0;
-        for (std::size_t i = 0; i != std::size(INVERTING); ++i) {
-            if (mask == INVERTING[i][0]) {
-                follow = INVERTING[i][1];
-                invert = INVERTING[i][2];
-                ++mInverting[i];
-            }
-        }
-        for (u32 k = 0; k != WORD; ++k) {
-            if (follow >> k & 1) {
-                image[at + k] = static_cast<char>(take(1));
-            } else if (invert >> k & 1) {
-                image[at + k] = static_cast<char>(~image[at + k]);
-            }
-        }
     }
 
     u64 mType, mLeast;
     std::string mImage;
     bool mStarted = false;
     u64 mStream = 0, mNext = 0;
-    Uses mInverting{};
 
     std::string_view mFrame;  // while a frame is read
     std::size_t mAt = 0;
