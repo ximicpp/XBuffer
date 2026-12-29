@@ -228,6 +228,7 @@ their content at least, half of it at most, from 4 KB on all of it.
 | `borrow()` | more than a quarter is dead, or an eighth that is at least 1 KB; or the message is over its limit and anything is dead |
 | `next()` | more than three quarters are dead, because deltas do not want the bytes to move; or it is over its limit |
 | `tidy()` | more than three quarters are dead. It also joins the pieces. If there is nothing to do it is two comparisons |
+| each of them, in the buffer of a receiver | never. Content that came from `apply()` stays as its sender has laid it out, dense or not, until another call brings new content. Tidying gives a new `base`, so a server that receives deltas and calls `borrow()` between them would need the whole message each time: `borrow()` tidies earlier than the `next()` of the sender |
 
 `pack()` changes nothing, so a program that only packs has to call `tidy()` at the end of each round. Without it 17 KB of
 content took 15.8 MB after a million changes, because dead blocks wait by size and are not merged; with it the bound is that of
@@ -341,11 +342,12 @@ Constant access does not look and stays free for any number of threads.
 | | Whose question | A new one comes from |
 | --- | --- | --- |
 | `change` | a sender: are these the bytes that I have sent? | `next()`, if somebody has come in since the last one; and everything in the next row, but see `copy_from()` below |
-| `base` | a receiver: is this still the image that my frames change? | every call that writes the content or lays it out anew: `load()`, `commit()`, `clear()`, `copy_from()`, `apply()`, a tidying, a join, a transaction that is committed |
+| `base` | a receiver: is this still the image that my frames change? | every call that writes the content or lays it out anew: `load()`, `commit()`, `clear()`, `copy_from()`, `apply()`, a tidying, a transaction that is committed. Not joining pieces, which changes no byte of the image |
 
 - `change` means what the number of [`rewrite/core`](API.md#change-numbers) means, the same number, the same bytes, as long as
   the note "nobody has come in" is there. `copy_from()` copies the number and the note if there is one. Otherwise the copy gets
-  a number of its own. Moving a buffer takes both numbers along.
+  a number of its own. It copies `base` and that the content is a receiver's whenever it copies the image as it is, so an
+  `XDeltaReceiver` can be copied together with its buffer. Moving a buffer takes everything along.
 - `next()` of an object that nobody has touched takes 20 ns and not the microsecond of comparing 6.5 KB. Taking a root that is
   not constant counts, whether something is written or not, so what only reads should do it through a constant buffer.
 - Coming in is no reason for `apply()` to ask for the whole message, or a client in C# that reads between two frames would never
@@ -558,7 +560,7 @@ takes 1.3 times as long. Public numbers come from an Apple M4 only.
 | Damaged messages | every bit of a message turned, random bytes, all under AddressSanitizer and UndefinedBehaviorSanitizer |
 | Every call in every state | the table in section 5, for C++ and C# |
 | Mistakes of a program | each one that section 5 names ends a debug build; with AddressSanitizer at its line |
-| What the review found | its small programs, now as tests: dropped records, a server that only packs, a trade between two messages, moved buffers, a write after its list grew, a transaction over a field behind the first 64 bytes, C++ called inside a transaction of C#, a receiver whose content is read between two frames, an `XTaken` that outlives a tidying |
+| What the review found | its small programs, now as tests: dropped records, a server that only packs, a trade between two messages, moved buffers, a write after its list grew, a transaction over a field behind the first 64 bytes, C++ called inside a transaction of C#, a receiver whose content is read between two frames, one that borrows between two frames, an `XTaken` that outlives a tidying |
 | Transactions | a random one that is refused leaves every byte as it was; with content, pieces and chains in every state |
 | C# and Python | the random changes of the C++ tests with the same numbers give the same compact message |
 | One message, two languages | C# and C++ take turns at random changes, also in the middle of each other's, against one model. The tests of `feature/csharp-shared-memory` (`test_share.cpp`, `Shared.cs`) are the start |
