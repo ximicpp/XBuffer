@@ -149,6 +149,9 @@ private:
     static constexpr const image::Contents& contents() noexcept { return image::CONTENTS_OF<XVector<T>>; }
     std::uint32_t index_of(const T* at) const noexcept;
     T& push(const T& value) const;
+    XBUFFER_INLINE void* open_gap(std::uint32_t index) const {
+        return image::open_gap(mSpace, *mHandle, contents(), index) - sizeof(T);
+    }
     template <class I, class S>
     void append_each(I first, S last) const;
 
@@ -284,7 +287,7 @@ XBUFFER_INLINE void XVectorAccess<T>::pop_back() const noexcept {
 }
 template <class T>
 inline T* XVectorAccess<T>::emplace(const T* at) const {
-    return image::object_at<T>(image::insert(mSpace, *mHandle, contents(), index_of(at), 1, nullptr));
+    return ::new (open_gap(index_of(at))) T{};
 }
 template <class T>
 template <class A>
@@ -296,7 +299,7 @@ inline T* XVectorAccess<T>::insert(const T* at, A&& value) const {
         return data() + index;
     } else {
         const T made = image::made_from<T>(std::forward<A>(value));
-        return image::object_at<T>(image::insert(mSpace, *mHandle, contents(), index, 1, &made));
+        return ::new (open_gap(index)) T(made);
     }
 }
 template <class T>

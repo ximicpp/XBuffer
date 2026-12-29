@@ -21,7 +21,7 @@
 // Moving or destroying the buffer there ends the program.
 #pragma once
 
-#include <xbuffer/content.hpp>
+#include <xbuffer/config.hpp>
 #if XBUFFER_DEBUG
 #include <xbuffer/debug.hpp>
 #endif
@@ -31,6 +31,7 @@
 #include <xbuffer/space.hpp>
 #include <xbuffer/status.hpp>
 #include <xbuffer/type.hpp>
+#include <xbuffer/values.hpp>
 
 #include <cstddef>
 #include <cstdint>

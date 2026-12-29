@@ -643,7 +643,7 @@ containers on this branch (`type`, `config`, `status`, `memory`, `layout`, `keys
 - Done: `tests/public` for buffers, containers, maps, receiving and damaged messages passes; every cell within its limit or
   decided; at most 7,000 lines, 800 in a file. The prototype is removed.
 - Built so far: everything but the last cells of section 11, and about 200 lines are too many. `space.hpp` has the control block, `blocks.hpp` the pieces and the
-  chains. `content.hpp`, `entries.hpp` and `message.hpp` are what C# and Python call too, with `walk.hpp` for the walks along the
+  chains. `content.hpp`, `entries.hpp`, `values.hpp` and `message.hpp` are what C# and Python call too, with `walk.hpp` for the walks along the
   tables, `search.hpp` for keys and `check.hpp` for messages that are not trusted. `pack.hpp` is the same walk made for each type.
   `debug.hpp` is the ledger: only debug builds of the C++ interface start one, and every build works with it. `string`, `vector`,
   `map`, `optional`, `buffer` and `receiver.hpp` are the interface; [calls.cpp](../tests/api/calls.cpp) uses all of it.

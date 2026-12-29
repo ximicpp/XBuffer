@@ -1,9 +1,9 @@
 // XString: a text of a record, and XStringAccess, which changes it: message[hero.name] = "Ada".
 #pragma once
 
-#include <xbuffer/content.hpp>
 #include <xbuffer/format.hpp>
 #include <xbuffer/space.hpp>
+#include <xbuffer/values.hpp>
 #include <xbuffer/walk.hpp>
 
 #include <compare>

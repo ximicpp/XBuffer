@@ -1,10 +1,10 @@
 // XOptional: a value that may be missing, stored in place. A missing value is all zeros.
 #pragma once
 
-#include <xbuffer/content.hpp>
 #include <xbuffer/format.hpp>
 #include <xbuffer/space.hpp>
 #include <xbuffer/string.hpp>
+#include <xbuffer/values.hpp>
 
 #include <cstddef>
 #include <cstdint>
