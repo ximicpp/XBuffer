@@ -2,8 +2,8 @@
 """The strategy game server of bench/slg, against 2.x and against other libraries.
 
     server.py BASE verify     every format ends in the same state of the game
-    server.py BASE score      the 15 cells below: XBuffer has to win all of them against its rivals, and may take little
-                              more than 2.x in any
+    server.py BASE score      the 15 cells below against its rivals and against 2.x, with the limits in limits.toml: XBuffer
+                              has to win all but one of them against its rivals, and may take little more than 2.x in any
     server.py BASE memory     what the whole run takes as one process, with glibc and with jemalloc
 
 BASE is a checkout of 2.x as for compare.py. With --core TREE, a checkout of v3/native, that version takes part too and is
@@ -25,7 +25,6 @@ import cost
 
 SLG = compare.ROOT / "bench" / "slg"
 LIMITS = compare.LIMITS["server"]
-WIN = 0.95  # of the time of the fastest rival
 RIVALS = ("zpp_bits", "cista_unchecked")
 SOURCES = {  # v4.7.6 and v0.16
     "zpp_bits": ("https://github.com/eyalz800/zpp_bits", "4a57ecd68a481c2cd6e7ee94aaf83282a735fded"),
@@ -155,7 +154,7 @@ def score(options, report):
         ratios = {name: ratio(runs[NEW], runs[name], keys) for name in contenders[1:]}
         rival = max(RIVALS, key=ratios.get)
         judged = cell in CELLS
-        limits = {rival: WIN,
+        limits = {rival: compare.limit(cell, LIMITS["rivals"]),
                   BASE if cell in UNMARKED_CELLS else CLEARING: compare.limit(cell, LIMITS["time"])}
         report.row(cell, rival.split("_")[0], *(text for name, limit in limits.items()
                                                 for text in (f"{ratios[name]:.2f}", f"{limit:.2f}" if judged else "-")),

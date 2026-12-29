@@ -90,8 +90,8 @@ lines_of_a_file = 800
 [shared]
 ratio = 1.20
 
-# For server.py: each of its 15 cells against 2.x, beside the win against the other libraries that it asks for;
-# then the whole server as one process, against the most frugal of the other libraries, and its page tables.
+# For server.py: the whole server as one process, against the most frugal of the other libraries, and its page tables; then each
+# of its 15 cells against 2.x, and against the faster of the other libraries.
 [server]
 memory = 1.10
 page_tables = 0.01
@@ -99,4 +99,16 @@ page_tables = 0.01
 # What a player's client does with a change of what it sees: 1.10 is some tens of nanoseconds.
 "UPW.recv" = 1.10
 "UCW.recv" = 1.10
+# The owner has raised these on 2026-12-29, after what could be done about them: DESIGN.md, section 9. In A, B and S borrow()
+# tidies what 2.x tidies at the end of an edit(), where no clock runs.
+"A" = 1.25
+"B" = 1.25
+"S" = 1.15
+"SD" = 1.15
+"LD.send" = 1.15
+"UP.send" = 1.15
+"UL.recv" = 1.20
 "*" = 1.05
+[server.rivals]
+"UL.recv" = inf   # some 5 ns of 40; the owner does not ask for a win here
+"*" = 0.95
