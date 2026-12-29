@@ -1,224 +1,320 @@
-// change_named(): one random operation of a transaction on a game::Unit, with declarations as fine as they can be: single
-// fields, single elements, keys. ModelWriter does for the model what XWriter does for the message.
+// change_named(): one random operation of a transaction on a game::Unit, with names as fine as they can be: single fields,
+// single elements, keys. ModelWriter does for the model what XWriter does for the message.
 #pragma once
 
 #include "random_change.hpp"
 
 #include <cstddef>
 #include <cstdint>
-#include <map>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace test {
 
-// XWriter for the model.
 class ModelWriter {
 public:
     template <class T>
-    T& write(const T& value) {
+    T& write(const T& value) const {
         return const_cast<T&>(value);
     }
     template <class T>
-    T& append(const std::vector<T>& vector) {
-        return write(vector).emplace_back();
+    T& operator[](const T& field) const {
+        return const_cast<T&>(field);
     }
     template <class T>
-    T& insert(const std::vector<T>& vector, typename std::vector<T>::const_iterator at) {
-        return *write(vector).emplace(at);
-    }
-    template <class T>
-    void erase(const std::vector<T>& vector, typename std::vector<T>::const_iterator at) {
-        write(vector).erase(at);
-    }
-    template <class T, class P>
-    std::size_t erase_if(const std::vector<T>& vector, P predicate) {
-        return std::erase_if(write(vector), predicate);
-    }
-    template <class K, class V>
-    V& entry(const std::map<K, V>& map, const K& key) {
-        return write(map)[key];
-    }
-    template <class K, class V>
-    bool erase(const std::map<K, V>& map, const K& key) {
-        return write(map).erase(key) != 0;
+    void copy(const T& to, const ModelWriter&, const T& from) const {
+        T made(from);
+        write(to) = std::move(made);
     }
 };
 
-// One change with its declarations. Called with the same generator for the model and for the message; returns what the writer
-// returned.
-template <class U, class W>
-std::size_t change_named(const U& u, W& w, Random random) {
+// The content without a word to the transaction: what C++ writes there is seen all the same, because the buffer notices that
+// somebody comes in.
+template <class U>
+U& come_in(game::Direct&, const U& unit) {
+    return const_cast<U&>(unit);
+}
+template <class U>
+U& come_in(lib::XBuffer<U>& buffer, const U&) {
+    return *buffer;
+}
+
+inline constexpr std::size_t NAMED_CHANGES = 52;
+
+// Called with the same generator for the model and for the message; returns what the writer returned. `in` is the buffer or a
+// game::Direct.
+template <class In, class W, class U>
+std::size_t change_named(In& in, W& w, const U& u, Random random) {
     const auto below = [&](std::size_t n) { return static_cast<std::size_t>(random() % n); };
     const auto text = [&] { return random_text(random); };
-    const auto at = [&](const auto& list) { return list.begin() + static_cast<std::ptrdiff_t>(below(list.size())); };
-    const auto pick = [&](const auto& list) -> const auto& { return list[below(list.size())]; };
+    const auto pick = [&](const auto& list) -> const auto& { return *position(list, below(list.size())); };   // names nothing
     const auto fill = [&](auto& item) {
         item.id = static_cast<std::uint32_t>(random());
-        item.name = text();
-        item.marks.resize(below(5));
+        w[item.name] = text();
+        w[item.marks].resize(below(5));
         item.price = 5;
     };
+    auto&& items = w[u.items];
+    auto&& steps = w[u.steps];
     const std::uint32_t key = static_cast<std::uint32_t>(below(30));
     const std::int16_t small_key = static_cast<std::int16_t>(static_cast<int>(below(40)) - 20);
     std::string word = "n" + std::to_string(below(20));   // one draw in each statement: the same change with every compiler
     word += below(3) == 0 ? " with a longer name" : "";
-    switch (below(38)) {
+    switch (below(NAMED_CHANGES)) {
         case 0:
             w.write(u.level) += 1;
             w.write(u.weight) = 1.5;
             break;
         case 1:
-            w.write(u.name) = text();
+            w[u.name] = text();
             break;
         case 2:
-            w.write(u.name).append(text());
+            w[u.name].append(text());
             break;
         case 3:
         case 4:
-            fill(w.append(u.items));
+            fill(items.emplace_back());
             break;
         case 5:
-            if (!u.items.empty()) {
-                fill(w.insert(u.items, at(u.items)));
-            } else {
-                fill(w.insert(u.items, u.items.end()));
-            }
+            fill(test::emplace_at(items, below(items.size() + 1)));
             break;
         case 6:
         case 7:
-            if (!u.items.empty()) {
-                w.erase(u.items, at(u.items));
+            if (!items.empty()) {
+                test::erase_at(items, below(items.size()));
             }
             break;
         case 8:
-            w.erase_if(u.items, [](const auto& item) { return item.id % 3 == 0; });
-            break;
+            return test::remove_if(items, [](const auto& item) { return item.id % 3 == 0; });
         case 9:
-            if (!u.items.empty()) {
-                w.write(pick(u.items).id) += 1;
-                w.write(pick(u.items).rank) = game::Rank::captain;
+            if (!items.empty()) {
+                w.write(pick(items).id) += 1;
+                w.write(pick(items).rank) = game::Rank::captain;
             }
             break;
         case 10:
-            if (!u.items.empty()) {
-                w.write(pick(u.items).name) = text();
+            if (!items.empty()) {
+                w[pick(items).name] = text();
             }
             break;
         case 11:
-            if (!u.items.empty()) {
-                const auto& marks = pick(u.items).marks;
+            if (!items.empty()) {
+                auto&& marks = w[pick(items).marks];
                 for (std::size_t n = below(20); n != 0; --n) {
-                    w.append(marks) = static_cast<std::uint32_t>(n);
+                    marks.push_back(static_cast<std::uint32_t>(n));
                 }
             }
             break;
         case 12:
-            if (!u.items.empty()) {
-                auto& marks = w.write(pick(u.items).marks);
+            if (!items.empty()) {
+                auto&& marks = w[pick(items).marks];
                 marks.push_back(1);
                 marks.resize(below(9));
+                marks.insert(marks.begin(), 5u);
             }
             break;
         case 13:
-            if (!u.items.empty()) {
-                fill(w.write(pick(u.items)));
+            if (!items.empty()) {
+                fill(w.write(pick(items)));
+                fill(items[below(items.size())]);
             }
             break;
         case 14:
         case 15:
-            fill(w.entry(u.bag, key));
+            fill(w[u.bag][key]);
             break;
         case 16:
         case 17:
-            return w.erase(u.bag, key);
+            return w[u.bag].erase(key);
         case 18:
-            w.entry(u.notes, word) += 1;
+            w[u.notes][word] += 1;
             break;
         case 19:
-            return w.erase(u.notes, word);
+            return w[u.notes].erase(word);
         case 20:
-            w.entry(u.counts, small_key) = static_cast<std::int64_t>(random());
+            w[u.counts][small_key] = static_cast<std::int64_t>(random());
             break;
         case 21:
-            return w.erase(u.counts, small_key);
+            return w[u.counts].erase(small_key);
         case 22:
             for (std::size_t n = below(30); n != 0; --n) {
-                w.append(u.steps) = static_cast<std::uint16_t>(n);
+                steps.push_back(static_cast<std::uint16_t>(n));
             }
             break;
         case 23:
-            if (!u.steps.empty()) {
-                w.write(pick(u.steps)) = 4;
-                w.erase(u.steps, at(u.steps));
-                w.insert(u.steps, u.steps.begin()) = 9;
+            if (!steps.empty()) {
+                steps[below(steps.size())] = 4;
+                test::erase_at(steps, below(steps.size()));
+                steps.insert(steps.begin(), std::uint16_t{9});
+                steps.pop_back();
             }
             break;
         case 24:
-            w.write(u.steps).resize(below(200));
+            steps.resize(below(200));
             break;
         case 25:
-            w.append(u.lines) = text();
+            w[u.lines].emplace_back(text());
             break;
         case 26:
-            if (!u.lines.empty()) {
-                w.write(pick(u.lines)) = text();
-                w.erase(u.lines, at(u.lines));
+            if (auto&& lines = w[u.lines]; !lines.empty()) {
+                w[pick(lines)] = text();
+                test::erase_at(lines, below(lines.size()));
             }
             break;
         case 27:
-            w.append(u.rows).resize(below(30));
-            w.append(pick(u.rows)) = 7;
+            w[w[u.rows].emplace_back()].resize(below(30));
+            w[pick(w[u.rows])].push_back(7);
             break;
         case 28:
-            w.write(u.title).emplace() = text();
+            w[u.title] = text();
             break;
         case 29:
-            w.write(u.title).reset();
+            w[u.title].reset();
             w.write(u.place).emplace().x = 3;
             break;
         case 30:
-            w.write(pick(u.tags)) = text();
+            w[pick(u.tags)] = text();
             break;
         case 31:
-            if (const auto found = u.bag.find(key); found != u.bag.end()) {
-                w.write(found->second.name) = text();
-                w.append(found->second.marks) = 8;
+            if (const auto found = w[u.bag].find(key); found != w[u.bag].end()) {
+                w[found->second.name] = text();
+                w[found->second.marks].push_back(8);
             }
             break;
         case 32:
             if (below(4) == 0) {
-                w.write(u.items).clear();
+                items.clear();
             }
             break;
         case 33: {
             const Random same(random());
-            change(w.write(u), same);  // everything named at once
+            change(in, w.write(u), same);   // everything is named at once
             break;
         }
         case 34:
-            if (u.items.size() > 1) {
-                w.write(u.items.front()) = u.items.back();
+            if (items.size() > 1) {
+                w.copy(pick(items), w, pick(items));
             }
             break;
         case 35:
-            if (!u.lines.empty()) {
-                w.write(u.name) = u.lines[0];
-                w.write(u.lines[0]) = u.tags[1];
+            if (auto&& lines = w[u.lines]; !lines.empty()) {
+                w[u.name] = w[pick(lines)];
+                w[pick(lines)] = w[u.tags[1]];
             }
             break;
         case 36: {
-            // Content that this transaction added needs no declaration of its own.
-            auto& item = w.append(u.items);
+            // Content that this transaction added needs no name of its own.
+            auto& item = items.emplace_back();
             for (std::uint32_t n = 0; n != 5; ++n) {
-                item.marks.push_back(n);
-                item.name.append("more ");
+                in[item.marks].push_back(n);
+                in[item.name].append("more ");
             }
-            item.marks.erase(item.marks.begin());
+            in[item.marks].erase(in[item.marks].begin());
+            item.rank = game::Rank::soldier;
             break;
         }
+        case 37:
+            w[u.bag].clear();
+            break;
+        case 38:
+            if (below(3) == 0) {
+                const Random same(random());
+                change(in, come_in(in, u), same);   // nothing is named
+                w.write(u.team) = 5;
+            }
+            break;
+        case 39:
+            if (!items.empty()) {
+                auto taken = test::extract(items, below(items.size()));
+                if constexpr (requires { taken->id; }) {
+                    taken->id += 1;
+                } else {
+                    taken.id += 1;
+                }
+                if (below(3) != 0) {
+                    const std::size_t at = below(items.size() + 1);
+                    items.insert(position(items, at), std::move(taken));
+                }
+            }
+            break;
+        case 40:
+            if (!items.empty()) {
+                auto& first = items[below(items.size())];
+                std::swap(first, items[below(items.size())]);
+            }
+            break;
+        case 41:
+            steps.reserve(below(600));
+            break;
+        case 42:
+            if (auto&& title = w[u.title]; title.has_value()) {
+                w[*title].append(text());
+            }
+            break;
+        case 43:
+            if (below(3) == 0) {
+                // Containers that the program empties with a number: what they had is dropped, and counted.
+                w.write(u.lines) = {};
+                w.write(u.counts) = {};
+            }
+            break;
+        case 44:
+            in.copy(w.write(u.bag), in, u.bag);
+            break;
+        case 45: {
+            const std::vector<std::uint16_t> more(below(600), static_cast<std::uint16_t>(random()));
+            below(2) != 0 ? test::append(steps, more) : test::assign(steps, more);
+            break;
+        }
+        case 46: {
+            const std::vector<int> others(below(20), 3);   // of another type, so they come one by one
+            below(2) != 0 ? test::append(steps, others) : test::assign(steps, others);
+            test::insert(steps, below(steps.size() + 1), others);
+            break;
+        }
+        case 47:
+            if (steps.size() < 4000) {
+                below(3) != 0 ? test::append(steps, steps) : test::assign(steps, steps);
+            }
+            break;
+        case 48: {
+            std::vector<std::string> more(below(4));
+            for (std::string& line : more) {
+                line = text();
+            }
+            auto&& lines = w[u.lines];
+            below(3) != 0 ? test::insert(lines, below(lines.size() + 1), more) : test::assign(lines, more);
+            if (!lines.empty()) {
+                lines.emplace_back(w[pick(lines)]);
+            }
+            break;
+        }
+        case 49:
+            if (const std::string_view name = w[u.name]; name.size() > 2 && name.size() < 2000) {
+                const std::string half(name.substr(name.size() / 2));
+                w[u.name].assign(name.substr(below(3)));
+                w[u.name].append(w[u.name]);
+                if (below(4) == 0) {
+                    w[u.name].clear();
+                    w[u.name] = half;
+                }
+            }
+            break;
+        case 50:
+            if (auto&& notes = w[u.notes]; notes.begin() != notes.end()) {
+                if constexpr (requires { notes.reserve(1); }) {
+                    notes.reserve(word.size() * 3);
+                }
+                notes.erase(notes.begin());
+            }
+            break;
         default:
-            w.write(u.bag).clear();
+            if (!items.empty()) {
+                items.back().price.reset();
+                items.front().name = {};
+            }
     }
     return 0;
 }

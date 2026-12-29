@@ -22,6 +22,13 @@
 
 namespace xbuffer {
 
+namespace image {
+// Elements that one call can copy.
+template <class T, class I, class S>
+inline constexpr bool IS_ARRAY_OF = std::contiguous_iterator<I> && std::sized_sentinel_for<S, I> &&
+                                    std::is_same_v<std::iter_value_t<I>, T> && std::is_trivially_copyable_v<T>;
+}  // namespace image
+
 // A handle, see XString: it cannot be copied, and moving it takes the elements along, within one message.
 template <class T>
 class XVector {
@@ -141,9 +148,6 @@ private:
 
     static constexpr const image::Contents& contents() noexcept { return image::CONTENTS_OF<XVector<T>>; }
     std::uint32_t index_of(const T* at) const noexcept;
-    template <class I, class S>
-    static constexpr bool IS_ARRAY = std::contiguous_iterator<I> && std::sized_sentinel_for<S, I> &&
-                                     std::is_same_v<std::iter_value_t<I>, T> && std::is_trivially_copyable_v<T>;
     template <class I, class S>
     void append_each(I first, S last) const;
 
@@ -350,7 +354,7 @@ template <std::input_iterator I, std::sentinel_for<I> S>
     requires image::Takes<T, std::iter_reference_t<I>>
 T* XVectorAccess<T>::insert(const T* at, I first, S last) const {
     const std::uint32_t index = index_of(at);
-    if constexpr (IS_ARRAY<I, S>) {
+    if constexpr (image::IS_ARRAY_OF<T, I, S>) {
         const std::uint64_t count = static_cast<std::uint64_t>(last - first);
         if (count > image::MAX_USED) {
             image::fail_too_large();
@@ -369,7 +373,7 @@ template <class T>
 template <std::ranges::input_range R>
     requires image::Takes<T, std::ranges::range_reference_t<R>>
 void XVectorAccess<T>::assign(R&& elements) const {
-    if constexpr (IS_ARRAY<std::ranges::iterator_t<R>, std::ranges::sentinel_t<R>>) {
+    if constexpr (image::IS_ARRAY_OF<T, std::ranges::iterator_t<R>, std::ranges::sentinel_t<R>>) {
         image::assign(mSpace, *mHandle, contents(), std::ranges::data(elements), std::ranges::size(elements));
     } else {
         const std::uint32_t before = mHandle->size;

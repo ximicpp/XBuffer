@@ -34,6 +34,13 @@ inline bool append(Object<model::Player>& object, std::uint32_t i, std::uint32_t
         return true;
     }));
 }
+inline bool exchange(Object<model::Player>& object, std::uint32_t i, std::uint32_t heroes) {   // an entry of a map goes and comes
+    return bool(object.buffer().transact([&](auto p) {
+        p.items().erase(i % heroes);
+        p.items()[i % heroes] = i;
+        return true;
+    }));
+}
 
 class Sender {
 public:

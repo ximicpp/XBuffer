@@ -6,6 +6,7 @@
 #include <xbuffer/ext/transact.hpp>
 #include <xbuffer/xbuffer.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <optional>
@@ -39,7 +40,7 @@ struct Player {
     XVector<Hero> heroes;
     XMap<std::uint32_t, std::int64_t> items;
     std::int32_t vip_level;  // since version 2
-    XSpare<12> spare{};
+    XSpare<16> spare{};
 };
 
 enum class Building : std::uint32_t { town_hall = 1, farm = 2, barracks = 3 };
@@ -51,7 +52,7 @@ struct City {
     std::int32_t y;
     std::int32_t level;
     XMap<Building, std::int32_t> buildings;
-    XSpare<16> spare{};
+    XSpare<12> spare{};
 };
 
 struct Alliance {
@@ -60,7 +61,7 @@ struct Alliance {
     XString name;
     XVector<std::uint64_t> members;
     XString notice;
-    XSpare<12> spare{};
+    XSpare<16> spare{};
 };
 
 enum class CommandKind : std::uint32_t { collect = 1, upgrade_building = 2, rename = 3, join_alliance = 4 };
@@ -71,7 +72,7 @@ struct Command {
     std::uint32_t target;
     std::int64_t arg;
     XString text;
-    XSpare<12> spare{};
+    XSpare<16> spare{};
 };
 
 struct BuildingConfig {
@@ -101,7 +102,7 @@ struct Player {
     XString name;
     XVector<game::Hero> heroes;
     XMap<std::uint32_t, std::int64_t> items;
-    XSpare<16> spare{};
+    XSpare<20> spare{};
 };
 
 }  // namespace game_v1
@@ -150,63 +151,60 @@ struct OwnedPlayer {
 };
 
 bool create(OwnedPlayer& e, std::uint64_t id, std::string_view name) {
-    const XStatus player = e.player.edit([&](Player& p) {
-        p.player_id = p.city_id = id;
-        p.level = 1;
-        p.gold = 300;
-        p.food = 500;
-        p.name = name;
-        for (std::uint32_t hero = 1; hero <= 3; ++hero) {
-            game::Hero& h = p.heroes.emplace_back();
-            h.id = hero;
-            h.level = h.star = 1;
-        }
-        p.items[100u] = 5;
-    });
-    const XStatus city = e.city.edit([&](City& c) {
-        c.city_id = c.owner_id = id;
-        c.level = 1;
-        c.buildings[Building::town_hall] = 1;
-    });
-    return player && city;
+    Player& p = *e.player;
+    p.player_id = p.city_id = id;
+    p.level = 1;
+    p.gold = 300;
+    p.food = 500;
+    e.player[p.name] = name;
+    for (std::uint32_t hero = 1; hero <= 3; ++hero) {
+        game::Hero& h = e.player[p.heroes].emplace_back();
+        h.id = hero;
+        h.level = h.star = 1;
+    }
+    e.player[p.items][100] = 5;
+
+    City& c = *e.city;
+    c.city_id = c.owner_id = id;
+    c.level = 1;
+    e.city[c.buildings][Building::town_hall] = 1;
+    return e.player.tidy() && e.city.tidy();   // both within their limits?
 }
 
 void collect(OwnedPlayer& e) {
-    const std::int32_t farm = e.city.read([](const City& c) {
-        const auto found = c.buildings.find(Building::farm);
-        return found == c.buildings.end() ? 0 : found->second;
-    });
-    const XStatus status = e.player.edit([&](Player& p) {
-        p.food += 100 * (farm + 1);
-        p.items[7u] += 1;
-    });
-    e.dirty = e.dirty || status.applied();
+    const XBuffer<City>& city = e.city;   // constant: the city stays untouched, and its next delta costs nothing
+    const XMapView buildings = city[city->buildings];
+    const auto farm = buildings.find(Building::farm);
+    e.player->food += 100 * (farm == buildings.end() ? 1 : farm->second + 1);
+    e.player[e.player->items][7] += 1;
+    e.dirty = true;
 }
 
 // Two buffers: the change that can fail is a transaction and comes first, the one that cannot fail follows.
 bool upgrade(OwnedPlayer& e, Building building, std::int64_t cost) {
-    if (e.player.read([](const Player& p) { return p.gold; }) < cost) {
+    if (std::as_const(e.player)->gold < cost) {
         return false;
     }
     const XStatus built = e.city_stream.transact(e.city, [&](const City& c, XWriter& w) {
-        std::int32_t& level = w.entry(c.buildings, building);
+        std::int32_t& level = w[c.buildings][building];
         ++level;
         return level <= 30;
     });
     if (!built) {
         return false;
     }
-    e.dirty = e.player.edit([&](Player& p) { p.gold -= cost; }).applied();
+    e.player->gold -= cost;
+    e.dirty = true;
     return true;
 }
 
 bool rename(OwnedPlayer& e, std::string_view name) {
     const XStatus status = transact(e.player, [&](const Player& p, XWriter& w) {
-        if (p.gold < 50 || p.name == name) {
+        if (p.gold < 50 || w[p.name] == name) {
             return false;
         }
         w.write(p.gold) -= 50;
-        w.write(p.name) = name;
+        w[p.name] = name;
         return true;
     });
     return bool(status);
@@ -226,7 +224,7 @@ bool on_command(OwnedPlayer& e, std::string_view body) {
     case game::CommandKind::upgrade_building:
         return upgrade(e, static_cast<Building>(command->target), 100);
     case game::CommandKind::rename:
-        return command->text.size() <= 16 && rename(e, command->text);
+        return command[command->text].size() <= 16 && rename(e, command[command->text]);
     default:
         return false;
     }
@@ -275,22 +273,19 @@ bool migrate(OwnedPlayer& e, void (*send)(const std::byte*, std::size_t)) {
 }
 
 void join(XBuffer<Alliance>& alliance, std::uint64_t player) {
-    const XStatus status = alliance.edit([&](Alliance& a) {
-        for (const std::uint64_t member : a.members) {
-            if (member == player) {
-                return;
-            }
-        }
-        a.members.push_back(player);
-        a.notice.append("+");
-    });
-    if (status.code() == XErrc::over_limit) {
+    const XVectorAccess members = alliance[alliance->members];
+    if (std::ranges::find(members, player) != members.end()) {
+        return;
+    }
+    members.push_back(player);
+    alliance[alliance->notice].append("+");
+    if (const XStatus status = alliance.tidy(); status.code() == XErrc::over_limit) {
         std::fprintf(stderr, "alliance %zu bytes: %s\n", alliance.size_bytes(), status.message());
     }
 }
 
 void leave(XBuffer<Alliance>& alliance, std::uint64_t player) {
-    (void)alliance.edit([&](Alliance& a) { erase_if(a.members, [&](std::uint64_t m) { return m == player; }); });
+    erase_if(alliance[alliance->members], [&](std::uint64_t m) { return m == player; });
 }
 
 // Shared by all shards, never changed after it was loaded.
@@ -303,14 +298,12 @@ std::optional<XBuffer<ConfigTable>> read_config(const std::vector<std::byte>& fi
 }
 
 std::int64_t price(const XBuffer<ConfigTable>& table, Building building, std::int32_t level) {
-    return table.read([&](const ConfigTable& t) -> std::int64_t {
-        for (const game::BuildingConfig& row : t.buildings) {
-            if (row.building == building) {
-                return row.gold_per_level * level;
-            }
+    for (const game::BuildingConfig& row : table[table->buildings]) {
+        if (row.building == building) {
+            return row.gold_per_level * level;
         }
-        return 0;
-    });
+    }
+    return 0;
 }
 
 // ---------------------------------------------------------------- the client
@@ -328,11 +321,10 @@ bool on_delta(ClientState& state, std::string_view frame, bool& ask_for_whole) {
 
 bool write_command(std::string& wire, std::uint64_t player, std::string_view name) {
     XBuffer<Command> command(COMMAND_LIMIT);
-    return command.edit([&](Command& c) {
-        c.player_id = player;
-        c.kind = static_cast<std::uint32_t>(game::CommandKind::rename);
-        c.text = name;
-    }) && command.pack(wire);
+    command->player_id = player;
+    command->kind = static_cast<std::uint32_t>(game::CommandKind::rename);
+    command[command->text] = name;
+    return bool(command.pack(wire));
 }
 
 bool greet(std::string& hello, std::string_view answer) {

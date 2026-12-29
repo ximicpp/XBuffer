@@ -13,26 +13,36 @@ using bench::Object;
 using xbuffer::XWriter;
 
 inline bool numbers(Object<model::Player>& object, std::uint32_t i, std::uint32_t heroes, bool keep) {
-    return bool(transact(object.buffer(), [&](const model::Player& p, XWriter& w) {
+    auto& buffer = object.buffer();
+    return bool(transact(buffer, [&](const model::Player& p, XWriter& w) {
         w.write(p.gold) -= i;
-        w.write(p.heroes[i % heroes].level) += 1;
-        w.entry(p.items, i % heroes) += 1;
+        w.write(buffer[p.heroes][i % heroes].level) += 1;
+        w[p.items][i % heroes] += 1;
         return keep;
     }));
 }
 inline bool rename(Object<model::Player>& object, std::uint32_t i, std::uint32_t heroes) {
-    return bool(transact(object.buffer(), [&](const model::Player& p, XWriter& w) {
+    auto& buffer = object.buffer();
+    return bool(transact(buffer, [&](const model::Player& p, XWriter& w) {
         w.write(p.gold) -= i;
-        w.write(p.heroes[i % heroes].name) = i % 2 == 0 ? "hero by a name" : "hero with a name";
+        w[buffer[p.heroes][i % heroes].name] = i % 2 == 0 ? "hero by a name" : "hero with a name";
         return true;
     }));
 }
 inline bool append(Object<model::Player>& object, std::uint32_t i, std::uint32_t) {
     return bool(transact(object.buffer(), [&](const model::Player& p, XWriter& w) {
-        if (p.log.size() >= 64) {
-            w.write(p.log).clear();
+        const auto log = w[p.log];
+        if (log.size() >= 64) {
+            log.clear();
         }
-        w.append(p.log) = i;
+        log.push_back(i);
+        return true;
+    }));
+}
+inline bool exchange(Object<model::Player>& object, std::uint32_t i, std::uint32_t heroes) {   // an entry of a map goes and comes
+    return bool(transact(object.buffer(), [&](const model::Player& p, XWriter& w) {
+        w[p.items].erase(i % heroes);
+        w[p.items][i % heroes] = i;
         return true;
     }));
 }
@@ -45,14 +55,15 @@ public:
     void change(Object<model::Bag>& object, std::uint64_t at, bool swap, std::uint64_t other) {
         bench::need(bool(mSender.transact(object.buffer(), [&](const model::Bag& b, XWriter& w) {
             w.write(b.gold) -= 1;
-            const auto& place = *(b.items.begin() + static_cast<std::ptrdiff_t>(at % b.items.size()));
-            w.write(place.second.count) += 1;
+            const auto items = w[b.items];
+            const auto place = items.begin() + static_cast<std::ptrdiff_t>(at % items.size());
+            w.write(place->second.count) += 1;
             if (swap) {
-                const std::uint64_t key = place.first;
-                w.erase(b.items, key);
-                model::Item& item = w.entry(b.items, other);
-                item.name = "a sword of other length";
-                item.affixes.push_back(3);
+                const std::uint64_t key = place->first;
+                items.erase(key);
+                model::Item& item = items[other];
+                w[item.name] = "a sword of other length";
+                w[item.affixes].push_back(3);
             }
             return true;
         })), "transact");

@@ -21,7 +21,7 @@ struct Player {
     XMap<std::uint32_t, std::int32_t> items;
     std::int32_t vip_level;  // 0 in an old save: choose fields for which 0 means "not set"
     std::uint32_t guild;
-    XSpare<8> spare;
+    XSpare<12> spare;
 };
 }  // namespace game::v2
 XBUFFER_RECORD(game::v2::Player, id, gold, level, name, heroes, items, vip_level, guild, spare)
@@ -38,35 +38,31 @@ const XReceiver<XLink::trusted> STORAGE(1 << 20);
 
 int main() {
     XBuffer<game::Player> old_player(64 << 10);
-    XStatus status = old_player.edit([](game::Player& p) {
-        p.id = 1001;
-        p.name = "Alice";
-        p.items[7] = 3;
-    });
+    old_player->id = 1001;
+    old_player[old_player->name] = "Alice";
+    old_player[old_player->items][7] = 3;
     // pack() writes the smallest form, and the same bytes for the same content. A checksum is the business of the program, if
     // its storage has none.
     std::string save;
-    if (!status || !old_player.pack(save)) {
+    if (!old_player.pack(save)) {
         return 1;
     }
 
     XBuffer<game::v2::Player> player(64 << 10);
-    status = STORAGE.load(player, save);
-    if (!status) {
+    if (const XStatus status = STORAGE.load(player, save); !status) {
         std::fprintf(stderr, "%s\n", status.message());
         return 1;
     }
-    status = player.edit([](game::v2::Player& p) { p.guild = p.vip_level == 0 ? 12 : 0; });
-    if (!status || !player.pack(save) || !STORAGE.load(old_player, save)) {
+    player->guild = player->vip_level == 0 ? 12 : 0;
+    if (!player.pack(save) || !STORAGE.load(old_player, save)) {
         return 1;
     }
     // The old version keeps the fields that it does not know when it changes the player and saves it again.
-    status = old_player.edit([](game::Player& p) { p.gold = 50; });
-    if (!status || !old_player.pack(save) || !STORAGE.load(player, save)) {
+    old_player->gold = 50;
+    if (!old_player.pack(save) || !STORAGE.load(player, save)) {
         return 1;
     }
-    return player.read([](const game::v2::Player& p) {
-        std::printf("%s has %lld gold and is in guild %u\n", p.name.c_str(), static_cast<long long>(p.gold), p.guild);
-        return p.gold == 50 && p.guild == 12 && p.items.find(7)->second == 3 ? 0 : 1;
-    });
+    const std::string name(player[player->name]);
+    std::printf("%s has %lld gold and is in guild %u\n", name.c_str(), static_cast<long long>(player->gold), player->guild);
+    return player->gold == 50 && player->guild == 12 && player[player->items][7] == 3 ? 0 : 1;
 }

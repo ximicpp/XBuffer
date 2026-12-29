@@ -20,20 +20,30 @@ XBUFFER_INLINE void number_places(std::byte* places, std::uint32_t count, std::u
         store(places + std::size_t{i} * 4, i * stride);
     }
 }
-// Tells the watchers that everything but the values that stay is about to change.
-XBUFFER_COLD void tell_map(Space& space, Handle& map, const Contents& contents) noexcept {
+// Tells the watchers what is about to change besides a value that stays: the entries from `index` on make place for one more, or
+// come nearer. `end` is their number with the one that comes or goes.
+XBUFFER_COLD void tell_map(Space& space, Handle& map, const Contents& contents, std::uint32_t index, std::uint32_t end) {
+    const MapShape& shape = contents.map;
     std::byte* const content = content_of(space.windows, map);
+    const std::size_t in_front = std::size_t{index} * shape.key;
     will_write(space, &map, sizeof(Handle));
-    if (map.has_room()) {
-        const std::uint32_t capacity = room_at(content).capacity;
-        const std::uint64_t bytes = contents.map.stays ? contents.map.values(capacity, true) : contents.map.bytes(capacity, true);
-        will_write(space, &room_at(content), static_cast<std::size_t>(sizeof(Room) + bytes));
-        will_end(space, content, static_cast<std::size_t>(bytes));
-    } else {
-        const std::size_t bytes = static_cast<std::size_t>(contents.map.bytes(map.size, false));
-        will_write(space, content, bytes);
-        will_end(space, content, bytes);
+    if (!map.has_room()) {   // the values begin somewhere else afterwards
+        const std::size_t bytes = static_cast<std::size_t>(shape.bytes(map.size, false));
+        will_write(space, content + in_front, bytes - in_front);
+        return will_end(space, content, bytes);
     }
+    const Room& room = room_at(content);
+    const std::uint32_t capacity = room.capacity;
+    will_write(space, &room_at(content), sizeof(Room));
+    will_write(space, content + in_front, std::size_t{end - index} * shape.key);
+    std::byte* const values = content + shape.values(capacity, true);
+    if (!shape.stays) {
+        will_write(space, values + std::size_t{index} * shape.value, std::size_t{end - index} * shape.value);
+    } else if (room.free != 0 || index + 1 != end) {
+        const std::uint32_t first = room.free != 0 ? index : 0;   // if they are not in use yet, all of them get a number
+        will_write(space, content + shape.places(capacity) + std::size_t{first} * 4, std::size_t{end - first} * 4);
+    }
+    will_end(space, content, static_cast<std::size_t>(shape.stays ? shape.values(capacity, true) : shape.bytes(capacity, true)));
 }
 
 // Values that move with their keys are doubled. The others are large, so half as much again.
@@ -50,7 +60,7 @@ XBUFFER_NOINLINE std::byte* insert_entry(Space& space, Handle& map, const Conten
     const bool is_text = contents.key->kind == Kind::string;
     const Handle text = is_text ? make_text(space, {reinterpret_cast<const char*>(key.bytes), key.size}) : Handle{};
     if (space.watchers != nullptr) [[unlikely]] {
-        tell_map(space, map, contents);
+        tell_map(space, map, contents, index, size + 1);
     }
     Room& room = room_at(content);
     std::uint32_t free = room.free;
@@ -126,7 +136,7 @@ XBUFFER_NOINLINE void erase_entry(Space& space, Handle& map, const Contents& con
         static_cast<void>(grow_map(space, map, contents, map.size, map.size, old));
     }
     if (space.watchers != nullptr) [[unlikely]] {
-        tell_map(space, map, contents);
+        tell_map(space, map, contents, index, left + 1);
     }
     Parts parts = parts_of(space.windows, map, shape);
     if (contents.element->slot_count != 0) {

@@ -3,10 +3,8 @@
 // docs/API.md, "Deltas".
 #pragma once
 
-#include <xbuffer/ext/big_endian.hpp>
 #include <xbuffer/ext/delta_blocks.hpp>
 #include <xbuffer/ext/transact.hpp>
-#include <xbuffer/image.hpp>
 #include <xbuffer/xbuffer.hpp>
 
 #include <algorithm>
@@ -30,9 +28,9 @@ public:
 
     constexpr explicit operator bool() const noexcept { return bool(mStatus); }
     constexpr XStatus status() const noexcept { return mStatus; }
-    constexpr std::size_t size() const noexcept { return mSize; }  // bytes written; with no_space the bytes needed
-    constexpr bool whole() const noexcept { return mWhole; }       // it starts from nothing
-    constexpr bool empty() const noexcept { return mEmpty; }       // it carries no change: sending it is optional
+    constexpr std::size_t size() const noexcept { return mSize; }   // bytes written; with no_space the bytes needed
+    constexpr bool whole() const noexcept { return mWhole; }        // it starts from nothing
+    constexpr bool empty() const noexcept { return mEmpty; }        // it carries no change: sending it is optional
 
 private:
     std::size_t mSize;
@@ -57,10 +55,7 @@ namespace image {
 //     bytes   delta_blocks.hpp
 //
 // A number has 7 bits in each byte, the lowest first, and the highest bit says that another byte follows. The first 16 bytes
-// of an image are not compared: they follow from the frame and the type of the receiver.
-//
-// The images are those that travel, with the lowest byte of each number first. Where a buffer has another order, sender and
-// receiver work on a converted copy of its content: XDeltaSender and XDeltaReceiver.
+// of an image are not compared: they follow from the frame and the type of the receiver. docs/FORMAT.md, "Delta frames".
 inline constexpr std::uint8_t DELTA_VERSION = 1;
 inline constexpr std::uint8_t DELTA_WHOLE = 1;
 inline constexpr std::uint8_t DELTA_SIZE = 2;
@@ -121,10 +116,10 @@ struct DeltaHeader {
     }
     std::byte* write(std::byte* to) const noexcept {
         store(to, start(flags));
-        store_word(to + 4, stream);
+        store(to + 4, stream);
         to = put_number(to + 12, number);
         if (has(DELTA_WHOLE)) {
-            store_word(to, type);
+            store(to, type);
             to += 8;
         }
         return has(DELTA_SIZE) ? put_number(to, static_cast<std::uint32_t>(used / BLOCK_ALIGN)) : to;
@@ -138,7 +133,7 @@ struct DeltaHeader {
             return XErrc::wrong_type;
         }
         flags = std::to_integer<std::uint8_t>(from[3]);
-        stream = load_word(from + 4);
+        stream = load<std::uint64_t>(from + 4);
         from += 12;
         if (!get_number(from, end, number)) {
             return XErrc::damaged;
@@ -147,7 +142,7 @@ struct DeltaHeader {
             if (end - from < 8 || !has(DELTA_SIZE)) {
                 return XErrc::damaged;
             }
-            type = load_word(from);
+            type = load<std::uint64_t>(from);
             if (type != right_type) {
                 return XErrc::wrong_type;
             }
@@ -176,8 +171,8 @@ public:
     ChangedBlocks(const ChangedBlocks&) = delete;
     ChangedBlocks& operator=(const ChangedBlocks&) = delete;
     ~ChangedBlocks() {
-        if (mPiece != nullptr) {
-            drop_piece(mPiece);
+        if (mBlocks != mFew) {
+            HEAP.give_back(mBlocks);
         }
     }
 
@@ -224,16 +219,11 @@ private:
         return true;
     }
     XBUFFER_NOINLINE bool take_room(std::uint32_t most) noexcept {
-        const std::uint64_t bytes = std::uint64_t{most} * sizeof(Block);
-        mPiece = take_spare(bytes);
-        if (mPiece == nullptr) {
-            mPiece = take_piece(bytes);
-            if (mPiece == nullptr) {
-                return false;
-            }
+        void* const memory = HEAP.take(std::size_t{most} * sizeof(Block));
+        if (memory == nullptr) {
+            return false;
         }
-        mBlocks = object_at<Block>(mPiece->memory());
-        std::memcpy(mBlocks, mFew, sizeof(mFew));
+        mBlocks = static_cast<Block*>(std::memcpy(memory, mFew, sizeof(mFew)));
         mRoom = most;
         return true;
     }
@@ -243,25 +233,22 @@ private:
     std::uint32_t mRoom = FEW;
     std::uint32_t mNext = 0;
     std::size_t mBytes = 0;
-    Piece* mPiece = nullptr;
     Block mFew[FEW];
 };
 
-// What a sender knows of its receivers. Behind it lie the bytes of the image they have, with zeros up to `room` and for a block
-// more, and then the bits of `changed`.
-struct alignas(16) Stream {
+// What a sender knows of its receivers. Behind it lie the bits of `changed`, and then the bytes of the image that they have, with
+// zeros up to `room` and for a block more.
+struct alignas(DELTA_BLOCK) Stream {
     std::uint64_t id;
     std::uint64_t sent;         // the change number of the image they have
     std::uint32_t number;       // of the next frame
     std::uint32_t used = 0;     // of the image. 0: they have none
     std::uint32_t room;
-    Release release;
     ChangedRanges changed;      // since `sent`
+    void* owned;
+    const MemoryFunctions* memory;   // of the library that made it
 
-    static std::uint64_t bytes_of_bits(std::uint64_t room) noexcept {
-        return (room / DELTA_BLOCK / 64 / 8 + 1) * 64;
-    }
-    std::byte* bits() noexcept { return bytes_at(this + 1); }
+    static std::uint64_t bytes_of_bits(std::uint64_t room) noexcept { return (room / DELTA_BLOCK / 64 / 8 + 1) * 64; }
     std::byte* image() noexcept { return bytes_at(this + 1) + bytes_of_bits(room); }
     const std::byte* image() const noexcept { return bytes_at(this + 1) + bytes_of_bits(room); }
 };
@@ -276,8 +263,10 @@ struct DeltaPlan {
 
 XBUFFER_COLD std::uint64_t new_stream_id() noexcept {
     // Both change with time, and with the place where the process has the library.
-    return random_start() ^ next_change() * 0x9e37'79b9'7f4a'7c15;
+    return random_start() ^ static_cast<std::uint64_t>(next_change()) * 0x9e37'79b9'7f4a'7c15;
 }
+// With over_limit the message is there all the same, and so is the frame.
+constexpr bool has_message(XErrc result) noexcept { return result == XErrc::ok || result == XErrc::over_limit; }
 
 // XDeltaSender and XDeltaReceiver without the type of the message.
 class DeltaSender {
@@ -290,20 +279,22 @@ public:
     }
     ~DeltaSender() { drop(mStream); }
 
-    XDeltaFrame next(Buffer& buffer, std::string& out) {
+    XDeltaFrame next(Space& space, std::string& out) {
         DeltaPlan plan;
-        if (const XErrc error = compare(buffer, plan); error != XErrc::ok) [[unlikely]] {
-            return {error, 0};
+        const XErrc result = compare(space, plan);
+        if (!has_message(result)) [[unlikely]] {
+            return {result, 0};
         }
         out.resize(plan.size());   // may throw. Nothing has changed yet
-        return send(buffer, plan, reinterpret_cast<std::byte*>(out.data()));
+        return send(space, plan, reinterpret_cast<std::byte*>(out.data()), result);
     }
-    XDeltaFrame next(Buffer& buffer, std::span<std::byte> out) noexcept {
+    XDeltaFrame next(Space& space, std::span<std::byte> out) noexcept {
         DeltaPlan plan;
-        if (const XErrc error = compare(buffer, plan); error != XErrc::ok) [[unlikely]] {
-            return {error, 0};
+        const XErrc result = compare(space, plan);
+        if (!has_message(result)) [[unlikely]] {
+            return {result, 0};
         }
-        return plan.size() <= out.size() ? send(buffer, plan, out.data()) : XDeltaFrame(XErrc::no_space, plan.size());
+        return plan.size() <= out.size() ? send(space, plan, out.data(), result) : XDeltaFrame(XErrc::no_space, plan.size());
     }
     XDeltaFrame whole(std::string& out) const {
         DeltaPlan plan;
@@ -329,39 +320,34 @@ public:
             mStream->id = new_stream_id();
         }
     }
-    // Do the receivers have this content? Then next() does not look at it.
-    bool has_sent(const Buffer& buffer) const noexcept {
-        return mStream != nullptr && mStream->used != 0 && mStream->sent == change_of(buffer);
-    }
-    // Where a transaction on the image with this number notes what it changed. Null: something else has changed it since the
-    // last next(), so that all of it is compared.
-    ChangedRanges* changed(std::uint64_t change) noexcept {
-        return mStream != nullptr && mStream->used != 0 && mStream->changed.change == change ? &mStream->changed : nullptr;
-    }
 
-    // A transaction starts, and next() follows it: what both read of the stream comes while the program changes the content.
-    XBUFFER_INLINE void expect_change() const noexcept {
-        if (mStream != nullptr) {
+    // Before a transaction: the number of the image if nobody can have changed it since the last next() but transactions of this
+    // sender, else 0. changed() then says where it can note what it changes. Null: next() will compare all of it, as it does
+    // too if somebody comes in after this.
+    std::uint64_t expect_change(const Space& space) const noexcept {
+        if (mStream != nullptr) {   // next() follows: what both read of the stream comes while the program changes the content
             XBUFFER_PREFETCH(mStream);
             XBUFFER_PREFETCH(mStream + 1);
-            XBUFFER_PREFETCH(mStream + 2);
         }
+        return enter_of(space) == UNTOUCHED ? static_cast<std::uint64_t>(space.change) : 0;
+    }
+    ChangedRanges* changed(std::uint64_t change) noexcept {
+        return mStream != nullptr && mStream->used != 0 && change != 0 && mStream->changed.change == change ? &mStream->changed : nullptr;
     }
 
 private:
     static void drop(Stream* stream) noexcept {
         if (stream != nullptr) {
-            stream->release(stream);
+            stream->memory->give_back(stream->owned);
         }
     }
     void forget_ranges() noexcept {
         std::memset(mStream->changed.blocks, 0, (mStream->used / DELTA_BLOCK / 64 + 1) * sizeof(std::uint64_t));
-        mStream->changed.all = false;
     }
     bool provide(std::uint32_t used) noexcept;
-    XErrc compare(Buffer& buffer, DeltaPlan& plan) noexcept;
+    XErrc compare(Space& space, DeltaPlan& plan) noexcept;
     XErrc compare_with_nothing(DeltaPlan& plan) const noexcept;
-    XDeltaFrame send(const Buffer& buffer, const DeltaPlan& plan, std::byte* out) noexcept;
+    XDeltaFrame send(const Space& space, const DeltaPlan& plan, std::byte* out, XErrc result) noexcept;
     XDeltaFrame repeat(const DeltaPlan& plan, std::byte* out) const noexcept;
 
     Stream* mStream = nullptr;
@@ -369,13 +355,14 @@ private:
 
 // Room for an image of this size. False: there is no memory, and nothing has changed.
 XBUFFER_NOINLINE bool DeltaSender::provide(std::uint32_t used) noexcept {
-    const std::uint64_t room = (std::uint64_t{room_after_growth(used, mStream != nullptr)} + DELTA_BLOCK - 1) / DELTA_BLOCK * DELTA_BLOCK;
+    const std::uint64_t wanted = mStream != nullptr ? with_room(std::uint64_t{used} + used / 2) : with_room(used);
+    const std::uint64_t room = (wanted + DELTA_BLOCK - 1) / DELTA_BLOCK * DELTA_BLOCK;
     const std::uint64_t bits = Stream::bytes_of_bits(room);
-    std::byte* const memory = take_message(sizeof(Stream) + room + DELTA_BLOCK + bits);
-    if (memory == nullptr) {
+    void* const owned = HEAP.take(static_cast<std::size_t>(alignof(Stream) + sizeof(Stream) + bits + room + DELTA_BLOCK));
+    if (owned == nullptr) {
         return false;
     }
-    Stream* const stream = ::new (memory) Stream;
+    Stream* const stream = ::new (bytes_at(owned) + ((0 - address_of(owned)) & (alignof(Stream) - 1))) Stream;
     Stream* const before = mStream;
     const std::size_t kept = before != nullptr ? before->used : 0;
     if (before != nullptr) {
@@ -385,51 +372,56 @@ XBUFFER_NOINLINE bool DeltaSender::provide(std::uint32_t used) noexcept {
         stream->number = 0;
     }
     stream->room = static_cast<std::uint32_t>(room);
-    stream->release = &release_message;
-    std::memset(stream->image() + kept, 0, static_cast<std::size_t>(room + DELTA_BLOCK - kept));
-    std::memset(stream->bits(), 0, static_cast<std::size_t>(bits));
-    stream->changed.blocks = object_at<std::uint64_t>(stream->bits());
-    stream->changed.copy = stream->image();
+    stream->owned = owned;
+    stream->memory = &HEAP;
+    std::byte* const image = stream->image();
+    std::memset(image + kept, 0, static_cast<std::size_t>(room + DELTA_BLOCK - kept));
+    std::uint64_t* const blocks = object_at<std::uint64_t>(bytes_at(stream + 1));
+    std::memset(blocks, 0, static_cast<std::size_t>(bits));
     if (before != nullptr) {
-        std::memcpy(stream->image(), before->image(), kept);
-        std::memcpy(stream->changed.blocks, before->changed.blocks, (kept / DELTA_BLOCK / 64 + 1) * sizeof(std::uint64_t));
+        std::memcpy(image, before->image(), kept);
+        std::memcpy(blocks, before->changed.blocks, (kept / DELTA_BLOCK / 64 + 1) * sizeof(std::uint64_t));
     }
+    stream->changed.blocks = blocks;
+    stream->changed.copy = image;
     drop(before);
     mStream = stream;
     return true;
 }
 
 // What next() would write now. Changes nothing that a receiver could see.
-XBUFFER_NOINLINE XErrc DeltaSender::compare(Buffer& buffer, DeltaPlan& plan) noexcept {
-    if (const XErrc error = lay_out(buffer); error != XErrc::ok) [[unlikely]] {
-        return error;
+XBUFFER_NOINLINE XErrc DeltaSender::compare(Space& space, DeltaPlan& plan) noexcept {
+    const std::uint8_t clean = is_clean(space) ? DELTA_CLEAN : std::uint8_t{0};
+    if (mStream != nullptr && enter_of(space) == UNTOUCHED && mStream->sent == static_cast<std::uint64_t>(space.change) && mStream->used != 0) {
+        end_references(space);   // nobody has come in since the last frame
+        plan.header = {clean, mStream->number, mStream->id, 0, 0};
+        return space.end <= space.limit ? XErrc::ok : XErrc::over_limit;
     }
-    const std::byte* const image = bytes_of(buffer).data();
-    const std::uint32_t used = static_cast<std::uint32_t>(bytes_of(buffer).size());
-    if (mStream == nullptr || used > mStream->room) [[unlikely]] {
-        if (!provide(used)) {
-            return XErrc::no_memory;
-        }
+    // A whole frame has all bytes anyway, so then the dead ones go first.
+    const XWire wire = borrow(space, mStream == nullptr || mStream->used == 0 ? For::borrow : For::delta);
+    const XErrc result = wire.status().code();
+    if (!has_message(result)) [[unlikely]] {
+        return result;
+    }
+    const std::byte* const image = wire.data();
+    const std::uint32_t used = static_cast<std::uint32_t>(wire.size());
+    if ((mStream == nullptr || used > mStream->room) && !provide(used)) [[unlikely]] {
+        return XErrc::no_memory;
     }
     const Stream& stream = *mStream;
-    plan.header.number = stream.number;
-    plan.header.stream = stream.id;
-    plan.header.used = used;
-    plan.header.type = fingerprint_of(buffer);
-    plan.header.flags = (object_at<Header>(image)->flags & CLEAN) != 0 ? DELTA_CLEAN : std::uint8_t{0};
-    const std::uint64_t change = change_of(buffer);
+    plan.header = {clean, stream.number, stream.id, space.table->fingerprint, used};
+    const std::uint64_t change = change_of(space);
     if (stream.used == 0) {
         plan.header.flags |= DELTA_WHOLE;
     } else if (change == stream.sent) {
-        return XErrc::ok;
+        return result;
     }
     if (used != stream.used) {
         plan.header.flags |= DELTA_SIZE;
     }
     const std::uint32_t end = (used + DELTA_BLOCK - 1) / DELTA_BLOCK;
     std::uint32_t first = 0;
-    // Of a converted image all blocks: a block that is given up is not named, but its numbers are no longer converted.
-    if (LOWEST_BYTE_FIRST && stream.used != 0 && change == stream.changed.change && !stream.changed.all) {
+    if (stream.used != 0 && change == stream.changed.change) {
         // The blocks that are named, the one with the header, and all from where the image ended before.
         first = stream.used == used ? end : std::min(stream.used, used) / DELTA_BLOCK;
         for (std::uint32_t at = 0; at < first; at += 64) {
@@ -447,7 +439,7 @@ XBUFFER_NOINLINE XErrc DeltaSender::compare(Buffer& buffer, DeltaPlan& plan) noe
     if (plan.blocks.bytes() != 0) {
         plan.header.flags |= DELTA_BLOCKS;
     }
-    return XErrc::ok;
+    return result;
 }
 XBUFFER_NOINLINE XErrc DeltaSender::compare_with_nothing(DeltaPlan& plan) const noexcept {
     alignas(16) static constexpr std::byte ZEROS[DELTA_BLOCK]{};
@@ -457,7 +449,7 @@ XBUFFER_NOINLINE XErrc DeltaSender::compare_with_nothing(DeltaPlan& plan) const 
     const Stream& stream = *mStream;
     const Header header = load<Header>(stream.image());
     plan.header = {static_cast<std::uint8_t>(DELTA_WHOLE | DELTA_SIZE | ((header.flags & CLEAN) != 0 ? DELTA_CLEAN : 0)),
-                   stream.number - 1, stream.id, little(header.type), stream.used};
+                   stream.number - 1, stream.id, header.type, stream.used};
     if (!plan.blocks.compare<0>(stream.image(), stream.used, ZEROS, 0, (stream.used + DELTA_BLOCK - 1) / DELTA_BLOCK)) {
         return XErrc::no_memory;
     }
@@ -512,12 +504,12 @@ XBUFFER_NOINLINE void write_frame_plain(const DeltaPlan& plan, std::byte* to, co
 XBUFFER_INLINE void write_frame(const DeltaPlan& plan, std::byte* to, const std::byte* image, std::byte* copy) noexcept {
     can_shuffle() ? write_frame_fast(plan, to, image, copy) : write_frame_plain(plan, to, image, copy);
 }
-XBUFFER_NOINLINE XDeltaFrame DeltaSender::send(const Buffer& buffer, const DeltaPlan& plan, std::byte* out) noexcept {
+XBUFFER_NOINLINE XDeltaFrame DeltaSender::send(const Space& space, const DeltaPlan& plan, std::byte* out, XErrc result) noexcept {
     Stream& stream = *mStream;
-    const std::byte* const image = bytes_of(buffer).data();
-    const std::uint32_t used = static_cast<std::uint32_t>(plan.header.used);
+    const std::byte* const image = space.windows.first;
     write_frame(plan, out, image, stream.image());
-    if (change_of(buffer) != stream.sent || stream.used == 0) {
+    if (const std::uint64_t change = static_cast<std::uint64_t>(space.change); change != stream.sent || stream.used == 0) {
+        const std::uint32_t used = static_cast<std::uint32_t>(plan.header.used);
         std::memcpy(stream.image(), image, DELTA_SKIPPED);
         if (used < stream.used) {
             std::memset(stream.image() + used, 0, stream.used - used);
@@ -525,11 +517,11 @@ XBUFFER_NOINLINE XDeltaFrame DeltaSender::send(const Buffer& buffer, const Delta
         forget_ranges();
         stream.used = used;
         stream.changed.size = used;
-        stream.changed.change = stream.sent = change_of(buffer);
+        stream.changed.change = stream.sent = change;
     }
     const bool empty = plan.header.says_nothing();
     stream.number += !empty;
-    return {XErrc::ok, plan.size(), plan.header.has(DELTA_WHOLE), empty};
+    return {result, plan.size(), plan.header.has(DELTA_WHOLE), empty};
 }
 XBUFFER_NOINLINE XDeltaFrame DeltaSender::repeat(const DeltaPlan& plan, std::byte* out) const noexcept {
     write_frame(plan, out, mStream->image(), nullptr);
@@ -626,37 +618,63 @@ XBUFFER_INLINE bool put_blocks(std::byte* image, const BlocksOfFrame& blocks, co
     return blocks.index[0] == 0;
 }
 
+// Of the bytes behind the header.
+XBUFFER_COLD std::uint64_t hash_of_image(const Space& space) noexcept {
+    open(space.windows.first, space.end);   // also a block that the program gave back by mistake
+    std::uint64_t hash = 1;
+    for (std::uint32_t at = sizeof(Header); at != space.end; at += 8) {
+        hash = (hash ^ load<std::uint64_t>(space.windows.first + at)) * 0x9e37'79b9'7f4a'7c15;
+        hash ^= hash >> 32;
+    }
+    return hash;
+}
+
 struct DeltaReceiver {
-    XStatus apply(Buffer& buffer, XBytes frame, std::size_t limit) noexcept {
-        return can_shuffle() ? apply_fast(buffer, frame, limit) : apply_plain(buffer, frame, limit);
+    // `checks`: end the program if somebody has written into the buffer since the last frame. Else what comes out of that and of
+    // the frame is no content of anybody.
+    XStatus apply(Space& space, XBytes frame, std::size_t limit, bool checks = XBUFFER_DEBUG != 0) noexcept {
+        if (checks && hash != 0 && is_as_before(space) && hash_of_image(space) != hash) [[unlikely]] {
+            fail("apply(): the program has written into a buffer that receives deltas. Such a buffer is only read, or changed with "
+                 "transact(), after which it needs a whole frame");
+        }
+        const XErrc result = can_shuffle() ? apply_fast(space, frame, limit) : apply_plain(space, frame, limit);
+        if (result == XErrc::ok) {
+            hash = checks ? hash_of_image(space) : 0;
+        }
+        return result;
     }
 
     std::uint64_t stream = 0;
-    std::uint64_t change = 0;   // of the buffer after the last frame
+    std::uint64_t base = 0;     // of the buffer after the last frame
+    std::uint64_t hash = 0;     // of its image, for `checks`; or 0
     std::uint32_t next = 0;     // the number of the next frame
+    std::uint32_t used = 0;     // of the image
 
 private:
-    XErrc apply_fast(Buffer& buffer, XBytes frame, std::size_t limit) noexcept;
-    XErrc apply_plain(Buffer& buffer, XBytes frame, std::size_t limit) noexcept;
+    // Has no call given the buffer another content? The size is one more sign, and with it all frames stay inside the memory,
+    // whatever a program has done.
+    bool is_as_before(const Space& space) const noexcept {
+        return base_of(space) == base && space.end == used && space.pieces == nullptr && has_memory(space);
+    }
+    XErrc apply_fast(Space& space, XBytes frame, std::size_t limit) noexcept;
+    XErrc apply_plain(Space& space, XBytes frame, std::size_t limit) noexcept;
     template <bool FAST>
-    XErrc apply_with(Buffer& buffer, XBytes frame, std::size_t limit) noexcept;
+    XErrc apply_with(Space& space, XBytes frame, std::size_t limit) noexcept;
 };
 
 // A whole frame, or one for an image of another size than before.
 template <bool FAST>
-XBUFFER_INLINE XErrc write_resized(Buffer& buffer, const DeltaHeader& header, const std::byte* from, const std::byte* end,
-                                   std::size_t limit) noexcept {
+XBUFFER_INLINE XErrc write_resized(Space& space, const DeltaHeader& header, const std::byte* from, const std::byte* end, std::size_t limit) noexcept {
     if (header.used > std::min<std::size_t>(limit, MAX_USED)) {
         return XErrc::over_limit;
     }
     const std::uint32_t used = static_cast<std::uint32_t>(header.used);
     BlocksOfFrame blocks;
-    if (used < root_end(*buffer.table) ||
-        !(header.has(DELTA_BLOCKS) ? check_blocks<FAST>(from, end, used, blocks) : from == end)) {
+    if (used < root_end(*space.table) || !(header.has(DELTA_BLOCKS) ? check_blocks<FAST>(from, end, used, blocks) : from == end)) {
         return XErrc::damaged;
     }
     std::byte* image;
-    if (const XErrc error = open_image(buffer, used, limit, image); error != XErrc::ok) {
+    if (const XErrc error = open_image(space, used, image); error != XErrc::ok) {
         return error;
     }
     if (header.has(DELTA_WHOLE)) {
@@ -665,58 +683,57 @@ XBUFFER_INLINE XErrc write_resized(Buffer& buffer, const DeltaHeader& header, co
     if (header.has(DELTA_BLOCKS)) {
         static_cast<void>(put_blocks<FAST>(image, blocks, end));
     }
-    const bool clean = buffer.clean && header.has(DELTA_CLEAN);
-    store(image, start_of_header(clean ? CLEAN : std::uint8_t{0}));
-    store(image + offsetof(Header, used), little(used));
-    store(image + offsetof(Header, type), little(fingerprint_of(buffer)));
-    image_written(buffer, clean);
+    // CLEAN only if both programs have the mark. Without it borrow() lays the content of a message for players out anew.
+    Header start = make_header(space.table->fingerprint, used, is_clean(space) && header.has(DELTA_CLEAN));
+    std::memcpy(image, &start, DELTA_SKIPPED);
+    image_written(space);
     return XErrc::ok;
 }
 
 template <bool FAST>
-XBUFFER_INLINE XErrc DeltaReceiver::apply_with(Buffer& buffer, XBytes frame, std::size_t limit) noexcept {
-    if (is_busy(buffer)) [[unlikely]] {
+XBUFFER_INLINE XErrc DeltaReceiver::apply_with(Space& space, XBytes frame, std::size_t limit) noexcept {
+    if (is_held(space)) [[unlikely]] {
         return XErrc::busy;
     }
     const std::byte* from = frame.data();
     const std::byte* const end = from + frame.size();
     DeltaHeader header;
-    if (const XErrc error = header.read(from, end, fingerprint_of(buffer)); error != XErrc::ok) [[unlikely]] {
+    if (const XErrc error = header.read(from, end, space.table->fingerprint); error != XErrc::ok) [[unlikely]] {
         return error;
     }
-    if (!header.has(DELTA_WHOLE) && (header.stream != stream || header.number != next || change_of(buffer) != change ||
-                                     buffer.data == nullptr)) [[unlikely]] {
+    if (!header.has(DELTA_WHOLE) && (header.stream != stream || header.number != next || !is_as_before(space))) [[unlikely]] {
         return XErrc::need_whole;
     }
     if (header.has(DELTA_WHOLE | DELTA_SIZE)) {
-        if (const XErrc error = write_resized<FAST>(buffer, header, from, end, limit); error != XErrc::ok) {
+        if (const XErrc error = write_resized<FAST>(space, header, from, end, limit); error != XErrc::ok) {
             return error;
         }
     } else {
-        if (buffer.used > limit) [[unlikely]] {
+        if (used > limit) [[unlikely]] {
             return XErrc::over_limit;
         }
         if (!header.has(DELTA_BLOCKS)) {
             return from == end ? XErrc::ok : XErrc::damaged;
         }
         BlocksOfFrame blocks;
-        if (!check_blocks<FAST>(from, end, buffer.used, blocks)) [[unlikely]] {
+        if (!check_blocks<FAST>(from, end, used, blocks)) [[unlikely]] {
             return XErrc::damaged;
         }
-        if (put_blocks<FAST>(open_same_image(buffer), blocks, end)) {
-            image_written(buffer, !buffer.unclean);
-        }
+        end_references(space);
+        static_cast<void>(put_blocks<FAST>(space.windows.first, blocks, end));
+        image_written(space);
     }
     stream = header.stream;
     next = header.number + 1;
-    change = change_of(buffer);
+    base = base_of(space);
+    used = space.end;
     return XErrc::ok;
 }
-XBUFFER_FAST XBUFFER_NOINLINE XErrc DeltaReceiver::apply_fast(Buffer& buffer, XBytes frame, std::size_t limit) noexcept {
-    return apply_with<HAS_SHUFFLE>(buffer, frame, limit);
+XBUFFER_FAST XBUFFER_NOINLINE XErrc DeltaReceiver::apply_fast(Space& space, XBytes frame, std::size_t limit) noexcept {
+    return apply_with<HAS_SHUFFLE>(space, frame, limit);
 }
-XBUFFER_NOINLINE XErrc DeltaReceiver::apply_plain(Buffer& buffer, XBytes frame, std::size_t limit) noexcept {
-    return apply_with<false>(buffer, frame, limit);
+XBUFFER_NOINLINE XErrc DeltaReceiver::apply_plain(Space& space, XBytes frame, std::size_t limit) noexcept {
+    return apply_with<false>(space, frame, limit);
 }
 
 }  // namespace image
@@ -726,10 +743,11 @@ XBUFFER_NOINLINE XErrc DeltaReceiver::apply_plain(Buffer& buffer, XBytes frame, 
 template <class T>
 class XDeltaSender {
 public:
-    // What changed since the last call; the first frame is whole. The earlier content of `out` is replaced. If the result is
-    // not ok, nothing was sent and nothing is lost: call again.
-    XDeltaFrame next(XBuffer<T>& buffer, std::string& out) { return send(image::buffer_of(buffer), out); }
-    XDeltaFrame next_into(XBuffer<T>& buffer, std::span<std::byte> out) noexcept { return send(image::buffer_of(buffer), out); }
+    // What changed since the last call; the first frame is whole. The earlier content of `out` is replaced. With over_limit the
+    // content is larger than the limit of the buffer, and the frame is there all the same: send it, or call restart(). With any
+    // other result than these two nothing was written and nothing is lost: call again.
+    XDeltaFrame next(XBuffer<T>& buffer, std::string& out) { return mSender.next(image::space_of(buffer), out); }
+    XDeltaFrame next_into(XBuffer<T>& buffer, std::span<std::byte> out) noexcept { return mSender.next(image::space_of(buffer), out); }
     // For a receiver that joins: the content as of the last next(). The other receivers do not notice. need_whole if there was
     // no next() yet, or none since restart().
     XDeltaFrame whole(std::string& out) const { return mSender.whole(out); }
@@ -737,71 +755,29 @@ public:
     // A receiver reported need_whole: the next frame is whole, for all receivers.
     void restart() noexcept { mSender.restart(); }
 
-    // The same as xbuffer::transact(). If nothing else changes the buffer, next() then compares only what f named.
+    // The same as xbuffer::transact(). If nothing else changes the buffer, next() then compares only what f changed.
     template <class F>
     XStatus transact(XBuffer<T>& buffer, F&& f) {
-        mSender.expect_change();
-        const std::uint64_t before = image::change_of(image::buffer_of(buffer));
-        return image::transact(buffer, std::forward<F>(f), [&] { return mSender.changed(before); });
+        const std::uint64_t change = mSender.expect_change(image::space_of(buffer));
+        return image::transact(buffer, std::forward<F>(f), [&] { return mSender.changed(change); });
     }
 
 private:
-    template <class Out>
-    XDeltaFrame send(image::Buffer& buffer, Out& out) {
-        if constexpr (!image::LOWEST_BYTE_FIRST) {
-            if (const XErrc error = image::lay_out(buffer); error != XErrc::ok) {
-                return {error, 0};
-            }
-            if (!mSender.has_sent(buffer)) {
-                image::Buffer copy(*buffer.table, image::MAX_USED);
-                const XErrc error = image::copy_leaving<T>(buffer, copy);
-                return error == XErrc::ok ? mSender.next(copy, out) : XDeltaFrame(error, 0);
-            }
-        }
-        return mSender.next(buffer, out);
-    }
-
     image::DeltaSender mSender;
 };
 
-// One per buffer. It has no memory of its own; a copy goes with a buffer made by copy_from().
+// One per buffer, whose content is that of the sender: the program only reads it. It has no memory of its own; a copy goes with a
+// buffer made by copy_from().
 template <class T>
 class XDeltaReceiver {
 public:
-    // If the result is not ok, the buffer is as before. need_whole: a frame is missing, it belongs to another stream, or the
-    // buffer was changed in between; ask the sender to restart().
+    // If the result is not ok, the buffer is as before. need_whole: a frame is missing, it belongs to another stream, or a call has
+    // given the buffer another content in between; ask the sender to restart().
     XStatus apply(XBuffer<T>& buffer, XBytes frame, std::size_t limit) noexcept {
-        if constexpr (image::LOWEST_BYTE_FIRST) {
-            return mReceiver.apply(image::buffer_of(buffer), frame, limit);
-        } else {
-            return apply_to_copy(image::buffer_of(buffer), frame, limit);
-        }
+        return mReceiver.apply(image::space_of(buffer), frame, limit);
     }
 
 private:
-    XErrc apply_to_copy(image::Buffer& buffer, XBytes frame, std::size_t limit) noexcept {
-        if (image::is_busy(buffer)) {
-            return XErrc::busy;
-        }
-        image::Buffer copy(*buffer.table, image::MAX_USED);
-        const bool whole = frame.size() >= 4 && (std::to_integer<std::uint8_t>(frame.data()[3]) & image::DELTA_WHOLE) != 0;
-        if (!whole && buffer.data != nullptr) {
-            if (const XErrc error = image::copy_leaving<T>(buffer, copy); error != XErrc::ok) {
-                return error;
-            }
-        }
-        const std::uint64_t before = image::change_of(copy);
-        image::DeltaReceiver receiver = mReceiver;
-        XErrc error = receiver.apply(copy, frame, limit).code();
-        if (error == XErrc::ok && image::change_of(copy) != before) {
-            error = image::copy_arriving<T>(copy, buffer);
-        }
-        if (error == XErrc::ok) {
-            mReceiver = receiver;
-        }
-        return error;
-    }
-
     image::DeltaReceiver mReceiver;
 };
 

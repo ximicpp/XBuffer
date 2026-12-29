@@ -7,6 +7,7 @@
 #include "support.hpp"
 #include "verify.hpp"
 
+#include <xbuffer/ext/delta.hpp>
 #include <xbuffer/ext/evolution.hpp>
 
 #include <array>
@@ -51,7 +52,7 @@ struct City1 {
     XMap<std::uint32_t, Stats1> heroes;
     std::array<Stats1, 2> gates;
     XOptional<Stats1> guest;
-    XSpare<24> rest;
+    XSpare<28> rest;
 };
 struct City2 {
     std::uint64_t id;
@@ -63,7 +64,7 @@ struct City2 {
     XOptional<Stats2> guest;
     std::uint32_t walls;
     bool open;
-    XSpare<19> rest;
+    XSpare<23> rest;
 };
 struct City3 {
     std::uint64_t id;
@@ -75,7 +76,7 @@ struct City3 {
     XOptional<Stats3> guest;
     std::uint32_t walls;
     bool open;
-    XSpare<3> gap;
+    XSpare<7> gap;
     std::uint64_t founded;
     Reward reward;
 };
@@ -99,10 +100,10 @@ std::string city(const std::string& stats, const std::string& rest) {
     return "{id u64, name string, stats " + stats + ", squads [" + stats + "], heroes <u32 " + stats + ">, gates 2*" + stats +
            ", guest ?" + stats + ", " + rest + "}";
 }
-const std::string CITY1 = city(STATS1, "rest spare24");
-const std::string CITY2 = city(STATS2, "walls u32, open bool, rest spare19") + " from " + CITY1;
+const std::string CITY1 = city(STATS1, "rest spare28");
+const std::string CITY2 = city(STATS2, "walls u32, open bool, rest spare23") + " from " + CITY1;
 const std::string CITY3 =
-    city(STATS3, "walls u32, open bool, gap spare3, founded u64, reward {item u32, count u32}") + " from " + CITY2;
+    city(STATS3, "walls u32, open bool, gap spare7, founded u64, reward {item u32, count u32}") + " from " + CITY2;
 
 checker::Message describe(const City1*) { return checker::parse("test.City " + CITY1); }
 checker::Message describe(const City2*) { return checker::parse("test.City " + CITY2); }
@@ -158,7 +159,7 @@ namespace {
 
 using namespace city;
 using checker::Verdict;
-using test::Aligned, test::content_in, test::content_of, test::from_wire, test::packed, test::text_of, test::to_wire;
+using test::Aligned, test::content_in, test::packed;
 
 const lib::XReceiver<lib::XLink::untrusted> UNTRUSTED(test::LARGE_LIMIT);
 const lib::XReceiver<lib::XLink::trusted> TRUSTED(test::LARGE_LIMIT);
@@ -171,8 +172,12 @@ void fill_spare(const checker::Type& type, checker::Value& value, test::Random& 
         }
     }
     for (std::size_t i = 0; i != value.parts.size(); ++i) {
-        fill_spare(type.kind == checker::Kind::record ? *type.fields[i].type : type.entry ? *type.entry : *type.element,
-                   value.parts[i], random, written);
+        checker::Value& part = value.parts[i];
+        if (type.kind == checker::Kind::map) {   // of an entry the value
+            fill_spare(*type.element, part.parts[1], random, written);
+        } else {
+            fill_spare(type.kind == checker::Kind::record ? *type.fields[i].type : *type.element, part, random, written);
+        }
     }
 }
 
@@ -192,14 +197,14 @@ void exchange(test::Random& random, int messages) {
         fill_spare(*from.root, content, random, written);
         const std::string message = checker::pack(from, FINGERPRINT, content);
         lib::XBuffer<FROM> sender;
-        REQUIRE(UNTRUSTED.load(sender, from_wire<FROM>(message)));
+        REQUIRE(UNTRUSTED.load(sender, message));
         EXPECT(content_in(sender) == content);
 
         // Only in an XSpare that a program has written to can be something that the later version does not take.
         const checker::Result expected = checker::check_compact(to, FINGERPRINT, message);
         EXPECT(expected.verdict == Verdict::ok || (expected.verdict == Verdict::damaged && written));
         const lib::XErrc code = expected.verdict == Verdict::ok ? lib::XErrc::ok : lib::XErrc::damaged;
-        const Aligned bytes(from_wire<TO>(message));
+        const Aligned bytes(message);
         lib::XBuffer<TO> receiver;
         EXPECT(UNTRUSTED.load(receiver, bytes.bytes()).code() == code);
         lib::XBuffer<TO> reused;
@@ -214,19 +219,17 @@ void exchange(test::Random& random, int messages) {
             continue;
         }
         const auto view = UNTRUSTED.template view<TO>(bytes.bytes());
-        EXPECT(view && content_of(*view) == expected.content);
+        EXPECT(view && content_in(view) == expected.content);
         // It goes on as it came, with the fields that this program does not know.
         EXPECT(content_in(receiver) == expected.content);
-        EXPECT(to_wire<TO>(packed(receiver)) == message);
+        EXPECT(packed(receiver) == message);
         test::verify_content(arrived, expected.content);
 
         // Between servers it travels as the image of the sender's memory.
-        const lib::XWire wire = sender.borrow();
-        REQUIRE(wire);
-        const Aligned arrived_image(from_wire<TO>(to_wire<FROM>(std::string(text_of(wire)))));
+        const Aligned arrived_image(test::borrowed(sender));
         const lib::XBytes image = arrived_image.bytes();
         const auto image_view = TRUSTED.template view<TO>(image);
-        EXPECT(image_view && content_of(*image_view) == expected.content);
+        EXPECT(image_view && content_in(image_view) == expected.content);
         lib::XBuffer<TO> from_image;
         EXPECT(TRUSTED.load(from_image, image));
         test::verify_content(from_image, expected.content);
@@ -238,65 +241,69 @@ void exchange(test::Random& random, int messages) {
 // A message on its way between servers, or from the archive of an old one into a new one.
 template <class FROM, class TO>
 void send(const lib::XBuffer<FROM>& from, lib::XBuffer<TO>& to) {
-    REQUIRE(UNTRUSTED.load(to, from_wire<TO>(to_wire<FROM>(packed(from)))));
+    REQUIRE(UNTRUSTED.load(to, packed(from)));
 }
 
 // An old program does not see the new fields, and does not lose them.
 void fields_an_old_program_does_not_know() {
     lib::XBuffer<City1> old;
-    EXPECT(old.edit([](City1& city) {
-        city.id = 7;
-        city.name = "Rome, before there was more to say about it";
-        city.stats.attack = 10;
-        city.squads.push_back({.attack = 20, .rest = {}});
-        city.heroes[1].attack = 30;
-        city.guest = Stats1{.attack = 40, .rest = {}};
-    }));
+    old->id = 7;
+    old[old->name] = "Rome, before there was more to say about it";
+    old->stats.attack = 10;
+    old[old->squads].emplace_back().attack = 20;
+    old[old->heroes][1].attack = 30;
+    old[old->guest].emplace().attack = 40;
 
     lib::XBuffer<City3> current;
     send(old, current);
-    EXPECT(current.edit([](City3& city) {
-        EXPECT(city.name == "Rome, before there was more to say about it");
+    {
+        City3& city = *current;
+        auto& squad = current[city.squads][0];
+        auto& hero = current[city.heroes][1];
+        EXPECT(current[city.name] == "Rome, before there was more to say about it");
         const auto is_unset = [](const Stats3& stats) {
             return stats.defense == 0 && !stats.ready && stats.mood == Mood::calm && !stats.bonus.has_value();
         };
         EXPECT(city.stats.attack == 10 && is_unset(city.stats));
-        EXPECT(city.squads[0].attack == 20 && is_unset(city.squads[0]));
-        EXPECT(city.heroes.find(1)->second.attack == 30 && is_unset(city.heroes.find(1)->second));
+        EXPECT(squad.attack == 20 && is_unset(squad));
+        EXPECT(hero.attack == 30 && is_unset(hero) && current[city.heroes].size() == 1);
         EXPECT(city.guest->attack == 40 && is_unset(*city.guest));
         EXPECT(city.walls == 0 && !city.open && city.founded == 0 && city.reward.count == 0);
         city.stats.mood = Mood::angry;
-        city.squads[0].bonus = 5;
-        city.heroes[1].defense = -3;
+        squad.bonus = 5;
+        hero.defense = -3;
         city.guest->ready = true;
         city.walls = 11;
         city.founded = 753;
         city.reward = {.item = 1, .count = 2};
-    }));
+    }
 
     send(current, old);
-    EXPECT(old.edit([](City1& city) {
-        EXPECT(city.stats.attack == 10 && city.squads.size() == 1 && city.heroes.find(1)->second.attack == 30);
-        city.name = "Rome, as an old program calls it, with a name that is too long for the place of the first";
-        city.stats.attack = 12;
-        for (int i = 0; i != 20; ++i) {  // the squads move to a larger block
-            city.squads.push_back({.attack = i, .rest = {}});
-        }
-        city.heroes[0].attack = 1;  // and hero 1 to the next place
-    }));
+    EXPECT(old->stats.attack == 10 && old[old->squads].size() == 1 && old[old->heroes].find(1)->second.attack == 30);
+    old[old->name] = "Rome, as an old program calls it, with a name that is too long for the place of the first";
+    old->stats.attack = 12;
+    for (int i = 0; i != 20; ++i) {   // the squads move to a larger block
+        old[old->squads].push_back({.attack = i, .rest = {}});
+    }
+    old[old->heroes][0].attack = 1;   // and hero 1 to the next place
 
     send(old, current);
-    current.read([](const City3& city) {
+    {
+        const lib::XBuffer<City3>& in = current;
+        const City3& city = *in;
+        const auto squads = in[city.squads];
+        const auto heroes = in[city.heroes];
         EXPECT(city.stats.attack == 12 && city.stats.mood == Mood::angry);
-        EXPECT(city.squads.size() == 21 && *city.squads[0].bonus == 5 && !city.squads[1].bonus.has_value());
-        EXPECT(city.heroes.find(1)->second.defense == -3 && city.heroes.find(0)->second.defense == 0);
+        EXPECT(squads.size() == 21 && *squads[0].bonus == 5 && !squads[1].bonus.has_value());
+        EXPECT(heroes.find(1)->second.defense == -3 && heroes.find(0)->second.defense == 0);
         EXPECT(city.guest->ready && city.walls == 11 && city.founded == 753 && city.reward.count == 2);
-    });
+    }
 
     // A record that the old program writes as a whole has only what it knows.
-    EXPECT(old.edit([](City1& city) { city.squads[0] = {.attack = 20, .rest = {}}; }));
+    old[old->squads][0] = {.attack = 20, .rest = {}};
     send(old, current);
-    current.read([](const City3& city) { EXPECT(!city.squads[0].bonus.has_value() && city.squads[0].attack == 20); });
+    const Stats3& first = current[current->squads][0];
+    EXPECT(!first.bonus.has_value() && first.attack == 20);
 }
 
 // Changes of a program with version FROM, as deltas to one with version TO and from there back to one with FROM.
@@ -318,7 +325,7 @@ void exchange_deltas(test::Random& random, int frames) {
         content.parts[field] = checker::random_value(*from.root->fields[field].type, random);
         fill_spare(*from.root, content, random, false);
         const std::string message = checker::pack(from, FINGERPRINT, content);
-        REQUIRE(UNTRUSTED.load(buffer, Aligned(from_wire<FROM>(message)).bytes()));
+        REQUIRE(UNTRUSTED.load(buffer, message));
         REQUIRE(sender.next(buffer, frame));
         REQUIRE(receiver.apply(between, Aligned(frame).bytes(), test::LARGE_LIMIT));
         const checker::Result expected = checker::check_compact(to, FINGERPRINT, message);
@@ -345,9 +352,9 @@ void transactions_and_deltas() {
         REQUIRE(to_current.apply(current, Aligned(frame).bytes(), test::LARGE_LIMIT));
     };
     REQUIRE(from_old.transact(old, [](const City1& city, lib::XWriter& writer) {
-        writer.write(city.name) = "a city with a name that has a block of its own";
-        writer.append(city.squads).attack = 20;
-        writer.entry(city.heroes, 1).attack = 30;
+        writer[city.name] = "a city with a name that has a block of its own";
+        writer[city.squads].emplace_back().attack = 20;
+        writer[city.heroes][1].attack = 30;
         return true;
     }));
     send_old();
@@ -359,45 +366,48 @@ void transactions_and_deltas() {
         REQUIRE(to_old.apply(old, Aligned(frame).bytes(), test::LARGE_LIMIT));
     };
     REQUIRE(from_current.transact(current, [](const City3& city, lib::XWriter& writer) {
-        EXPECT(city.squads[0].attack == 20 && !city.squads[0].bonus.has_value() && city.founded == 0);
-        writer.write(city.squads[0].bonus) = 5;
-        writer.entry(city.heroes, 1).defense = -3;
+        auto& squad = writer[city.squads][0];
+        EXPECT(squad.attack == 20 && !squad.bonus.has_value() && city.founded == 0);
+        squad.bonus = 5;
+        writer[city.heroes][1].defense = -3;
         writer.write(city.founded) = 753;
         return true;
     }));
     send_current();
-    EXPECT(to_wire<City1>(packed(old)) == to_wire<City3>(packed(current)));
+    EXPECT(packed(old) == packed(current));
 
     // The old program does not see what the new one wrote, so a refused transaction and one that moves elements keep it.
     EXPECT(from_old.transact(old, [](const City1& city, lib::XWriter& writer) {
-        writer.write(city.squads[0]) = {.attack = 21, .rest = {}};
-        writer.entry(city.heroes, 0).attack = 1;
-        writer.erase(city.heroes, 1);
+        writer[city.squads][0] = {.attack = 21, .rest = {}};
+        writer[city.heroes][0].attack = 1;
+        writer[city.heroes].erase(1);
         return false;
     }).code() == lib::XErrc::refused);
     REQUIRE(from_old.transact(old, [](const City1& city, lib::XWriter& writer) {
-        writer.write(city.squads[0].attack) = 21;
-        writer.insert(city.squads, city.squads.begin()).attack = 19;
-        writer.entry(city.heroes, 0).attack = 1;
+        auto&& squads = writer[city.squads];
+        squads[0].attack = 21;
+        squads.emplace(squads.begin())->attack = 19;
+        writer[city.heroes][0].attack = 1;
         return true;
     }));
     from_old.restart();   // `current` was changed by its own program in between
     send_old();
-    current.read([](const City3& city) {
-        EXPECT(city.squads.size() == 2 && city.squads[0].attack == 19 && !city.squads[0].bonus.has_value());
-        EXPECT(city.squads[1].attack == 21 && *city.squads[1].bonus == 5);
-        EXPECT(city.heroes.size() == 2 && city.heroes.find(1)->second.attack == 30 && city.heroes.find(1)->second.defense == -3);
-        EXPECT(city.founded == 753);
-    });
-    EXPECT(to_wire<City1>(packed(old)) == to_wire<City3>(packed(current)));
+    const lib::XBuffer<City3>& in = current;
+    const auto squads = in[in->squads];
+    const auto heroes = in[in->heroes];
+    EXPECT(squads.size() == 2 && squads[0].attack == 19 && !squads[0].bonus.has_value());
+    EXPECT(squads[1].attack == 21 && *squads[1].bonus == 5);
+    EXPECT(heroes.size() == 2 && heroes.find(1)->second.attack == 30 && heroes.find(1)->second.defense == -3);
+    EXPECT(in->founded == 753);
+    EXPECT(packed(old) == packed(current));
 }
 
 // What a program leaves in an XSpare is a field for a later one, which checks it on an untrusted link.
 void bytes_in_a_spare() {
     lib::XBuffer<City1> old;
-    EXPECT(old.edit([](City1& city) { city.stats.rest.bytes[2] = XSpare<12>::Byte{7}; }));  // where Stats2 has `ready`
+    old->stats.rest.bytes[2] = XSpare<12>::Byte{7};  // where Stats2 has `ready`
     EXPECT(UNTRUSTED.load(old, packed(old)));
-    const std::string message = from_wire<City2>(to_wire<City1>(packed(old)));
+    const std::string message = packed(old);
     lib::XBuffer<City2> later;
     EXPECT(UNTRUSTED.load(later, message).code() == lib::XErrc::damaged);
     // On a trusted one only debug builds look at it.
