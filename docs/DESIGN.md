@@ -603,6 +603,9 @@ containers on this branch (`type`, `config`, `status`, `memory`, `layout`, `keys
 format and its samples. Starts after the declarations and writes against them; what cannot run yet waits for part 1.
 - Done: every rule of FORMAT.md and every row of API.md that this version keeps has a test; 15 mistakes put into the library on
   purpose are all found.
+- Built so far: `tests/format`, the second reader of the format, and what writes images that the library would not write. It
+  agrees with the prototype in 60,000 images and packed messages. `frames.hpp` has fixed messages, the hello and the frames. In
+  `tests/public` the message and the random changes that all tests share, and `test_model`; the others follow one by one.
 
 **Part 3, C# and sharing.** Sections 6 and 7. `csharp/`, the generator, `XShared`, `from()`. The C interface comes first and
 early, since part 5 needs it.

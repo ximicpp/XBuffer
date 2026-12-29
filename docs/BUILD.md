@@ -45,7 +45,6 @@ A prerelease is only found without a version: `find_package(XBuffer CONFIG REQUI
 | --- | --- | --- |
 | `XBUFFER_BUILD_TESTS`, `XBUFFER_BUILD_EXAMPLES`, `XBUFFER_INSTALL` | on, off in a subproject | |
 | `XBUFFER_BUILD_GAMESERVER_DEMO` | off | [demo/gameserver](../demo/gameserver/README.md): the servers on Linux and macOS, the client also on Windows |
-| `XBUFFER_TEST_2X` | off | the tests run on 2.x as well ([CONTRIBUTING.md](../CONTRIBUTING.md#tests)) |
 
 ## Without CMake
 

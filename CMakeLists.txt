@@ -39,6 +39,8 @@ if(XBUFFER_BUILD_TESTS)
     # The other tests, the examples, the demo and the rest of the C# version still use the library of rewrite/core. Each comes
     # back into the build with its part of the plan in docs/DESIGN.md.
     add_subdirectory(tests/api)
+    add_subdirectory(tests/format)
+    add_subdirectory(tests/public)
     add_subdirectory(tests/extensions)
     add_subdirectory(csharp/native)
     add_subdirectory(csharp/tests/native)
