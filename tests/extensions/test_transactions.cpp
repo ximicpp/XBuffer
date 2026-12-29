@@ -308,6 +308,118 @@ void a_handler_throws() {
     test::gWhere.clear();
 }
 
+// The function catches what the handler throws, goes on and succeeds. A change that has ended in the middle because the old bytes
+// could not be saved must not stay: then transact() says no_memory and puts everything back.
+template <class Message>
+void a_handler_throws_and_it_goes_on() {
+    lib::set_memory_handler([](std::size_t) -> bool { throw Thrown{}; });
+    void* const last = lib::image::take_reserve(1);
+    Random random(7);
+    int caught = 0, kept = 0, refused = 0;
+    for (int round = 0; round != 100; ++round) {
+        test::gWhere = "round " + std::to_string(round) + ", the handler throws and the function goes on";
+        lib::XBuffer<Message> buffer(test::LARGE_LIMIT);
+        for (int i = 0; i != 60; ++i) {
+            test::change(buffer, *buffer, Random(random()));
+        }
+        for (int again = 0; again != 4; ++again) {
+            const std::string image = test::borrowed(buffer);
+            const lib::XStatus status = transact(buffer, [&](const Message& unit, lib::XWriter& writer) {
+                for (int i = 0; i != 30; ++i) {
+                    const Random each(random());
+                    test::gNoMemory = random() % 3 == 0;
+                    try {
+                        test::change_named(buffer, writer, unit, each, [](std::size_t change) {
+                            test::gNoMemory = test::gNoMemory && !test::uses_the_buffer(change);
+                        });
+                    } catch (const Thrown&) {
+                        ++caught;
+                    }
+                    test::gNoMemory = false;
+                }
+                return true;
+            });
+            ++(status ? kept : refused);
+            EXPECT(status || (status.code() == XErrc::no_memory && test::borrowed(buffer) == image));
+            test::verify_itself(buffer);
+        }
+    }
+    EXPECT_THAT(last != nullptr && caught > 200 && kept > 50 && refused > 50,
+                std::to_string(caught) + " " + std::to_string(kept) + " " + std::to_string(refused));
+    lib::image::give_to_heap(last);
+    lib::set_memory_handler(nullptr);
+    test::gWhere.clear();
+}
+
+// The memory for the old bytes ends at each point of one change. What throws comes before the first byte of a container changes, so
+// the function can go on reading.
+template <class Message>
+void a_change_without_memory_to_save() {
+    lib::set_memory_handler([](std::size_t) -> bool { throw Thrown{}; });
+    void* const last = lib::image::take_reserve(1);
+    lib::XBuffer<Message> buffer(test::LARGE_LIMIT), other(test::LARGE_LIMIT);
+    for (std::uint32_t i = 0; i != 8; ++i) {
+        for (lib::XBuffer<Message>* const each : {&buffer, &other}) {
+            lib::XBuffer<Message>& to = *each;
+            to[to[to->bag][10 * i].name] = "a name that needs a block " + std::to_string(i);
+            to[to->counts][static_cast<std::int16_t>(each == &other ? 3 * i : 5 * i)] = i;
+        }
+        auto& item = buffer[buffer->items].emplace_back();
+        for (std::uint32_t n = 0; i % 2 == 0 && n != 40; ++n) {
+            buffer[item.marks].push_back(n);
+        }
+    }
+    buffer[buffer->bag].erase(40);   // its value is where the next one goes
+    const checker::Value before = test::content_in(buffer);
+    int caught[3] = {};
+    for (int change = 0; change != 3; ++change) {
+        for (int at = 0; at != 140; ++at) {
+            const int saved = at / 2;   // entries of 16 bytes, and one of 24 or not: so the memory ends at each multiple of 8
+            test::gWhere = "change " + std::to_string(change) + ", " + std::to_string(at) + " halves saved before";
+            const std::string image = test::borrowed(buffer);
+            const lib::XStatus status = transact(buffer, [&](const Message& unit, lib::XWriter& writer) {
+                const lib::XConstSpace reading(writer);
+                const std::uint32_t level = unit.level;
+                if (at % 2 != 0) {
+                    writer.write(unit.tags);
+                }
+                for (int i = 0; i != saved; ++i) {
+                    writer.write(unit.level) = level;
+                }
+                const auto one = [&] {
+                    if (change == 0) {
+                        writer[unit.bag][15].id = 1;
+                    } else if (change == 1) {
+                        writer.copy(unit.counts, other, other->counts);
+                    } else {
+                        writer.copy(*reading[unit.items].begin(), writer, reading[unit.items].begin()[1]);   // which has no marks
+                    }
+                };
+                test::gNoMemory = true;
+                try {
+                    one();
+                } catch (const Thrown&) {
+                    ++caught[change];
+                    test::gNoMemory = false;
+                    const bool same = test::content_of(reading, unit) == before;
+                    EXPECT(same || change == 2);   // a record is copied one container after the other
+                    one();
+                }
+                test::gNoMemory = false;
+                static_cast<void>(test::content_of(reading, unit));
+                return false;
+            });
+            EXPECT(status.code() == XErrc::refused);
+            EXPECT(test::borrowed(buffer) == image);
+            test::verify_itself(buffer);
+        }
+    }
+    EXPECT(last != nullptr && caught[0] > 0 && caught[1] > 0 && caught[2] > 0);
+    lib::image::give_to_heap(last);
+    lib::set_memory_handler(nullptr);
+    test::gWhere.clear();
+}
+
 // ---------------------------------------------------------------- one rule after the other
 
 template <class In, class Unit>
@@ -527,6 +639,8 @@ void all(std::uint64_t seed, int rounds) {
         every_allocation<Message>();
         dead_without_memory<Message>();
         a_handler_throws<Message>();
+        a_handler_throws_and_it_goes_on<Message>();
+        a_change_without_memory_to_save<Message>();
     }
     Transactions<Message>(seed).run(rounds);
 }

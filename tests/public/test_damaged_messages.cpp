@@ -1,7 +1,8 @@
 // The untrusted link against the checker of tests/format, which shares no code with the library: both take the same
 // messages and refuse the same ones with the same code, a refused message changes nothing, and what is taken packs to the
 // same bytes again. view() only makes sure that the content can be read: it takes every message that load() takes, and
-// what it takes besides can be read to its end and searched. Each rule for compact messages in docs/FORMAT.md is broken alone.
+// what it takes besides can be read to its end, searched, and copied into a buffer. Each rule for compact messages in
+// docs/FORMAT.md is broken alone.
 //
 //   test_damaged_messages [SEED [MESSAGES]]     best with the address and undefined behaviour sanitizers
 #include "../format/random_messages.hpp"
@@ -206,6 +207,12 @@ private:
         if (expected.verdict == Verdict::ok) {
             EXPECT(content == expected.content);
         }
+        // Into new blocks, and into those that the messages before have left.
+        lib::XBuffer<Message> made;
+        made.copy(*made, view, *view);
+        EXPECT(test::content_in(made) == content);
+        mCopy.copy(*mCopy, view, *view);
+        EXPECT(test::content_in(mCopy) == content);
         // Keys in the wrong order may not be found, but nobody looks for them outside the message.
         const auto find_all = [&](const auto& map) {
             for (const auto& entry : view[map]) {
@@ -231,6 +238,7 @@ private:
 
     Random mRandom;
     lib::XBuffer<Message> mTarget;
+    lib::XBuffer<Message> mCopy;
     std::string mBefore;
     std::map<Verdict, int> mCounts;
     int mViews[2] = {};  // taken by view(): damaged ones, and those without a fault
@@ -255,6 +263,53 @@ void one_block_for_many_strings() {
     }
     EXPECT(UNTRUSTED.load(buffer, Bytes(message)).code() == lib::XErrc::damaged);
     EXPECT(UNTRUSTED.template view<Message>(Bytes(message)).status().code() == lib::XErrc::damaged);
+}
+
+// In front of the first block lie the header and the root. A handle to a place there leads nowhere, and an offset below 8 is what
+// the library itself takes for "no block": a copy of such a handle would keep the size and lead out of the buffer.
+template <class Message>
+void handles_in_front_of_the_blocks() {
+    lib::XBuffer<Message> buffer;
+    lib::XBuffer<Message> target;   // which has blocks for all of them
+    for (lib::XBuffer<Message>* const each : {&buffer, &target}) {
+        lib::XBuffer<Message>& to = *each;
+        to[to->name] = std::string(5000, 'n');
+        for (std::uint32_t i = 0; i != 20; ++i) {
+            to[to->steps].push_back(static_cast<std::uint16_t>(i));
+            to[to->counts][static_cast<std::int16_t>(i)] = i;
+        }
+        auto& item = to[to->items].emplace_back();
+        to[item.name] = "a name that needs a block";
+        to[item.marks].push_back(1);
+    }
+    const std::string message = test::packed(buffer);
+    const test::Aligned bytes(message);
+    const auto whole = UNTRUSTED.template view<Message>(bytes.bytes());
+    REQUIRE(whole);
+    const auto& item = whole[whole->items][0];
+    const std::size_t blocks = message.find(std::string(5000, 'n'));
+    for (const void* const container : {static_cast<const void*>(&whole->name), static_cast<const void*>(&whole->steps),
+                                        static_cast<const void*>(&whole->counts), static_cast<const void*>(&whole->items),
+                                        static_cast<const void*>(&item.name), static_cast<const void*>(&item.marks)}) {
+        const std::size_t handle = static_cast<std::size_t>(static_cast<const std::byte*>(container) - bytes.bytes().data());
+        for (std::size_t at = 0; at != blocks; at += 8) {
+            for (const std::size_t size : {1u, 7u, 8u, 20u, 400u}) {
+                std::string damaged = message;
+                checker::write_handle(damaged, handle, checker::State::exact, at, size);
+                const test::Aligned given(damaged);
+                test::gWhere = "the handle at " + std::to_string(handle) + " leads to " + std::to_string(at) + ", size " +
+                               std::to_string(size);
+                EXPECT(UNTRUSTED.load(target, given.bytes()).code() == lib::XErrc::damaged);
+                const auto view = UNTRUSTED.template view<Message>(given.bytes());
+                EXPECT(view.status().code() == lib::XErrc::damaged);
+                if (view) {
+                    target.copy(*target, view, *view);
+                    EXPECT(test::content_in(target) == test::content_in(view));
+                }
+            }
+        }
+    }
+    test::gWhere.clear();
 }
 
 }  // namespace
@@ -284,5 +339,7 @@ int main(int argc, char** argv) {
     }
     one_block_for_many_strings<game::Unit<game::Lib>>();
     one_block_for_many_strings<game::Unit<game::Marked>>();
+    handles_in_front_of_the_blocks<game::Unit<game::Lib>>();
+    handles_in_front_of_the_blocks<game::Unit<game::Marked>>();
     return test::finish("test_damaged_messages");
 }

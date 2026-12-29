@@ -189,30 +189,31 @@ namespace XBufferNet {
         public struct Enumerator {
             readonly XCtl* c;
             readonly byte* p;
-            uint v;
+            ulong state;                    // XCtl.State() when the list was looked at. The upper half is the number of this view
             ulong seen;                     // the handle of the list
             byte* place, end;
             [MethodImpl(XT.Inline)]
             internal Enumerator(XVectorOf<V> list) {
                 c = list.c;
                 p = list.p;
-                v = list.v;
+                state = (ulong)list.v << 32;
                 seen = 0;
                 end = null;
                 place = end - V.Stride;
             }
-            public readonly V Current { [MethodImpl(XT.Inline)] get => V.At(c, place, v); }
+            public readonly V Current { [MethodImpl(XT.Inline)] get => V.At(c, place, (uint)(state >> 32)); }
             [MethodImpl(XT.Inline)]
             public bool MoveNext() {
-                v = XCtl.See(c, p, v, sizeof(XHandle));
                 place += V.Stride;
-                ulong handle = Unsafe.ReadUnaligned<ulong>(p);
-                if (handle != seen) {       // the first element, or the list has changed
+                // The first element, or something has changed. A large list can get other memory and keep its handle: then `state`
+                // is another one.
+                if (XCtl.State(c) != state || Unsafe.ReadUnaligned<ulong>(p) != seen) {
+                    state = (ulong)XCtl.See(c, p, (uint)(state >> 32), sizeof(XHandle)) << 32 | c->roomLast;
                     nint before = (nint)(place - end) + (nint)(seen >> 32) * V.Stride;
-                    seen = handle;
+                    seen = Unsafe.ReadUnaligned<ulong>(p);
                     byte* content = XCtl.Content(c, ((XHandle*)p)->at);
                     place = content + before;
-                    end = content + (nint)(handle >> 32) * V.Stride;
+                    end = content + (nint)(seen >> 32) * V.Stride;
                 }
                 return place < end;
             }

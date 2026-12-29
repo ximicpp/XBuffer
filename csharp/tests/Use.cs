@@ -23,6 +23,7 @@ internal static class Use {
             Deltas();
             Receiving();
             Asynchronous();
+            LoopsThatGrow();
         }
         EndedElements();
         Readers();
@@ -564,6 +565,25 @@ internal static class Use {
     }
 
     // Rule 2, with checks: an element that is gone, or that its container has moved.
+    // A large list that has a piece of memory for itself grows with its block: the handle stays, and all elements are elsewhere.
+    static void LoopsThatGrow() {
+        Test.Doing = "lists that grow in a loop";
+        using var buffer = new XBuffer<Report>();
+        var list = buffer.Root.loose;
+        for (int i = 0; i < 9000; ++i) list.Add();
+        uint step = 0;
+        foreach (var one in list) {
+            one.count = step++;
+            if (step % 100 == 50) list.Reserve(list.Count * 2 + (int)step * 100);
+            if (step % 100 != 0) continue;
+            int more = 10000 + (int)step * 100;
+            list.Resize(list.Count + more);
+            list.RemoveRange(list.Count - more, more);
+        }
+        Test.Require(step == 9000 && list.Count == 9000, "each element once");
+        for (int i = 0; i < 9000; ++i) Test.Require(list[i].count == i, "what the loop has written");
+    }
+
     static void EndedElements() {
         Test.Doing = "elements that end";
         XChecks.Enabled = true;

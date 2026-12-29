@@ -3,9 +3,9 @@ import ctypes
 import sys
 
 from ._native import (EMPTY, GONE, HELD, MOST_BYTES, OK, OVER_LIMIT, UNTOUCHED, Error, OverLimit, address_of, byref, control_at,
-                      failed, in_use, lend, new_control, pointer, u8, u32, xc_attach, xc_borrow, xc_check_hello, xc_clear,
-                      xc_commit, xc_copy, xc_hello, xc_load, xc_memory, xc_pack_into, xc_prepare, xc_reserve, xc_set_limit,
-                      xc_size, xc_take_memory, xc_tidy)
+                      failed, in_use, lend, new_control, pointer, size_for, u8, u32, xc_attach, xc_borrow, xc_check_hello,
+                      xc_clear, xc_commit, xc_copy, xc_hello, xc_load, xc_memory, xc_pack_into, xc_prepare, xc_reserve,
+                      xc_set_limit, xc_size, xc_take_memory, xc_tidy)
 from ._types import view_at
 
 _HEADER = 32            # the bytes in front of the root
@@ -50,7 +50,8 @@ class Buffer:
     __slots__ = "_c", "_kind", "_limit", "_borrowed", "_incoming", "_room", "__weakref__"
 
     def __init__(self, kind, limit=None):
-        self._start(kind, new_control(kind._message, MOST_BYTES if limit is None else limit, _checks), limit)
+        limit = MOST_BYTES if limit is None else size_for(limit)
+        self._start(kind, new_control(kind._message, limit, _checks), limit)
 
     @classmethod
     def _attach(cls, kind, address):
@@ -58,12 +59,12 @@ class Buffer:
             raise ValueError("XBuffer: attach() needs the address of a message")
         _done(xc_attach(address, kind._message))
         buffer = cls.__new__(cls)
-        buffer._start(kind, control_at(address, True, _checks), None)
+        buffer._start(kind, control_at(address, True, _checks), MOST_BYTES)
         return buffer
 
     def _start(self, kind, control, limit):
         self._kind, self._c = kind, control
-        self._limit = MOST_BYTES if limit is None else limit
+        self._limit = limit
         self._borrowed = self._incoming = self._room = None
 
     def _live(self):
@@ -146,28 +147,31 @@ class Buffer:
         """Takes a message from bytes, bytearray or a memoryview. Unless it is trusted, every byte is checked, and only what pack()
         writes is taken. `limit`: the largest one that is taken; without it that of this buffer."""
         source, size = _source(message)
-        _done(xc_load(self._ending().address, source, size, not trusted, self._limit if limit is None else limit))
+        limit = self._limit if limit is None else size_for(limit)
+        _done(xc_load(self._ending().address, source, size_for(size), not trusted, limit))
 
     def prepare(self, size, *, limit=None):
         """Receiving without a copy: read the message from the network into the memoryview that this returns, then call commit().
         Until then the buffer is empty."""
+        wanted, limit = size_for(size), self._limit if limit is None else size_for(limit)
         c = self._ending()
         if self._incoming is None:
             self._incoming = new_control(self._kind._message, MOST_BYTES)
         self._end_room()
         place = pointer()
-        _done(xc_prepare(self._incoming.address, c.address, size, self._limit if limit is None else limit, byref(place)))
-        self._room = memoryview(lend(self._incoming, self._incoming.borrowed, place.value, size)).cast("B")
+        _done(xc_prepare(self._incoming.address, c.address, wanted, limit, byref(place)))
+        self._room = memoryview(lend(self._incoming, self._incoming.borrowed, place.value, wanted)).cast("B")
         return self._room
 
     def commit(self, size=None, *, trusted=False, limit=None):
         """Takes the first `size` bytes of what prepare() gave as the message, or all of them. If it is refused, they are gone."""
         if self._room is None:
             raise ValueError("XBuffer: commit() without prepare()")
-        size = self._room.nbytes if size is None else size
+        size = self._room.nbytes if size is None else size_for(size)
+        limit = self._limit if limit is None else size_for(limit)
         c = self._ending()
         self._end_room()
-        _done(xc_commit(self._incoming.address, c.address, size, not trusted, self._limit if limit is None else limit))
+        _done(xc_commit(self._incoming.address, c.address, size, not trusted, limit))
 
     def _end_room(self):
         if self._room is not None:
@@ -189,10 +193,12 @@ class Buffer:
 
     def reserve(self, size):
         """Room for a message of this size in bytes."""
+        size = size_for(size)
         _done(xc_reserve(self._ending().address, size))
 
     def set_limit(self, limit):
         """It counts when the message is sent, and for what is received."""
+        limit = size_for(limit)
         xc_set_limit(self._live().address, limit)
         self._limit = limit
 

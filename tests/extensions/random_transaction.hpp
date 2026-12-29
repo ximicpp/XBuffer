@@ -42,11 +42,13 @@ U& come_in(lib::XBuffer<U>& buffer, const U&) {
 }
 
 inline constexpr std::size_t NAMED_CHANGES = 52;
+// These also use functions of the buffer, which can end the program if its memory handler throws.
+inline bool uses_the_buffer(std::size_t change) { return change == 33 || change == 36 || change == 38 || change == 44; }
 
 // Called with the same generator for the model and for the message; returns what the writer returned. `in` is the buffer or a
-// game::Direct.
-template <class In, class W, class U>
-std::size_t change_named(In& in, W& w, const U& u, Random random) {
+// game::Direct. chosen(number) is called once it is known which change it will be.
+template <class In, class W, class U, class F>
+std::size_t change_named(In& in, W& w, const U& u, Random random, F chosen) {
     const auto below = [&](std::size_t n) { return static_cast<std::size_t>(random() % n); };
     const auto text = [&] { return random_text(random); };
     const auto pick = [&](const auto& list) -> const auto& { return *position(list, below(list.size())); };   // names nothing
@@ -62,7 +64,9 @@ std::size_t change_named(In& in, W& w, const U& u, Random random) {
     const std::int16_t small_key = static_cast<std::int16_t>(static_cast<int>(below(40)) - 20);
     std::string word = "n" + std::to_string(below(20));   // one draw in each statement: the same change with every compiler
     word += below(3) == 0 ? " with a longer name" : "";
-    switch (below(NAMED_CHANGES)) {
+    const std::size_t change_number = below(NAMED_CHANGES);
+    chosen(change_number);
+    switch (change_number) {
         case 0:
             w.write(u.level) += 1;
             w.write(u.weight) = 1.5;
@@ -317,6 +321,10 @@ std::size_t change_named(In& in, W& w, const U& u, Random random) {
             }
     }
     return 0;
+}
+template <class In, class W, class U>
+std::size_t change_named(In& in, W& w, const U& u, Random random) {
+    return change_named(in, w, u, random, [](std::size_t) {});
 }
 
 }  // namespace test
