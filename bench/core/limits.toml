@@ -14,6 +14,8 @@ base = "afee66e2"
 "*.send_recv" = 1.05
 "*.pack" = 1.05
 "*.recv_full" = 1.05
+# Appends 32 numbers one by one, which costs what looking at a handle costs. The owner has decided on 2026-12-29: this cell only.
+"flat.rw" = 1.12
 "*.rw" = 1.05
 "small.edit_scalar" = 1.05
 "small.edit_push_pop" = 1.05

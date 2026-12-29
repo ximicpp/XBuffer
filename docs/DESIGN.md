@@ -627,8 +627,8 @@ within the limits but these. On 2026-12-29 the owner has decided that a small op
 that was tried may take up to 1.25 of 2.x; whole messages keep their limits. Each cell gets the lowest limit that it needs.
 `buffer.copy` was to get 1.40 and `crowd.walk_items` 1.18, but neither needs it since `tidy()` lays out a message in pieces
 anew: 1.36 became 0.57, because a copy no longer takes dead blocks along, and 1.17 became 0.95. `flat.rw` changes a whole
-message, if a small one, so it is not covered: it keeps 1.05 until the owner has decided about it. x86-64 in the cloud,
-medians of 9 and of 25 pairs of runs, the higher one:
+message, if a small one, so the owner has decided about it alone. x86-64 in the cloud, medians of 9 and of 25 pairs of runs,
+the higher one:
 
 | | GCC / Clang | the same for players | Limit before | Limit | Why |
 | --- | --- | --- | --- | --- | --- |
@@ -637,7 +637,7 @@ medians of 9 and of 25 pairs of runs, the higher one:
 | `string.compare` | 1.14 / 1.07 | 1.12 / 1.06 | 1.10 | 1.15 | 0.3 ns: a text can lie in its handle |
 | `records.walk_ordered_20` | 1.13 / 1.07 | 1.13 / 1.07 | 1.05 | 1.15 | keys and values are apart: one more instruction for each record |
 | `records.walk_ordered_100`, `_1000` | 1.09, 1.07 / 1.03, 1.00 | 1.08, 1.04 / 1.03, 1.01 | 1.05 | 1.10, 1.08 | the same |
-| `flat.rw` | 1.08 / 1.06 | 1.12 / 1.02 | 1.05 | open | 32 numbers appended one by one to lists of 8, each of which looks at the two bounds of a handle |
+| `flat.rw` | 1.08 / 1.06 | 1.12 / 1.06 | 1.05 | 1.12 | 32 numbers appended one by one to lists of 8, each of which looks at the two bounds of a handle |
 | `vector.erase_number` | 1.02 / 1.03 | 1.11 / 1.14 | 1.10 | 1.15 | for players the number that is no longer there is zeroed |
 
 A cell where a loop does nothing but follow handles stays above 2.x, because each one costs a comparison and an addition
