@@ -17,13 +17,6 @@ inline constexpr std::size_t LIMIT = std::size_t{1} << 28;
 using Space = const Direct;
 using ConstSpace = Direct;
 
-struct Fields {
-    template <class X>
-    X& operator[](X& field) const noexcept {
-        return field;
-    }
-};
-
 template <class T>
 class Object {
 public:
@@ -37,12 +30,6 @@ public:
         if (!mBuffer.edit([&](T& root) { f(direct, root); })) [[unlikely]] {
             fail(mBuffer.error_message());
         }
-    }
-    // f(in, root), where in[field] is the field itself.
-    template <class F>
-    void change(F&& f) {
-        const Fields in;
-        edit([&](T& root) { f(in, root); });
     }
     template <class F>
     void round(F&& f) {
