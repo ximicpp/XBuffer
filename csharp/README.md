@@ -32,10 +32,8 @@ dotnet run --project csharp/tests/bench -c Release             # time and garbag
 ```
 
 The tests make the same random changes in C#, in C++, and in turn from both sides on one message, some of them in transactions,
-and compare the images, the messages and the deltas byte by byte; `Tests SEEDS DAMAGED` says how many. CTest covers the generator (`test_csharp_generator`; `--write` updates
-the committed files) and the native library (`test_native_core`).
-
-Not back yet on this branch: the frozen messages of the format (`tests/Samples.cs`).
+and compare the images, the messages and the deltas byte by byte; `Tests SEEDS DAMAGED` says how many. CTest covers the
+generator (`test_csharp_generator`; `--write` updates the committed files) and the native library (`test_native_core`).
 
 For NativeAOT, publish a project of your own with `<PublishAot>true</PublishAot>` and the items of `tests/Tests.csproj`;
 `-p:PublishAot=true` on the command line does not work.

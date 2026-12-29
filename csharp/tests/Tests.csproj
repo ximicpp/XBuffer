@@ -14,8 +14,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- Samples.cs comes back with the frozen messages of the format with offsets. -->
-    <Compile Include="*.cs" Exclude="Samples.cs" />
+    <Compile Include="*.cs" />
     <EmbeddedResource Include="../../tests/format/samples/*.*" LogicalName="%(Filename)%(Extension)" />
     <None Include="$(NativeDirectory)/*xbuffer_*.*" CopyToOutputDirectory="PreserveNewest" Visible="false" />
     <ProjectReference Include="Messages/Messages.csproj" />

@@ -15,6 +15,7 @@ internal static class Program {
         int damaged = args.Length > 1 ? int.Parse(args[1], CultureInfo.InvariantCulture) : 100000;
         try {
             Messages();
+            Frozen.Samples.Run();
             Use.Run();
             IsFound(EndedReference, "through a reference that had ended");
             IsFound(WrittenReceiver, "into a buffer that receives deltas");

@@ -655,7 +655,8 @@ early, since part 5 needs it.
   checks.yml also runs them with C++ code from a debug build. A buffer with `XChecks` has a ledger too, which finds what a `ref`
   writes after its end. The example is [examples/shared](../csharp/examples/shared). Section 11 has the numbers. For them the
   walks along the tables that pack and check a message, which C++ uses too, got a loop of their own for texts and for records with
-  a name. Transactions and deltas are those of part 4 behind the C interface. Open: the frozen samples of part 2 in C#.
+  a name. Transactions and deltas are those of part 4 behind the C interface. `tests/Samples.cs` reads the samples of part 2 and
+  writes them again.
 
 **Part 4, transactions, deltas and the other extensions.** Section 10, C++ first, then in C# together with part 3. Handshake,
 evolution, fixed messages and reflection are a first small pull request.

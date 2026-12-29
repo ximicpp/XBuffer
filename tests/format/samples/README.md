@@ -1,11 +1,11 @@
 # Messages of format version 1
 
-The library writes these files. They can still change until the [format](../../../docs/FORMAT.md) is frozen, which is at the end of
-the [plan](../../../docs/DESIGN.md#13-the-plan). From then on every later version has to read them, on every platform and in every
-language. [test_samples](../../public/test_samples.cpp) does that in C++, and compares the content with a model and with what
-[checker.hpp](../checker.hpp) finds, which shares no code with the library. [Samples.cs](../../../csharp/tests/Samples.cs) will do
-it in C#, from the text files alone. The types are in [samples.hpp](../../public/samples.hpp), as C++ structs and in the short form
-that the text files use.
+The library writes these files. They can still change until the [format](../../../docs/FORMAT.md) is frozen, which is at the end
+of the [plan](../../../docs/DESIGN.md#13-the-plan). From then on every later version has to read them, on every platform and in
+every language. [test_samples](../../public/test_samples.cpp) does that in C++, and compares the content with a model and with
+what [checker.hpp](../checker.hpp) finds, which shares no code with the library. [Samples.cs](../../../csharp/tests/Samples.cs)
+does it in C#, from the text files alone. The types are in [samples.hpp](../../public/samples.hpp), as C++ structs and in the
+short form that the text files use.
 
 | Files | What they are | A later version |
 | --- | --- | --- |
