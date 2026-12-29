@@ -316,7 +316,8 @@ This is the whole rule, for C++, C# and Python:
    `clear()`, `copy_from()`, `reserve()`, with moving and swapping it, for both buffers, with the beginning and the end of a
    transaction, and with the buffer.
 2. A reference to an element ends when its own list gets or loses elements in front of it or has to grow; a reference to a value
-   of a map with [values that stay](#3-the-bytes) when its own key goes or the map has to grow.
+   of a map with [values that stay](#3-the-bytes) when its own key goes or the map has to grow. The first key that goes from a map
+   without room, as messages from elsewhere have them, also counts as growing: the map gets its places then.
 3. Nothing else ends one. Memory of a message is not given back before a call of rule 1, so breaking rule 2 does not touch
    memory of somebody else. One exception: the list of 64 KB or more in [section 4](#4-the-memory-of-a-message).
 
@@ -592,8 +593,10 @@ containers on this branch (`type`, `config`, `status`, `memory`, `layout`, `keys
   of section 11. It moves the tests that it needs itself.
 - Done: `tests/public` for buffers, containers, maps, receiving and damaged messages passes; every cell within its limit or
   decided; at most 7,000 lines, 800 in a file (5,000 should do). The prototype is removed.
-- Built so far: the first pull request. `space.hpp` has the control block, `content.hpp` and `message.hpp` what C# and Python
-  will call too, `string`, `vector`, `map`, `optional`, `buffer` and `receiver.hpp` the interface;
+- Built so far: everything but the debug checks and the speed of section 11. `space.hpp` has the control block, `blocks.hpp`
+  the pieces and the chains. `content.hpp`, `entries.hpp` and `message.hpp` are what C# and Python call too, with `walk.hpp` for
+  the walks along the tables, `search.hpp` for keys and `check.hpp` for messages that are not trusted. `pack.hpp` is the same
+  walk made for each type. `string`, `vector`, `map`, `optional`, `buffer` and `receiver.hpp` are the interface;
   [calls.cpp](../tests/api/calls.cpp) uses all of it.
 
 **Part 2, tests and benchmarks.** Section 12 without C#, Python and platforms; `bench/core` and its limits; the reader of the

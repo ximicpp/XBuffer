@@ -9,6 +9,7 @@
 #include <xbuffer/type.hpp>
 
 #include <atomic>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -115,18 +116,105 @@ inline constexpr std::uint64_t SHARED_VERSION = 1 | std::uint64_t{sizeof(Space)}
 
 // ---------------------------------------------------------------- where things are
 
-// Each of these ends the program if the offset lies outside of the message: the handle belongs to another one.
-std::byte* at(const Windows& windows, std::uint32_t offset) noexcept;
-std::byte* content_of(const Windows& windows, const Handle& handle) noexcept;
-std::string_view text_of(const Windows& windows, const Handle& text) noexcept;
+// All of these end the program if the place lies outside of the message: the handle belongs to another one.
+//
+// In a piece between the first and the last one.
+std::byte* place_between(const Windows& windows, std::uint32_t unit) noexcept;
+// By the offset / 8, so the lowest bits of a handle need not be taken away.
+XBUFFER_INLINE std::byte* place_of(const Windows& windows, std::uint32_t unit) noexcept {
+    if (unit < static_cast<std::uint32_t>(windows.first_units)) [[likely]] {
+        return windows.first + std::size_t{unit} * BLOCK_ALIGN;
+    }
+    const std::uint32_t there = unit - static_cast<std::uint32_t>(windows.last_from);
+    if (there < static_cast<std::uint32_t>(windows.last_units)) [[likely]] {
+        return windows.last + std::size_t{there} * BLOCK_ALIGN;
+    }
+    return place_between(windows, unit);
+}
+XBUFFER_INLINE std::byte* at(const Windows& windows, std::uint32_t offset) noexcept { return place_of(windows, offset / BLOCK_ALIGN); }
+// What a handle leads to if it is not a text in the handle itself. Of an empty container any place, without a content.
+XBUFFER_INLINE std::byte* content_of(const Windows& windows, const Handle& handle) noexcept {
+    return place_of(windows, handle.at / BLOCK_ALIGN);
+}
+XBUFFER_INLINE std::string_view text_of(const Windows& windows, const Handle& text) noexcept {
+    if (text.in_place()) {
+        return {reinterpret_cast<const char*>(&text) + 1, text.length_in_place()};
+    }
+    return {reinterpret_cast<const char*>(content_of(windows, text)), text.size};
+}
+XBUFFER_INLINE Room& room_at(std::byte* content) noexcept { return object_at<Room>(content)[-1]; }
+XBUFFER_INLINE const Room& room_at(const std::byte* content) noexcept { return object_at<Room>(content)[-1]; }
+
+// The content of a list or a map that has room for one more, else null. One comparison finds out that the block has room and
+// lies in the first piece: see Handle. An empty list says 0, and the Room in front of the message has a capacity of 0.
+XBUFFER_INLINE std::byte* content_with_room(const Space& space, const Handle& handle) noexcept {
+    const std::uint32_t unit = std::rotr(std::uint32_t{handle.at}, 3);
+    std::byte* content;
+    if (unit < static_cast<std::uint32_t>(space.windows.room_first)) [[likely]] {
+        content = space.windows.first + std::size_t{unit} * BLOCK_ALIGN;
+    } else {
+        const std::uint32_t there = unit - static_cast<std::uint32_t>(space.windows.last_from);
+        if (there >= static_cast<std::uint32_t>(space.room_last)) [[unlikely]] {
+            return nullptr;
+        }
+        content = space.windows.last + std::size_t{there} * BLOCK_ALIGN;
+    }
+    return handle.size < room_at(content).capacity ? content : nullptr;
+}
 
 // ---------------------------------------------------------------- blocks
 
+// A dead block waits in the chain of its size. Its first 8 bytes lead to the next one. One chain for each size up to 256 bytes,
+// then one for the sizes from 2^n and one for those from 1.5 * 2^n on.
+struct Dead {
+    std::uint32_t next;   // 0: there is none
+    std::uint32_t bytes;
+};
+inline constexpr std::uint32_t MAX_SMALL_BLOCK = 256;
+
+std::uint32_t take_slowly(Space& space, std::uint32_t bytes);
+void give_slowly(Space& space, std::uint32_t offset, std::uint32_t bytes) noexcept;
+
+XBUFFER_INLINE std::uint32_t take_from_chain(Space& space, std::uint32_t chain, std::uint32_t bytes) noexcept {
+    const std::uint32_t found = space.heads[chain];
+    const std::uint32_t next = load<Dead>(at(space.windows, found)).next;
+    space.heads[chain] = next;
+    space.chains = static_cast<Chains>(static_cast<std::uint64_t>(space.chains) & ~(std::uint64_t{next == 0} << chain));
+    space.dead -= bytes;
+    return found;
+}
 // A block of this many bytes, a multiple of 8: its offset. From the chain of its size, or from the end; adds a piece if need be.
 // In a message for players it is all zeros.
-std::uint32_t take(Space& space, std::uint32_t bytes);
+XBUFFER_INLINE std::uint32_t take(Space& space, std::uint32_t bytes) {
+    if (!XBUFFER_POISON && space.careful == 0 && bytes <= MAX_SMALL_BLOCK) [[likely]] {
+        const std::uint32_t chain = bytes / BLOCK_ALIGN - 1;
+        if ((static_cast<std::uint64_t>(space.chains) >> chain & 1) != 0) {
+            return take_from_chain(space, chain, bytes);
+        }
+        const std::uint32_t end = space.end;
+        if (bytes <= space.room - end) [[likely]] {
+            space.end = end + bytes;
+            return end;
+        }
+    }
+    return take_slowly(space, bytes);
+}
 // A block that nobody uses any more, or the end of one.
-void give(Space& space, std::uint32_t offset, std::uint32_t bytes) noexcept;
+XBUFFER_INLINE void give(Space& space, std::uint32_t offset, std::uint32_t bytes) noexcept {
+    if (XBUFFER_POISON || space.careful != 0 || bytes > MAX_SMALL_BLOCK) [[unlikely]] {
+        return give_slowly(space, offset, bytes);
+    }
+    if (offset + bytes == space.end && offset >= space.lowest) {
+        space.end = offset;
+        return;
+    }
+    space.dead += bytes;
+    const std::uint32_t chain = bytes / BLOCK_ALIGN - 1;
+    const std::uint64_t chains = static_cast<std::uint64_t>(space.chains);
+    store(at(space.windows, offset), Dead{(chains >> chain & 1) != 0 ? std::uint32_t{space.heads[chain]} : 0, bytes});
+    space.heads[chain] = offset;
+    space.chains = static_cast<Chains>(chains | std::uint64_t{1} << chain);
+}
 
 // Views of C# and references of C++ have all ended: a new stamp. The first step of every call that says so.
 void end_references(Space& space) noexcept;
@@ -142,6 +230,8 @@ inline constexpr Enter EMPTY_BUFFER{1};
 inline constexpr Enter UNTOUCHED{2};
 // A transaction is open. Tells its watcher that every byte may change, because nobody sees what C++ writes after this.
 inline constexpr Enter HELD{3};
+// The message was given back by the language that it belongs to, and somebody still knows its address. Ends the program.
+inline constexpr Enter GONE{4};
 
 // As an atomic with relaxed order. A std::atomic_ref would do it too, but not every C++20 library has one.
 XBUFFER_INLINE Enter enter_of(const Space& space) noexcept {
@@ -192,8 +282,10 @@ XBUFFER_INLINE constexpr void let_go(const Handle& container) noexcept {
 // All of this is in every build: a release build of C++ can change a message that a debug build of C# watches.
 struct Watches {
     // These bytes are about to change: a handle, a Room, elements that move, a text that is written over. Or a view of C# gives
-    // out a reference to them, with which the program can change them.
-    void (*writes)(Watcher& self, Space& space, std::byte* place, std::uint32_t bytes) noexcept;
+    // out a reference to them, with which the program can change them. They can lie outside of the message, in a record that a
+    // program has taken out: then there is nothing to do. When C++ comes in it can throw what the program's memory handler
+    // throws, and nothing has changed then. After that everything has been told once.
+    void (*writes)(Watcher& self, Space& space, std::byte* place, std::uint32_t bytes);
     // References to these bytes end: rule 2 in docs/DESIGN.md.
     void (*ends)(Watcher& self, Space& space, std::byte* place, std::uint32_t bytes) noexcept;
     void (*takes)(Watcher& self, Space& space, std::uint32_t offset, std::uint32_t bytes) noexcept;
@@ -206,6 +298,27 @@ struct Watcher {
 };
 void watch(Space& space, Watcher& watcher) noexcept;
 void stop_watching(Space& space, Watcher& watcher) noexcept;   // the one that came last
+
+XBUFFER_COLD void tell_writes(Space& space, void* place, std::size_t bytes) {
+    for (Watcher* watcher = space.watchers; watcher != nullptr; watcher = watcher->before) {
+        watcher->calls->writes(*watcher, space, bytes_at(place), static_cast<std::uint32_t>(bytes));
+    }
+}
+XBUFFER_COLD void tell_ends(Space& space, void* place, std::size_t bytes) noexcept {
+    for (Watcher* watcher = space.watchers; watcher != nullptr; watcher = watcher->before) {
+        watcher->calls->ends(*watcher, space, bytes_at(place), static_cast<std::uint32_t>(bytes));
+    }
+}
+XBUFFER_INLINE void will_write(Space& space, void* place, std::size_t bytes) {
+    if (space.watchers != nullptr) [[unlikely]] {
+        tell_writes(space, place, bytes);
+    }
+}
+XBUFFER_INLINE void will_end(Space& space, void* place, std::size_t bytes) noexcept {
+    if (space.watchers != nullptr) [[unlikely]] {
+        tell_ends(space, place, bytes);
+    }
+}
 
 // What a debug build knows about the blocks of a message, to find the mistakes that docs/DESIGN.md names. Every build calls it, also
 // a release build, so that both can work on one message. While there is one, nothing else is slower.
@@ -303,16 +416,16 @@ namespace image {
 
 // The way from the interface to what is behind it, for the library and its extensions.
 struct Inside {
-    static Space& of(XSpace& space) noexcept { return space.mSpace; }
-    static const Space& of(const XSpace& space) noexcept { return space.mSpace; }
-    static const Windows& windows_of(XConstSpace space) noexcept { return *space.mWindows; }
+    XBUFFER_INLINE static Space& of(XSpace& space) noexcept { return space.mSpace; }
+    XBUFFER_INLINE static const Space& of(const XSpace& space) noexcept { return space.mSpace; }
+    XBUFFER_INLINE static const Windows& windows_of(XConstSpace space) noexcept { return *space.mWindows; }
 };
-inline Space& space_of(XSpace& space) noexcept { return Inside::of(space); }
-inline const Space& space_of(const XSpace& space) noexcept { return Inside::of(space); }
+XBUFFER_INLINE Space& space_of(XSpace& space) noexcept { return Inside::of(space); }
+XBUFFER_INLINE const Space& space_of(const XSpace& space) noexcept { return Inside::of(space); }
 
 }  // namespace image
 
-inline XConstSpace::XConstSpace(const XSpace& space) noexcept
+XBUFFER_INLINE XConstSpace::XConstSpace(const XSpace& space) noexcept
     : mWindows(&image::space_of(space).windows), mSpace(&image::space_of(space)) {}
 
 }  // namespace xbuffer

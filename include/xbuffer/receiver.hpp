@@ -17,9 +17,11 @@
 #pragma once
 
 #include <xbuffer/buffer.hpp>
+#include <xbuffer/check.hpp>
 #include <xbuffer/layout.hpp>
 #include <xbuffer/map.hpp>
 #include <xbuffer/message.hpp>
+#include <xbuffer/optional.hpp>
 #include <xbuffer/status.hpp>
 #include <xbuffer/string.hpp>
 #include <xbuffer/vector.hpp>
@@ -52,8 +54,8 @@ public:
     explicit operator bool() const noexcept { return bool(mStatus); }
     XStatus status() const noexcept { return mStatus; }
     // Only with a message:
-    const T* operator->() const noexcept;
-    const T& operator*() const noexcept;
+    XBUFFER_INLINE const T* operator->() const noexcept { return image::object_at<T>(mWindows.first + sizeof(image::Header)); }
+    XBUFFER_INLINE const T& operator*() const noexcept { return *operator->(); }
     operator XConstSpace() const noexcept { return XConstSpace(mWindows); }
     const std::string_view operator[](const XString& text) const noexcept { return XConstSpace(*this)[text]; }
     template <class E>
@@ -77,7 +79,27 @@ namespace image {
 
 // Steps 2 to 7. The code that walks through a type exists only in programs that take it from an untrusted link.
 template <XLink L, class T, bool ONLY_READ = false>
-XErrc inspect(XBytes message, std::size_t limit) noexcept;
+XErrc inspect(XBytes message, std::size_t limit) noexcept {
+    constexpr const Table& TABLE = MessageLayout<T>::TABLE;
+    if (const XErrc error = inspect_header(message, TABLE, limit); error != XErrc::ok || L == XLink::trusted) {
+        return error;
+    }
+    return ONLY_READ ? inspect_reach(message, TABLE) : inspect_content(message, TABLE);
+}
+
+// A view leaves the message where it arrived, often in no cache of this processor. The program then goes from one part to the
+// next and waits for each of them, longer than a copy would have taken. A small message is mostly read as a whole: the
+// processor starts to load all of it at once. The header comes first, because the program waits for it, and a processor
+// loads only 10 to 16 lines at the same time.
+XBUFFER_INLINE void start_to_load(XBytes message) noexcept {
+    constexpr std::size_t LINE = 64, SMALL = 32 * LINE;
+    if (message.size() <= SMALL) {
+        const std::byte* const end = message.data() + message.size();
+        for (const std::byte* line = message.data() - address_of(message.data()) % LINE; line < end; line += LINE) {
+            XBUFFER_PREFETCH(line);
+        }
+    }
+}
 
 }  // namespace image
 
@@ -141,5 +163,32 @@ public:
 private:
     std::size_t mLimit;
 };
+
+template <XLink L>
+template <class T>
+XStatus XReceiver<L>::load(XBuffer<T>& target, XBytes message) const noexcept {
+    return image::load(image::space_of(target), message, mLimit, &image::inspect<L, T>);
+}
+template <XLink L>
+template <class T>
+XView<T> XReceiver<L>::view(XBytes message) const noexcept {
+    image::start_to_load(message);
+    XView<T> result;
+    result.mStatus = image::address_of(message.data()) % image::BLOCK_ALIGN != 0 ? XErrc::misaligned
+                                                                                 : image::inspect<L, T, true>(message, mLimit);
+    if (result) {
+        result.mWindows.first = const_cast<std::byte*>(message.data());
+        result.mWindows.first_units = static_cast<image::Units>(message.size() / image::BLOCK_ALIGN);
+    }
+    return result;
+}
+template <XLink L>
+template <class T>
+XIncoming<T> XReceiver<L>::prepare(XBuffer<T>& reuse, std::size_t bytes) const noexcept {
+    XIncoming<T> result(mLimit, &image::inspect<L, T>);
+    result.mStatus = image::prepare(image::space_of(result.mMemory), image::space_of(reuse), bytes);
+    result.mSize = result ? bytes : 0;
+    return result;
+}
 
 }  // namespace xbuffer

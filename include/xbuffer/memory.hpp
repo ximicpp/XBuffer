@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <initializer_list>
 
 namespace xbuffer {
 
@@ -26,6 +27,14 @@ namespace image {
     std::fprintf(stderr, "XBuffer: %s\n", reason);
     std::abort();
 }
+// What a debug build looks at.
+XBUFFER_INLINE void expects([[maybe_unused]] bool condition, [[maybe_unused]] const char* otherwise) noexcept {
+    if constexpr (XBUFFER_DEBUG != 0) {
+        if (!condition) {
+            fail(otherwise);
+        }
+    }
+}
 
 // The functions of the side that made a buffer. Whoever changes the message uses them, so C++ and C#, or two libraries, can
 // each have a heap of their own. They have to stay loaded as long as the buffer.
@@ -35,18 +44,52 @@ struct MemoryFunctions {
     void (*give_back)(void* memory) noexcept;
 };
 
-// The heap of this library. If that has none, `take` gives the reserve: 64 KB that every process has from the start, for one
-// buffer at a time.
-void* take_from_heap(std::size_t bytes) noexcept;
-void* grow_on_heap(void* memory, std::size_t bytes) noexcept;
-void give_to_heap(void* memory) noexcept;
+// 64 KB that every process has from the start, for one buffer at a time.
+struct Reserve {
+    alignas(std::max_align_t) std::byte memory[64u << 10];
+    std::atomic<bool> taken{false};
+};
+inline constinit Reserve last_reserve{};
+
+XBUFFER_COLD void* take_reserve(std::size_t bytes) noexcept {
+    return bytes <= sizeof(last_reserve.memory) && !last_reserve.taken.exchange(true, std::memory_order_acquire) ? last_reserve.memory : nullptr;
+}
+
+// The heap of this library, and the reserve when that has none.
+XBUFFER_NOINLINE void* take_from_heap(std::size_t bytes) noexcept {
+    void* const memory = std::malloc(bytes);
+    return memory != nullptr ? memory : take_reserve(bytes);
+}
+XBUFFER_NOINLINE void* grow_on_heap(void* memory, std::size_t bytes) noexcept {
+    return memory != last_reserve.memory ? std::realloc(memory, bytes) : nullptr;
+}
+XBUFFER_NOINLINE void give_to_heap(void* memory) noexcept {
+    if (memory == last_reserve.memory) [[unlikely]] {
+        last_reserve.taken.store(false, std::memory_order_release);
+    } else {
+        std::free(memory);
+    }
+}
 inline constexpr MemoryFunctions HEAP{&take_from_heap, &grow_on_heap, &give_to_heap};
+
+inline constinit std::atomic<XMemoryHandler> memory_handler{nullptr};
 
 // Memory for at least `least` bytes, for `wish` if it can be had; `taken` says how many. Asks the program's handler, and does
 // not return without memory.
-void* insist_on_memory(const MemoryFunctions& memory, std::size_t least, std::size_t wish, std::size_t& taken);
-
-inline constinit std::atomic<XMemoryHandler> memory_handler{nullptr};
+XBUFFER_NOINLINE void* insist_on_memory(const MemoryFunctions& memory, std::size_t least, std::size_t wish, std::size_t& taken) {
+    for (;;) {
+        for (const std::size_t bytes : {wish, least}) {
+            if (void* const found = memory.take(bytes)) [[likely]] {
+                taken = bytes;
+                return found;
+            }
+        }
+        const XMemoryHandler handler = memory_handler.load(std::memory_order_acquire);
+        if (handler == nullptr || !handler(least)) {
+            fail("no memory for a message that grows; set_memory_handler() can free some, reserve() avoids it");
+        }
+    }
+}
 
 }  // namespace image
 

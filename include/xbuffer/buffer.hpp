@@ -21,8 +21,10 @@
 // Moving or destroying the buffer there ends the program.
 #pragma once
 
+#include <xbuffer/content.hpp>
 #include <xbuffer/layout.hpp>
 #include <xbuffer/message.hpp>
+#include <xbuffer/pack.hpp>
 #include <xbuffer/space.hpp>
 #include <xbuffer/status.hpp>
 #include <xbuffer/type.hpp>
@@ -91,8 +93,46 @@ public:
     void set_limit(std::size_t limit) noexcept {
         image::space_of(*this).limit = static_cast<std::uint32_t>(limit < image::MAX_USED ? limit : image::MAX_USED);
     }
-    std::size_t size_bytes() const noexcept;     // of the message so far, with what is dead
-    std::size_t memory_bytes() const noexcept;   // room for a message of this size; 0 without memory
+    std::size_t size_bytes() const noexcept { return image::space_of(*this).end; }      // of the message so far, with what is dead
+    std::size_t memory_bytes() const noexcept { return image::space_of(*this).room; }   // room for a message of this size; 0 without memory
 };
+
+// ---------------------------------------------------------------- XSpace: what a buffer does without the type of its root
+
+inline XSpace::XSpace(const image::Table& table, std::size_t limit) noexcept { image::set_up(mSpace, table, limit); }
+inline XSpace::XSpace(XSpace&& other) noexcept {
+    image::set_up(mSpace, *other.mSpace.table, 0);
+    image::take_over(mSpace, other.mSpace);
+}
+inline XSpace& XSpace::operator=(XSpace&& other) noexcept {
+    if (this != &other) {
+        image::tear_down(mSpace);
+        image::take_over(mSpace, other.mSpace);
+    }
+    return *this;
+}
+inline XSpace::~XSpace() { image::tear_down(mSpace); }
+
+template <class T>
+void XSpace::copy(T& to, XConstSpace source, const T& from) {
+    if constexpr (image::IS_PLAIN<T>) {
+        to = from;
+    } else {
+        image::copy(mSpace, image::bytes_at(&to), image::Inside::windows_of(source), image::bytes_at(&from), image::TABLE_OF<T>);
+    }
+}
+
+template <class T>
+XStatus XBuffer<T>::pack(std::string& out) const {
+    return image::pack_to<image::MessageLayout<T>::TABLE>(image::space_of(*this), out);
+}
+template <class T>
+XStatus XBuffer<T>::pack(std::vector<std::byte>& out) const {
+    return image::pack_to<image::MessageLayout<T>::TABLE>(image::space_of(*this), out);
+}
+template <class T>
+XWire XBuffer<T>::pack_into(std::span<std::byte> out) const noexcept {
+    return image::pack_into<image::MessageLayout<T>::TABLE>(image::space_of(*this), out.data(), out.size());
+}
 
 }  // namespace xbuffer
