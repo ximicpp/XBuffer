@@ -87,6 +87,12 @@ constexpr bool is_signed(const Type& number) {
     return number.kind == Kind::signed_int || number.kind == Kind::signed_enum;
 }
 
+template <class I>
+XBUFFER_INLINE int compare_numbers(const std::byte* a, const std::byte* b) noexcept {
+    const I x = load<I>(a);
+    const I y = load<I>(b);
+    return (x > y) - (x < y);
+}
 // Below 0, 0 or above 0, for a type that the compiler knows. Not for strings: only their message knows the texts.
 template <const Type& KEY>
 XBUFFER_INLINE int compare_keys(const std::byte* a, const std::byte* b) noexcept {
@@ -98,10 +104,7 @@ XBUFFER_INLINE int compare_keys(const std::byte* a, const std::byte* b) noexcept
         }(std::make_index_sequence<KEY.count>{});
         return result;
     } else {
-        using I = IntegerOf<KEY.size, is_signed(KEY)>;
-        const I x = load<I>(a);
-        const I y = load<I>(b);
-        return (x > y) - (x < y);
+        return compare_numbers<IntegerOf<KEY.size, is_signed(KEY)>>(a, b);
     }
 }
 
@@ -144,12 +147,6 @@ bool ascending_numbers(const std::byte* first, std::uint32_t count) noexcept {
 
 // ---------------------------------------------------------------- the order of the keys, by their description
 
-template <class I>
-int compare_numbers(const std::byte* a, const std::byte* b) noexcept {
-    const I x = load<I>(a);
-    const I y = load<I>(b);
-    return (x > y) - (x < y);
-}
 // Calls f<I>() for the type of the numbers that this one holds.
 template <class F>
 XBUFFER_INLINE auto with_integer(const Type& number, F f) noexcept {

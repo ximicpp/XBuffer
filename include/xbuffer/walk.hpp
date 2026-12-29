@@ -76,8 +76,8 @@ XBUFFER_INLINE Handle text_in_place(const char* text, std::uint32_t size) noexce
 // ---------------------------------------------------------------- how large it is
 
 // compact: nothing but the content, and only one way to write it. growing: for a buffer that is changed further. What has grown
-// before keeps some room, so that the next elements do not need another block at once.
-enum class Form { compact, growing };
+// before keeps some room, so that the next elements do not need another block at once. present: as it is now.
+enum class Form { compact, growing, present };
 
 // In the growing form: for how many elements a block has room. 0: for no more than there are. What has grown keeps its room, up to
 // half its size, and a long one up to its size. Taking all of it away would make the next change grow it again, which leaves a
@@ -109,13 +109,17 @@ XBUFFER_NOINLINE std::uint64_t measure(const Windows& windows, const std::byte* 
         for (const Slot *slot = table.slots, *const end = slot + table.slot_count; slot != end; ++slot) {
             const Handle& handle = *object_at<Handle>(values + slot->offset);
             const Contents& contents = slot->contents;
-            if (!handle.in_block() || fits_in_place(handle, contents)) {
+            if (!handle.in_block() || (FORM != Form::present && fits_in_place(handle, contents))) {
                 continue;
             }
             const std::uint32_t size = handle.size;
-            const std::uint32_t capacity =
-                FORM == Form::growing ? new_capacity<FORM>(handle, contents, content_of(windows, handle)) : 0;
-            result += capacity != 0 ? bytes_for(contents, capacity, true) + sizeof(Room) : bytes_for(contents, size, false);
+            if constexpr (FORM == Form::present) {
+                result += extent_of(windows, handle, contents).bytes;
+            } else {
+                const std::uint32_t capacity =
+                    FORM == Form::growing ? new_capacity<FORM>(handle, contents, content_of(windows, handle)) : 0;
+                result += capacity != 0 ? bytes_for(contents, capacity, true) + sizeof(Room) : bytes_for(contents, size, false);
+            }
             if (contents.plain) {
                 continue;
             }
@@ -131,35 +135,6 @@ XBUFFER_NOINLINE std::uint64_t measure(const Windows& windows, const std::byte* 
                 for (std::uint32_t i = 0; i != size; ++i) {
                     result += measure<FORM>(windows, parts.value(i, contents.map), 1, *contents.value);
                 }
-            }
-        }
-    }
-    return result;
-}
-
-// The blocks that they have now.
-XBUFFER_NOINLINE std::uint64_t count_in_use(const Windows& windows, const std::byte* values, std::size_t count, const Table& table) noexcept {
-    std::uint64_t result = 0;
-    for (; count != 0; --count, values += table.size) {
-        for (const Slot *slot = table.slots, *const end = slot + table.slot_count; slot != end; ++slot) {
-            const Handle& handle = *object_at<Handle>(values + slot->offset);
-            const Contents& contents = slot->contents;
-            if (!handle.in_block()) {
-                continue;
-            }
-            result += extent_of(windows, handle, contents).bytes;
-            if (contents.plain) {
-                continue;
-            }
-            const std::uint32_t size = handle.size;
-            if (contents.kind == Kind::vector) {
-                result += count_in_use(windows, content_of(windows, handle), size, *contents.element);
-                continue;
-            }
-            const Parts parts = parts_of(windows, handle, contents.map);
-            result += count_in_use(windows, parts.keys, size, *contents.element);
-            for (std::uint32_t i = 0; contents.value->slot_count != 0 && i != size; ++i) {
-                result += count_in_use(windows, parts.value(i, contents.map), 1, *contents.value);
             }
         }
     }

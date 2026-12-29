@@ -317,7 +317,7 @@ struct BookCalls {
         Book& book = of(self);
         const std::uintptr_t place = address_of(field);
         const bool is_empty = !has_memory(space);
-        if (!(is_empty ? place - address_of(space.windows.first) < space.end : is_within(space, place))) {
+        if (!(is_empty ? place - address_of(space.windows.first) < space.end : is_inside(space, static_cast<const std::byte*>(field), 1))) {
             Everywhere& all = everywhere();
             const std::lock_guard lock(all.mutex);
             for (std::size_t i = 0; i != all.ranges.size(); ++i) {
@@ -387,17 +387,6 @@ struct BookCalls {
         give_back_memories(book, 0);
         book.~Book();
         std::free(&book);
-    }
-
-    static bool is_within(const Space& space, std::uintptr_t place) noexcept {
-        std::uint32_t end = space.end;
-        for (const Piece* piece = space.pieces; piece != nullptr; piece = piece->before) {
-            if (place - address_of(piece->memory()) < end - piece->from) {
-                return true;
-            }
-            end = piece->from;
-        }
-        return place - address_of(space.windows.first) < end;
     }
 };
 inline constexpr LedgerCalls BOOK_CALLS{&BookCalls::takes, &BookCalls::gives, &BookCalls::looks, &BookCalls::settles,

@@ -83,8 +83,8 @@ struct Space {
     Own drops_seen;                // `*drops` when what is in use was counted the last time
     Own counted;                   // how much that was. Or how much arrived, or was there after tidying
     Chains chains;                 // which chains of dead blocks are not empty
-    Change change;                 // for who sends deltas, see change_of() in message.hpp
-    Change base;                   // for who receives them, see base_of() there
+    Change change;                 // for who sends deltas, see change_of() in ext/changes.hpp
+    Change base;                   // for who receives them, see base_of() there. Both are 0 when the content is new
     const Table* table;            // of the root
     const MemoryFunctions* memory;
     Watcher* watchers;             // the one that came last
@@ -104,7 +104,7 @@ static_assert(offsetof(Space, stamp) == 2 * sizeof(void*) + 20 && offsetof(Space
 static_assert(offsetof(Space, enter) == 2 * sizeof(void*) + 28 && offsetof(Space, version) == 2 * sizeof(void*) + 32);
 
 // Space::careful
-inline constexpr std::uint32_t IS_HELD = 1;    // inside a transaction, see hold() in message.hpp
+inline constexpr std::uint32_t IS_HELD = 1;    // inside a transaction, see hold() in ext/changes.hpp
 inline constexpr std::uint32_t IS_TOLD = 2;    // there is a watcher or a ledger, which hears of every block
 inline constexpr std::uint32_t IS_CLEAN = 4;   // a message for players: blocks that are not in use are 0
 inline constexpr std::uint32_t FOLLOWS = 8;    // the content came with apply() of a delta. Then nothing lays it out anew, for the

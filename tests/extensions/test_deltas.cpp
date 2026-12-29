@@ -397,6 +397,29 @@ void new_sender() {
     copy.takes(second, model);
 }
 
+// The program sends the message in other ways too, before and between the frames. An empty buffer has the number 0, and one whose
+// content was borrowed but has no number yet has it as well.
+template <class Message>
+void borrowed_in_between() {
+    lib::XBuffer<Message> buffer(LIMIT);
+    Model model{};
+    lib::XDeltaSender<Message> sender;
+    Copy<Message> copy;
+    copy.takes(next(sender, buffer), model);
+    for (int round = 0; round != 4; ++round) {
+        test::gWhere = "round " + std::to_string(round);
+        raise(buffer, model);
+        EXPECT(buffer.borrow());
+        copy.takes(next(sender, buffer), model);
+        EXPECT(buffer.borrow() && (round != 2 || buffer.clear()));
+        if (round == 2) {
+            model = test::EMPTY<Model>;
+        }
+        copy.takes(next(sender, buffer), model);
+    }
+    test::gWhere.clear();
+}
+
 // Shrinks and grows again: the bytes in between are 0 until they are written.
 template <class Message>
 void sizes() {
@@ -896,6 +919,7 @@ void all(std::uint64_t seed, int rounds) {
     stream<Message>();
     lost_frames<Message>();
     new_sender<Message>();
+    borrowed_in_between<Message>();
     sizes<Message>();
     small_memory<Message>();
     other_changes<Message>();

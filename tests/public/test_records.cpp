@@ -4,6 +4,7 @@
 #include "random_change.hpp"
 #include "verify.hpp"
 
+#include <xbuffer/ext/changes.hpp>
 #include <xbuffer/message.hpp>
 
 #include <algorithm>

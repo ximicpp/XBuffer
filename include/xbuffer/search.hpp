@@ -71,25 +71,5 @@ XBUFFER_INLINE Found search(const Windows& windows, std::byte* keys, std::uint32
         return found_at(place, keys, sizeof(K), (last > wanted) - (last < wanted));
     }
 }
-// The same for a map whose type only its table knows.
-XBUFFER_NOINLINE Found find_key(const Windows& windows, const Handle& map, const Contents& contents, NewKey key) noexcept {
-    std::byte* const keys = content_of(windows, map);
-    const std::uint32_t size = map.size;
-    const Type& type = *contents.key;
-    if (type.kind == Kind::string) {
-        return search<XString>(windows, keys, size, {reinterpret_cast<const char*>(key.bytes), key.size});
-    }
-    if (type.kind != Kind::record) {
-        return with_integer(type, [&]<class I>() { return search<I>(windows, keys, size, load<I>(key.bytes)); });
-    }
-    if (size == 0) {
-        return {0, false};
-    }
-    const std::byte* const place = last_not_above(keys, size, type.size, [&](const std::byte* stored) {
-        return compare_any_keys(type, stored, key.bytes) <= 0;
-    });
-    const int order = compare_any_keys(type, place, key.bytes);
-    return found_at(place, keys, type.size, order);
-}
 
 }  // namespace xbuffer::image

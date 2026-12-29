@@ -71,8 +71,6 @@ struct NewKey {
 // A new entry; `index` is the place of its key among the others. Returns the place of its value, which the caller writes.
 std::byte* insert_entry(Space& space, Handle& map, const Contents& contents, std::uint32_t index, NewKey key);
 void erase_entry(Space& space, Handle& map, const Contents& contents, std::uint32_t index) noexcept;
-// The value of the key at this index.
-std::byte* value_at(const Windows& windows, const Handle& map, const Contents& contents, std::uint32_t index) noexcept;
 
 // ---------------------------------------------------------------- values
 
@@ -119,10 +117,6 @@ XBUFFER_INLINE void write_new(std::byte* to, std::uint64_t count, const Table& t
     for (; count != 0; --count, to += table.size) {
         std::memcpy(to, table.start, table.size);
     }
-}
-
-XBUFFER_INLINE std::byte* value_at(const Windows& windows, const Handle& map, const Contents& contents, std::uint32_t index) noexcept {
-    return parts_of(windows, map, contents.map).value(index, contents.map);
 }
 
 XBUFFER_NOINLINE std::uint32_t capacity_of(const Space& space, const Handle& container) noexcept {

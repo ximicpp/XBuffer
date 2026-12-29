@@ -3,6 +3,7 @@
 // docs/API.md, "Deltas".
 #pragma once
 
+#include <xbuffer/ext/changes.hpp>
 #include <xbuffer/ext/delta_blocks.hpp>
 #include <xbuffer/ext/transact.hpp>
 #include <xbuffer/xbuffer.hpp>
@@ -392,7 +393,9 @@ XBUFFER_NOINLINE bool DeltaSender::provide(std::uint32_t used) noexcept {
 // What next() would write now. Changes nothing that a receiver could see.
 XBUFFER_NOINLINE XErrc DeltaSender::compare(Space& space, DeltaPlan& plan) noexcept {
     const std::uint8_t clean = is_clean(space) ? DELTA_CLEAN : std::uint8_t{0};
-    if (mStream != nullptr && enter_of(space) == UNTOUCHED && mStream->sent == static_cast<std::uint64_t>(space.change) && mStream->used != 0) {
+    // 0 says nothing: borrow() has not given the content a number, and what was sent can be an empty buffer.
+    if (mStream != nullptr && enter_of(space) == UNTOUCHED && space.change != Change{0} &&
+        mStream->sent == static_cast<std::uint64_t>(space.change) && mStream->used != 0) {
         end_references(space);   // nobody has come in since the last frame
         plan.header = {clean, mStream->number, mStream->id, 0, 0};
         return space.end <= space.limit ? XErrc::ok : XErrc::over_limit;

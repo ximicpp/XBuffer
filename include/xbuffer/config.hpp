@@ -65,14 +65,6 @@
 #define XBUFFER_PREFETCH(ADDRESS) static_cast<void>(ADDRESS)
 #endif
 
-// Variables that every thread has for itself. In a shared library on glibc this model saves a call at each use; the other
-// C libraries do not allow it for a library that is loaded later.
-#if defined(__GLIBC__)
-#define XBUFFER_THREAD [[gnu::tls_model("initial-exec")]] inline constinit thread_local
-#else
-#define XBUFFER_THREAD inline constinit thread_local
-#endif
-
 // Files that were compiled with different values do not link: LNK2038, or a symbol that is there twice. Apple's linker does not
 // notice it.
 #if defined(_MSC_VER)

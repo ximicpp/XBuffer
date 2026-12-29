@@ -160,7 +160,10 @@ public:
 
     // The buffer gets a copy of the message, whose bytes can start anywhere but not in the buffer itself.
     template <class T>
-    XStatus load(XBuffer<T>& target, XBytes message) const noexcept;
+    XStatus load(XBuffer<T>& target, XBytes message) const noexcept {
+        image::start_checks(image::space_of(target));
+        return image::load(image::space_of(target), message, mLimit, &image::inspect<L, T>);
+    }
     template <class T>
     XView<T> view(XBytes message) const noexcept;
     // The bytes would be gone when the view is used.
@@ -175,12 +178,6 @@ private:
     std::size_t mLimit;
 };
 
-template <XLink L>
-template <class T>
-XStatus XReceiver<L>::load(XBuffer<T>& target, XBytes message) const noexcept {
-    image::start_checks(image::space_of(target));
-    return image::load(image::space_of(target), message, mLimit, &image::inspect<L, T>);
-}
 template <XLink L>
 template <class T>
 XView<T> XReceiver<L>::view(XBytes message) const noexcept {

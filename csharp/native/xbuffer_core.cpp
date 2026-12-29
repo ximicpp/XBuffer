@@ -5,6 +5,7 @@
 #include <xbuffer/content.hpp>
 #include <xbuffer/debug.hpp>
 #include <xbuffer/entries.hpp>
+#include <xbuffer/ext/changes.hpp>
 #include <xbuffer/ext/delta.hpp>
 #include <xbuffer/ext/handshake.hpp>
 #include <xbuffer/ext/share.hpp>

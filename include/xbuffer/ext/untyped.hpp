@@ -7,10 +7,13 @@
 #include <xbuffer/check.hpp>
 #include <xbuffer/content.hpp>
 #include <xbuffer/format.hpp>
+#include <xbuffer/keys.hpp>
 #include <xbuffer/layout.hpp>
 #include <xbuffer/memory.hpp>
+#include <xbuffer/search.hpp>
 #include <xbuffer/space.hpp>
 #include <xbuffer/type.hpp>
+#include <xbuffer/walk.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -168,6 +171,33 @@ inline void erase_marked(Space& space, Handle& list, const Contents& contents, c
         i = end;
     }
     erase(space, list, contents, kept, size - kept);
+}
+
+// ---------------------------------------------------------------- maps
+
+// search() of search.hpp.
+XBUFFER_NOINLINE Found find_key(const Windows& windows, const Handle& map, const Contents& contents, NewKey key) noexcept {
+    std::byte* const keys = content_of(windows, map);
+    const std::uint32_t size = map.size;
+    const Type& type = *contents.key;
+    if (type.kind == Kind::string) {
+        return search<XString>(windows, keys, size, {reinterpret_cast<const char*>(key.bytes), key.size});
+    }
+    if (type.kind != Kind::record) {
+        return with_integer(type, [&]<class I>() { return search<I>(windows, keys, size, load<I>(key.bytes)); });
+    }
+    if (size == 0) {
+        return {0, false};
+    }
+    const std::byte* const place = last_not_above(keys, size, type.size, [&](const std::byte* stored) {
+        return compare_any_keys(type, stored, key.bytes) <= 0;
+    });
+    const int order = compare_any_keys(type, place, key.bytes);
+    return found_at(place, keys, type.size, order);
+}
+// The value of the key at this index.
+XBUFFER_INLINE std::byte* value_at(const Windows& windows, const Handle& map, const Contents& contents, std::uint32_t index) noexcept {
+    return parts_of(windows, map, contents.map).value(index, contents.map);
 }
 
 }  // namespace xbuffer::image

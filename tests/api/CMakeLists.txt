@@ -15,7 +15,7 @@ endfunction()
 
 set(alone "")
 file(GLOB headers RELATIVE ${PROJECT_SOURCE_DIR}/include CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/include/xbuffer/*.hpp)
-list(APPEND headers xbuffer/ext/csharp.hpp xbuffer/ext/delta.hpp xbuffer/ext/delta_blocks.hpp xbuffer/ext/evolution.hpp
+list(APPEND headers xbuffer/ext/changes.hpp xbuffer/ext/csharp.hpp xbuffer/ext/delta.hpp xbuffer/ext/delta_blocks.hpp xbuffer/ext/evolution.hpp
     xbuffer/ext/fixed.hpp xbuffer/ext/handshake.hpp xbuffer/ext/python.hpp xbuffer/ext/share.hpp xbuffer/ext/transact.hpp
     xbuffer/ext/untyped.hpp)
 foreach(header IN LISTS headers)
