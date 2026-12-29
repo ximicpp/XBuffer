@@ -26,6 +26,11 @@ public:
     void edit(F&& f) {
         check(bool(mBuffer.edit(std::forward<F>(f))));
     }
+    // f(in, root), where in[field] is what a program changes a field through that is not a number.
+    template <class F>
+    void change(F&& f) {
+        f(mBuffer, *mBuffer);
+    }
     template <class F>
     auto read(F&& f) const {
         return mBuffer.read(std::forward<F>(f));

@@ -1,8 +1,10 @@
 # The interface of include/xbuffer/: every header by itself, programs written against it, the fingerprints of
 # docs/FINGERPRINT.md, and what must not compile. Everything here is compiled and nothing is linked.
+set(extensions XBuffer::csharp XBuffer::delta XBuffer::evolution XBuffer::fixed XBuffer::handshake XBuffer::share
+    XBuffer::transact)
 function(xbuffer_api_objects name)
     add_library(${name} OBJECT ${ARGN})
-    target_link_libraries(${name} PRIVATE XBuffer::evolution XBuffer::fixed XBuffer::handshake)
+    target_link_libraries(${name} PRIVATE ${extensions})
     if(MSVC)
         target_compile_options(${name} PRIVATE /W3)
     else()
@@ -13,18 +15,19 @@ endfunction()
 
 set(alone "")
 file(GLOB headers RELATIVE ${PROJECT_SOURCE_DIR}/include CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/include/xbuffer/*.hpp)
-list(APPEND headers xbuffer/ext/csharp.hpp xbuffer/ext/evolution.hpp xbuffer/ext/fixed.hpp xbuffer/ext/handshake.hpp
-    xbuffer/ext/share.hpp xbuffer/ext/untyped.hpp)
+list(APPEND headers xbuffer/ext/csharp.hpp xbuffer/ext/delta.hpp xbuffer/ext/delta_blocks.hpp xbuffer/ext/evolution.hpp
+    xbuffer/ext/fixed.hpp xbuffer/ext/handshake.hpp xbuffer/ext/share.hpp xbuffer/ext/transact.hpp xbuffer/ext/untyped.hpp)
 foreach(header IN LISTS headers)
     string(MAKE_C_IDENTIFIER ${header} name)
     file(CONFIGURE OUTPUT ${name}.cpp CONTENT "#include <${header}>\n#include <${header}>\n")
     list(APPEND alone ${CMAKE_CURRENT_BINARY_DIR}/${name}.cpp)
 endforeach()
 xbuffer_api_objects(api_headers ${alone})
-xbuffer_api_objects(api_programs calls.cpp names.cpp types.cpp)
+set(programs calls.cpp samples/gameserver.cpp samples/map_server.cpp)
+xbuffer_api_objects(api_programs ${programs} names.cpp types.cpp)
 xbuffer_api_objects(api_fingerprints ../format/fingerprints.cpp)
 # Every header once more as many clients build, without exceptions and without RTTI.
-xbuffer_api_objects(api_bare ${alone} calls.cpp)
+xbuffer_api_objects(api_bare ${alone} ${programs})
 xbuffer_disable_exceptions(api_bare)
 target_compile_options(api_bare PRIVATE $<IF:$<BOOL:${MSVC}>,/GR-,-fno-rtti>)
 # The same types without their XBUFFER_RECORD lines, and records with a line that C++26 reflection sees the same way.
@@ -34,7 +37,7 @@ function(xbuffer_reflected target)
 endfunction()
 if(TARGET XBuffer::reflection)
     xbuffer_api_objects(api_reflected
-        calls.cpp names.cpp types.cpp ../format/fingerprints.cpp)
+        ${programs} names.cpp types.cpp ../format/fingerprints.cpp)
     xbuffer_reflected(api_reflected)
     xbuffer_api_objects(api_reflection reflection.cpp)
     target_link_libraries(api_reflection PRIVATE XBuffer::reflection)
@@ -82,12 +85,16 @@ set(refused
     "evolved_container|this new FIELD has a container"
     "evolved_padding|in or behind this FIELD of NEW there is padding"
     "evolved_padding_inside|in or behind this FIELD of NEW there is padding"
+    "fixed_container|constraints not satisfied|no matching function|constraints are not satisfied"
+    "fixed_no_message|this message has no XBUFFER_MESSAGE line"
+    "fixed_temporary|deleted"
     "copy_out|deleted"
     "copy_string|private"
     "copy_record|deleted"
     "push_record|no matching function|no matching member function|no overloaded function|no match"
     "copy_list|deleted"
     "copy_buffer|deleted"
+    "copy_sender|deleted"
     "text_without_buffer|no match for|no viable overloaded|no operator found"
     "optional_without_buffer|constraints not satisfied|no function satisfied its constraints|no matching function|no matching member function|constraints are not satisfied"
     "const_number|read-only|a const value|const object|that is const"
@@ -101,11 +108,16 @@ set(refused
     "temporary_view|deleted"
     "erase_index|deleted"
     "const_key|read-only|with const-qualified type|const-qualified data member|const object"
+    "transact_unnamed|read-only|with const-qualified type|const object|that is const"
+    "transact_walk|read-only|with const-qualified type|const object|that is const"
+    "transact_result|the function returns bool"
+    "transact_temporary|deleted"
+    "transact_erase_index|deleted"
     "ignored_status|nodiscard"
     "ignored_element|nodiscard")
 function(xbuffer_refused name case error)
     add_library(${name} OBJECT EXCLUDE_FROM_ALL refused.cpp)
-    target_link_libraries(${name} PRIVATE XBuffer::evolution)
+    target_link_libraries(${name} PRIVATE ${extensions})
     target_compile_definitions(${name} PRIVATE CASE_${case})
     set_target_properties(${name} PROPERTIES COMPILE_WARNING_AS_ERROR ON)  # or the second run finds the file compiled
     add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} --build ${PROJECT_BINARY_DIR} --target ${name} --config $<CONFIG>)
@@ -123,3 +135,25 @@ foreach(entry IN LISTS refused)
         xbuffer_reflected(refused_reflected_${case})
     endif()
 endforeach()
+
+# An extension costs a program that does not use it nothing: calls.cpp has the same machine code with the
+# headers of all extensions in front. The core comes first in both, because the order of the headers alone moves code in GCC.
+find_program(XBUFFER_OBJDUMP objdump)
+find_package(Python3 COMPONENTS Interpreter)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64" AND XBUFFER_OBJDUMP AND Python3_FOUND
+   AND NOT CMAKE_CXX_FLAGS MATCHES "fsanitize|coverage")
+    set(extension_headers ${headers})
+    list(FILTER extension_headers INCLUDE REGEX "/ext/")
+    list(REMOVE_ITEM extension_headers xbuffer/ext/csharp.hpp)   # in no program but the one that writes C# code
+    foreach(name IN ITEMS api_core_alone api_core_extended)
+        add_library(${name} OBJECT calls.cpp)
+        target_link_libraries(${name} PRIVATE XBuffer::core)
+        target_compile_definitions(${name} PRIVATE NDEBUG)
+        target_compile_options(${name} PRIVATE -O2 "SHELL:-include xbuffer/xbuffer.hpp")
+    endforeach()
+    foreach(header IN LISTS extension_headers)
+        target_compile_options(api_core_extended PRIVATE "SHELL:-include ${header}")
+    endforeach()
+    add_test(NAME api_same_code COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/same_code.py ${XBUFFER_OBJDUMP}
+             $<TARGET_OBJECTS:api_core_alone> $<TARGET_OBJECTS:api_core_extended> COMMAND_EXPAND_LISTS)
+endif()

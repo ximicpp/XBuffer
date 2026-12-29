@@ -1,6 +1,5 @@
 // The body of a delta frame, include/xbuffer/ext/delta_blocks.hpp: the code for this processor and the one for any other write
-// the same bytes and read them, and a distance that changes its sign takes as many bytes as one that does not. And the numbers
-// of the blocks in delta.hpp, which are read in two ways.
+// the same bytes and read them. And the numbers of the blocks in delta.hpp, which are read in two ways.
 #include <xbuffer/ext/delta.hpp>
 
 #include <algorithm>
@@ -72,9 +71,9 @@ std::uint64_t some_word(Random& random) {
     switch (below(random, 5)) {
         case 0: return random();
         case 1: return below(random, 300);
-        case 2: return below(random, 100'000) - 50'000;                                       // a distance
-        case 3: return (below(random, 100'000) - 50'000) << 32 | below(random, 30);           // a size and its first half
-        default: return (below(random, 2) == 0 ? 0xffff'ffffu : 0u) | below(random, 30) << 32;  // the second half and a size
+        case 2: return below(random, 100'000) - 50'000;
+        case 3: return below(random, 100'000) | below(random, 30) << 32;   // a handle
+        default: return ~std::uint64_t{0} << below(random, 64);
     }
 }
 
@@ -85,51 +84,27 @@ void random_blocks() {
         const std::uint64_t unchanged = below(random, 9);
         for (std::size_t at = 0; at != DELTA_BLOCK; at += 8) {
             const std::uint64_t word = some_word(random);
-            store_word(before.data() + at, word);
-            store_word(now.data() + at, below(random, 8) < unchanged ? word : some_word(random));
+            store(before.data() + at, word);
+            store(now.data() + at, below(random, 8) < unchanged ? word : some_word(random));
         }
         exchange(before, now, round);
     }
 }
 
-// Each set of bytes that differ, and each part of it in all bits.
+// Each set of bytes of a word that differ, alone in its block and with others.
 void every_mask() {
     int round = 0;
     for (std::uint32_t differ = 1; differ != 256; ++differ) {
-        for (std::uint32_t inverted = differ;; inverted = (inverted - 1) & differ) {
+        for (std::uint32_t others = 0; others != 256; ++others) {
             alignas(16) Block before{}, now{};
-            for (std::uint32_t byte = 0; byte != 8; ++byte) {
-                const std::size_t at = 8 * (differ % DELTA_WORDS) + byte;
-                before[at] = static_cast<std::byte>(17 * byte);
-                now[at] = before[at] ^ static_cast<std::byte>((inverted >> byte & 1) != 0 ? 0xff : (differ >> byte & 1) * 5);
+            for (std::uint32_t byte = 0; byte != DELTA_BLOCK; ++byte) {
+                const std::uint32_t mask = byte / 8 == differ % DELTA_WORDS ? differ : (others >> byte / 8 & 1) != 0 ? others : 0;
+                before[byte] = static_cast<std::byte>(17 * byte);
+                now[byte] = before[byte] ^ static_cast<std::byte>((mask >> byte % 8 & 1) * (byte + 1));
             }
             const std::size_t size = exchange(before, now, ++round);
-            expect(size <= 2 + static_cast<std::size_t>(std::popcount(differ)) + 1, "more than one byte in vain", round);
-            if (inverted == 0) {
-                break;
-            }
+            expect(others != 0 || size == 2 + static_cast<std::size_t>(std::popcount(differ)), "bytes in vain", round);
         }
-    }
-}
-
-// Heads of 12 bytes, as in a list of strings: the distance to the block, whose sign changes for all of them, and the size.
-void changed_signs() {
-    for (const std::int64_t distance : {200, 5'000, 32'000, 70'000, 5'000'000}) {
-        alignas(16) Block before{}, now{}, same_sign{};
-        for (std::size_t at = 0; at + 12 <= DELTA_BLOCK; at += 12) {
-            const auto put = [at](Block& block, std::int64_t value) {
-                std::array<std::byte, 8> bytes;
-                store_word(bytes.data(), static_cast<std::uint64_t>(value));
-                std::memcpy(block.data() + at, bytes.data(), 8);
-                block[at + 8] = std::byte{20};
-            };
-            put(before, distance);
-            put(now, -distance - 260);
-            put(same_sign, 2 * distance + 260);
-        }
-        const std::size_t size = exchange(before, now, 0);
-        const std::size_t otherwise = exchange(before, same_sign, 0);
-        expect(size <= otherwise + 6, "the signs take bytes", static_cast<int>(distance));
     }
 }
 
@@ -172,7 +147,6 @@ void numbers() {
 int main() {
     random_blocks();
     every_mask();
-    changed_signs();
     numbers();
     std::puts(gFailures == 0 ? "test_delta_blocks: ok" : "test_delta_blocks: FAILED");
     return gFailures == 0 ? 0 : 1;

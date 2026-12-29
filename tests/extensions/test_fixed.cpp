@@ -251,23 +251,35 @@ Rules rules_of_hit() {
     return rules;
 }
 
-// Every value of every byte, on both links.
+// Every value of every byte, on both links. The core says the same of the record as an ordinary message, but does not look at
+// padding.
 template <class T>
 void every_byte(const T& value, const Rules& rules) {
     Message<T> message(value);
     const std::span<std::byte> record = std::span(message.bytes).subspan(HEADER);
+    xbuffer::XBuffer<T> buffer;
+    *buffer = value;
+    std::string ordinary;
+    REQUIRE(buffer.pack(ordinary));
+    char* const root = ordinary.data() + 32;
+    const xbuffer::XReceiver<XLink::untrusted> receiver(1 << 20);
     int refused = 0;
     for (std::size_t at = 0; at != sizeof(T); ++at) {
         const std::byte before = record[at];
+        const bool is_zero = std::find(rules.zeros.begin(), rules.zeros.end(), at) != rules.zeros.end();
         for (int bits = 0; bits != 256; ++bits) {
             test::gWhere = "byte " + std::to_string(at) + ", value " + std::to_string(bits);
             record[at] = std::byte{static_cast<unsigned char>(bits)};
             const bool taken = message.view(XLink::untrusted) != nullptr;
             EXPECT(taken == rules.hold(record));
             EXPECT(message.view(XLink::trusted) != nullptr);
+            root[at] = static_cast<char>(record[at]);
+            const bool loaded = bool(receiver.load(buffer, ordinary));
+            EXPECT(taken ? loaded : !loaded || is_zero);
             refused += !taken;
         }
         record[at] = before;
+        root[at] = static_cast<char>(before);
     }
     test::gWhere.clear();
     std::printf("%d of %d values refused\n", refused, static_cast<int>(sizeof(T)) * 256);

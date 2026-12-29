@@ -7,12 +7,21 @@
 #include <numeric>
 #include <random>
 
+// A container has 12 bytes in 2.x and 8 bytes here, and marked types must not have padding.
+#if BENCH_2X
+#define PADDING std::uint32_t reserved;
+#define RESERVED , reserved
+#else
+#define PADDING
+#define RESERVED
+#endif
+
 namespace model {
 struct Hero {
     std::uint32_t id;
     std::int32_t level;
     xbuffer::XString name;
-    std::uint32_t reserved;  // no padding, as marked types need it
+    PADDING
     std::int64_t power;
 };
 struct Player {
@@ -38,14 +47,14 @@ struct Bag {
     xbuffer::XString name;
     xbuffer::XMap<std::uint64_t, Item> items;
     xbuffer::XVector<std::uint32_t> skills;
-    std::uint32_t reserved;
+    PADDING
 };
 }  // namespace model
 
-XBUFFER_RECORD(model::Hero, id, level, name, reserved, power)
+XBUFFER_RECORD(model::Hero, id, level, name RESERVED, power)
 XBUFFER_RECORD(model::Player, id, gold, food, level, name, heroes, items, log, reserved)
 XBUFFER_RECORD(model::Item, id, count, uid, name, affixes)
-XBUFFER_RECORD(model::Bag, id, gold, level, mode, name, items, skills, reserved)
+XBUFFER_RECORD(model::Bag, id, gold, level, mode, name, items, skills RESERVED)
 #if BENCH_MARKED
 BENCH_CLIENT_MESSAGE(model::Player, "bench.Player")
 BENCH_CLIENT_MESSAGE(model::Bag, "bench.Bag")
@@ -70,17 +79,17 @@ using model::Bag;
 using model::Player;
 
 void fill(Object<Player>& object, std::uint32_t heroes) {
-    object.edit([&](Player& p) {
-        p.name = "a player with a long name";
+    object.change([&](auto& in, Player& p) {
+        in[p.name] = "a player with a long name";
         for (std::uint32_t i = 0; i != heroes; ++i) {
-            model::Hero& hero = p.heroes.emplace_back();
+            model::Hero& hero = in[p.heroes].emplace_back();
             hero.id = i;
             hero.level = 1;
-            hero.name = "hero with a name";
-            p.items[i] = i;
-            p.items[i + heroes] = i;
+            in[hero.name] = "hero with a name";
+            in[p.items][i] = i;
+            in[p.items][i + heroes] = i;
         }
-        p.log.reserve(64);
+        in[p.log].reserve(64);
     });
 }
 
@@ -99,6 +108,7 @@ void transactions(std::uint32_t heroes) {
     run("numbers", [](auto&&... args) { return changes::numbers(args..., true); }, true);
     run("rename", [](auto&&... args) { return changes::rename(args...); }, true);
     run("append", [](auto&&... args) { return changes::append(args...); }, true);
+    run("exchange", [](auto&&... args) { return changes::exchange(args...); }, true);
     run("refused", [](auto&&... args) { return changes::numbers(args..., false); }, false);
 }
 
@@ -108,15 +118,15 @@ constexpr const char* NAME = "a sword of some length";
 class Sent {
 public:
     Sent(std::uint32_t items, bool swaps, bool declared) : mSwaps(swaps), mDeclared(declared) {
-        mObject.edit([&](Bag& b) {
-            b.name = "a player with a long name";
+        mObject.change([&](auto& in, Bag& b) {
+            in[b.name] = "a player with a long name";
             for (std::uint32_t i = 0; i != items; ++i) {
-                model::Item& item = b.items[mRandom() % 100000];
-                item.name = NAME;
-                item.affixes.push_back(1);
-                item.affixes.push_back(2);
+                model::Item& item = in[b.items][mRandom() % 100000];
+                in[item.name] = NAME;
+                in[item.affixes].push_back(1);
+                in[item.affixes].push_back(2);
             }
-            b.skills.resize(20);
+            in[b.skills].resize(20);
         });
         mSender.next(mObject, mFrame, false);
     }
@@ -126,20 +136,26 @@ public:
         if (mDeclared) {
             mSender.change(mObject, at, swap, other);
         } else {
-            mObject.edit([&](Bag& b) {
+            mObject.change([&](auto& in, Bag& b) {
                 b.gold -= 1;
-                const auto place = b.items.begin() + static_cast<std::ptrdiff_t>(at % b.items.size());
+                auto&& items = in[b.items];
+                const auto place = items.begin() + static_cast<std::ptrdiff_t>(at % items.size());
                 place->second.count += 1;
                 if (swap) {
                     const std::uint64_t key = place->first;
-                    b.items.erase(key);
-                    model::Item& item = b.items[other];
-                    item.name = "a sword of other length";
-                    item.affixes.push_back(3);
+                    items.erase(key);
+                    model::Item& item = items[other];
+                    in[item.name] = "a sword of other length";
+                    in[item.affixes].push_back(3);
                 }
             });
         }
         mSender.next(mObject, mFrame, mDeclared);
+        return mFrame;
+    }
+    // Nobody has changed the object since the last frame.
+    const std::string& nothing() {
+        mSender.next(mObject, mFrame, false);
         return mFrame;
     }
     const std::string& frame() const { return mFrame; }
@@ -178,6 +194,9 @@ void deltas(std::uint32_t items) {
         // The change is part of the time.
         Sent sent(items, swaps, declared);
         cell(send, [&](std::size_t) { keep(sent.step().data()); });
+        if (!swaps && !declared) {
+            cell("delta.send_nothing" + size, [&](std::size_t) { keep(sent.nothing().data()); });
+        }
         if (declared) {
             continue;
         }

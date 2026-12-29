@@ -29,9 +29,11 @@ endif()
 xbuffer_header_target(handshake core)
 xbuffer_header_target(evolution core)
 xbuffer_header_target(fixed core)
+xbuffer_header_target(transact core)
+xbuffer_header_target(delta transact)
 xbuffer_header_target(share core)
 xbuffer_header_target(csharp core)
-set(XBUFFER_EXTENSIONS handshake evolution fixed share csharp reflection PARENT_SCOPE)   # those that work
+set(XBUFFER_EXTENSIONS handshake evolution fixed transact delta share csharp reflection PARENT_SCOPE)   # those that work
 if(XBUFFER_HAS_REFLECTION)   # cmake/XBufferToolchain.cmake
     xbuffer_header_target(reflection core)
     target_compile_features(XBuffer_REFLECTION INTERFACE cxx_std_26)

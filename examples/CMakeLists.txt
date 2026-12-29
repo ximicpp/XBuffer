@@ -4,9 +4,6 @@ foreach(example IN ITEMS hello server_to_server server_to_client client_to_serve
         add_executable(example_${example}${suffix} ${example}.cpp)
         target_link_libraries(example_${example}${suffix}
                               PRIVATE XBuffer::delta XBuffer::evolution XBuffer::handshake XBuffer::transact)
-        if(CMAKE_CXX_BYTE_ORDER STREQUAL "BIG_ENDIAN")
-            target_link_libraries(example_${example}${suffix} PRIVATE XBuffer::big_endian)
-        endif()
         if(XBUFFER_BUILD_TESTS)
             add_test(NAME example_${example}${suffix} COMMAND example_${example}${suffix})
         endif()
