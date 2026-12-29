@@ -74,12 +74,21 @@ XBUFFER_NOINLINE std::byte* insert_anyhow(Space& space, Handle& map, const Conte
         tell_map(space, map, contents, index, size + 1);
     }
     Room& room = room_at(content);
-    std::uint32_t free = room.free;
-    if (free == 0 && shape.stays && index != size) {
-        number_places(content + shape.places(room.capacity), size, shape.value);
-        free = PLACES_IN_USE;
-    }
     std::byte* const values = content + shape.values(room.capacity, true);
+    std::uint32_t free = room.free;
+    std::size_t slot = shape.stays ? size : index;
+    if (free > PLACES_IN_USE) {
+        slot = slot_of_hole(free);
+        free = load<std::uint32_t>(values + slot * shape.value);
+    }
+    std::byte* const value = values + slot * shape.value;
+    if (shape.stays) {
+        will_write(space, value, shape.value);   // the last word to a watcher, who can throw: nothing has changed yet
+        if (free == 0 && index != size) {
+            number_places(content + shape.places(room.capacity), size, shape.value);
+            free = PLACES_IN_USE;
+        }
+    }
     const std::size_t behind = size - index;
     std::byte* const at_key = content + std::size_t{index} * shape.key;
     if (behind != 0) {
@@ -90,24 +99,13 @@ XBUFFER_NOINLINE std::byte* insert_anyhow(Space& space, Handle& map, const Conte
     } else {
         store_key(at_key, key, shape.key);   // before the values move: it can be one of them
     }
-    std::size_t slot = index;
     if (free != 0) {
-        slot = size;
-        if (free != PLACES_IN_USE) {
-            slot = slot_of_hole(free);
-            free = load<std::uint32_t>(values + slot * shape.value);
-        }
         std::byte* const place = content + shape.places(room.capacity) + std::size_t{index} * 4;
         std::memmove(place + 4, place, behind * 4);
         store(place, static_cast<std::uint32_t>(slot * shape.value));
         room.free = free;
     } else if (behind != 0) {
-        std::byte* const from = values + slot * shape.value;
-        std::memmove(from + shape.value, from, behind * shape.value);
-    }
-    std::byte* const value = values + slot * shape.value;
-    if (shape.stays) {
-        will_write(space, value, shape.value);
+        std::memmove(value + shape.value, value, behind * shape.value);
     }
     map.size = size + 1;
     return value;

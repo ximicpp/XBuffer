@@ -50,9 +50,9 @@ void reserve(Space& space, Handle& container, const Contents& contents, std::uin
 bool try_reserve(Space& space, Handle& container, const Contents& contents, std::uint64_t count) noexcept;
 std::uint32_t capacity_of(const Space& space, const Handle& container) noexcept;
 
-// Of any container. clear() keeps a block with room, release() gives everything back.
-void clear(Space& space, Handle& container, const Contents& contents) noexcept;
-void release(Space& space, Handle& container, const Contents& contents) noexcept;
+// Of any container. clear() keeps a block with room, release() gives everything back. A watcher can throw before that.
+void clear(Space& space, Handle& container, const Contents& contents);
+void release(Space& space, Handle& container, const Contents& contents);
 // What is below `count` values of this type. The values themselves do not change, and their handles lead to nothing.
 void release_below(Space& space, const std::byte* values, std::size_t count, const Table& table) noexcept;
 
@@ -194,7 +194,7 @@ XBUFFER_NOINLINE void release_block(Space& space, const Handle& container, const
     const Extent block = extent_with_room(container, contents, content);
     give(space, block.offset, block.bytes);
 }
-XBUFFER_NOINLINE void release(Space& space, Handle& container, const Contents& contents) noexcept {
+XBUFFER_NOINLINE void release(Space& space, Handle& container, const Contents& contents) {
     const Handle before = container;
     will_write(space, &container, sizeof(Handle));
     container = Handle{};
@@ -202,7 +202,7 @@ XBUFFER_NOINLINE void release(Space& space, Handle& container, const Contents& c
         release_block(space, before, contents);
     }
 }
-XBUFFER_NOINLINE void clear(Space& space, Handle& container, const Contents& contents) noexcept {
+XBUFFER_NOINLINE void clear(Space& space, Handle& container, const Contents& contents) {
     if (!container.has_room()) {
         return release(space, container, contents);
     }
@@ -211,11 +211,10 @@ XBUFFER_NOINLINE void clear(Space& space, Handle& container, const Contents& con
     if (space.careful != 0) [[unlikely]] {
         const std::size_t bytes = static_cast<std::size_t>(bytes_for(contents, room.capacity, true));
         will_write(space, &container, sizeof(Handle));
-        will_write(space, &room, sizeof(Room));
+        will_write(space, &room, sizeof(Room) + (is_clean(space) ? bytes : 0));
         will_end(space, content, bytes);
         release_elements(space, container, contents);
         if (is_clean(space)) {
-            will_write(space, content, bytes);
             std::memset(content, 0, bytes);
         }
     } else {

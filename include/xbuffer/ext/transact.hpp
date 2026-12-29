@@ -71,14 +71,15 @@ public:
         write(place, offset, size);
         return true;
     }
-    XBUFFER_INLINE bool try_add_block(std::uint32_t offset, std::uint32_t bytes) noexcept {
-        if (!has_room(0) && !add_piece(entry_of(0), Need::wish)) {
-            return false;
+    XBUFFER_INLINE void add_block(std::uint32_t offset, std::uint32_t bytes) noexcept {
+        if (has_room(0) || add_piece(entry_of(0), Need::wish)) {
+            mAt += entry_of(0);
+            store(mAt - sizeof(Range), range_of(offset, bytes | IS_BLOCK));
         }
-        mAt += entry_of(0);
-        store(mAt - sizeof(Range), range_of(offset, bytes | IS_BLOCK));
-        return true;
     }
+    // There was no memory for something, or what the program's handler threw has ended a change in the middle. The way back is
+    // whole all the same, for nothing changes before it is saved.
+    bool has_gap() const noexcept { return mHasGap; }
     // Memory for so many bytes in a few entries. Asks the program's handler, and throws what that throws.
     XBUFFER_INLINE void expect(std::size_t bytes) {
         if (!has_room(bytes)) [[unlikely]] {
@@ -139,11 +140,13 @@ private:
         std::size_t taken = std::max<std::size_t>({least, 2 * before, 4096});
         void* memory = HEAP.take(taken);
         if (memory == nullptr) [[unlikely]] {
+            const bool before_this = std::exchange(mHasGap, true);   // and it stays so if the handler throws
             taken = least;
             memory = need == Need::must ? insist_on_memory(HEAP, least, least, taken) : HEAP.take(least);
             if (memory == nullptr) {
                 return false;
             }
+            mHasGap = before_this;
         }
         mPieces = ::new (memory) Memory{mPieces, before};
         mAt = bytes_at(mPieces + 1);
@@ -154,6 +157,7 @@ private:
     std::byte* mAt;
     std::byte* mEnd;
     Memory* mPieces = nullptr;
+    bool mHasGap = false;
     alignas(BLOCK_ALIGN) std::byte mFirst[1024];
 };
 
@@ -334,7 +338,7 @@ private:
             return false;
         }
         mKept += bytes;
-        mNoMemory = !mSaved.try_add_block(offset, bytes) || mNoMemory;
+        mSaved.add_block(offset, bytes);
         return true;
     }
     XBUFFER_NOINLINE void check_new(const void* place, std::uint32_t size) const noexcept {
@@ -356,7 +360,6 @@ private:
     Saved mLong[4]{};                // the last long parts that are saved
     Held mHeld;
     XStatus mStatus;
-    bool mNoMemory = false;          // to note an old block down
     SavedBytes mSaved;
 };
 
@@ -427,8 +430,8 @@ XBUFFER_NOINLINE XStatus Transaction::commit(ChangedRanges* changed) noexcept {
         return mStatus;
     }
     Space& space = *mSpace;
-    if (mNoMemory || space.end - space.dead - mKept > space.limit) [[unlikely]] {   // with the room in blocks: can be too many
-        if (const XErrc error = mNoMemory ? XErrc::no_memory : check_limit(); error != XErrc::ok) {
+    if (mSaved.has_gap() || space.end - space.dead - mKept > space.limit) [[unlikely]] {   // with the room in blocks: can be too many
+        if (const XErrc error = mSaved.has_gap() ? XErrc::no_memory : check_limit(); error != XErrc::ok) {
             put_back();
             return mStatus = error;
         }

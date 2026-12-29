@@ -200,12 +200,12 @@ XBUFFER_INLINE void copy_in_place(Space& space, std::byte* to, const Windows& so
             const bool has_room = mine.has_room();
             const std::uint32_t capacity = capacity_of(space, mine);
             const std::size_t bytes = static_cast<std::size_t>(bytes_for(contents, capacity, has_room));
+            const std::size_t in_front = has_room ? sizeof(Room) : 0;
             will_write(space, &mine, sizeof(Handle));
-            will_write(space, content, bytes);
+            will_write(space, content - in_front, in_front + bytes);
             will_end(space, content, bytes);
             copy_entries(content, parts_of(source, theirs, contents.map), theirs.size, has_room ? capacity : 0, contents.map);
             if (has_room) {
-                will_write(space, &room_at(content), sizeof(Room));
                 room_at(content).free = 0;
             }
             mine.size = theirs.size;
