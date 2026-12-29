@@ -46,6 +46,10 @@ namespace XBufferNet {
         [MethodImpl(XT.Inline)]
         internal static uint See(XCtl* c, byte* place, uint number, int bytes) =>
             c->stamp == number ? number : Look(c, place, number, bytes);
+        // `roomLast` and, above it, `stamp`, in one load. A piece of memory only moves when it is the last one and gets larger, and the
+        // next one is larger still. So as long as this is the same, the views are valid and a handle leads to where it led before.
+        [MethodImpl(XT.Inline)]
+        internal static ulong State(XCtl* c) => *(ulong*)&c->roomLast;
         // The number for a view of a new element.
         [MethodImpl(XT.Inline)]
         internal static uint Now(XCtl* c, byte* place, int bytes) => c->stamp != 0 ? c->stamp : Look(c, place, c->current, bytes);
