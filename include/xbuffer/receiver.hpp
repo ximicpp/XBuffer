@@ -11,7 +11,7 @@
 //     3  mark, format version and fingerprint are those of the type                           wrong_type
 //     4  `used` is the number of bytes, a multiple of 8, and has room for the root            damaged
 //     5  `used` is within the limit of the receiver                                           over_limit
-//     6  untrusted: CLEAN is the only flag, and `dead` is 0                                   not_compact
+//     6  untrusted: the flag CLEAN is set, and `dead` is 0                                    not_compact
 //     7  untrusted: the content, by walking through it                                        damaged, or not_compact
 //     8  there is memory for the content                                                      no_memory
 //
