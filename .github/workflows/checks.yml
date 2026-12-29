@@ -78,10 +78,10 @@ jobs:
             Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       # The runner has lldb; with gdb, CTest also compares what gdb prints (contrib/debugger). libclang-rt-18-dev has the
-      # sanitizer runtimes of Clang 18.
-      - name: Install gdb and the sanitizer runtimes
+      # sanitizer runtimes of Clang 18. The tests of the Python version use NumPy if it is there.
+      - name: Install gdb, the sanitizer runtimes and NumPy
         if: runner.os == 'Linux'
-        run: sudo apt-get update -q && sudo apt-get install -yq gdb libclang-rt-18-dev
+        run: sudo apt-get update -q && sudo apt-get install -yq gdb libclang-rt-18-dev python3-numpy
 
       - name: Rules about the text of the repository
         if: runner.os == 'Linux'
