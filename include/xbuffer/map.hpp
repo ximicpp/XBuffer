@@ -222,6 +222,9 @@ private:
     // With all that they need in registers.
     static V& value_of(image::Space& space, image::Handle& handle, key_argument key);
     static V& value_in_order(image::Space& space, image::Handle& handle, key_argument key);
+    static V& value_without_room(image::Space& space, image::Handle& handle, key_argument key);
+    static bool comes_last(const std::byte* keys, std::uint32_t size, key_argument key) noexcept;
+    static V& new_value(image::Space& space, image::Handle& handle, std::uint32_t index, key_argument key);
 
     XBUFFER_INLINE std::byte* keys() const noexcept { return image::content_of(mSpace.windows, *mHandle); }
     XBUFFER_INLINE image::Found search(key_argument key) const noexcept {
@@ -301,25 +304,37 @@ XBUFFER_INLINE V& XMapAccess<K, V>::operator[](key_argument key) const {
     return value_of(mSpace, *mHandle, key);
 }
 template <class K, class V>
+XBUFFER_INLINE bool XMapAccess<K, V>::comes_last(const std::byte* keys, std::uint32_t size, key_argument key) noexcept {
+    return size == 0 || image::load<K>(keys + (std::size_t{size} - 1) * sizeof(K)) < key;
+}
+template <class K, class V>
 inline V& XMapAccess<K, V>::value_of(image::Space& space, image::Handle& handle, key_argument key) {
     using namespace image;
-    constexpr const MapShape& SHAPE = contents().map;
-    if constexpr (!std::is_class_v<K>) {   // numbers that come in ascending order go to the end
+    if constexpr (std::is_class_v<K>) {
+        return value_in_order(space, handle, key);
+    } else {   // numbers that come in ascending order go to the end
+        constexpr const MapShape& SHAPE = contents().map;
         const K wanted = key;
-        V* value; std::uint32_t now;
-        const std::uint32_t size = handle.size;
+        std::uint32_t size = handle.size;
         std::byte* const content = content_with_room(space, handle);
-        if (content != nullptr && (size == 0 || load<K>(content + (std::size_t{size} - 1) * sizeof(K)) < wanted) &&
-            (!SHAPE.stays || room_at(content).free == 0)) {
+        V* value;
+        if (content != nullptr && comes_last(content, size, wanted) && (!SHAPE.stays || room_at(content).free == 0)) {
             const std::size_t values = static_cast<std::size_t>(SHAPE.values(room_at(content).capacity, true));
             store(content + std::size_t{size} * sizeof(K), wanted);
             value = ::new (static_cast<void*>(content + values + std::size_t{size} * sizeof(V))) V{};
-            now = size + 1;
-        } else { value = &value_in_order(space, handle, key); now = handle.size; }
-        handle.size = now;
+            ++size;
+        } else {
+            value = content != nullptr ? &value_in_order(space, handle, key) : &value_without_room(space, handle, key);
+            size = handle.size;
+        }
+        handle.size = size;   // on both ways: only then does a loop keep it in a register
         return *value;
     }
-    return value_in_order(space, handle, key);
+}
+template <class K, class V>
+XBUFFER_NOINLINE V& XMapAccess<K, V>::value_without_room(image::Space& space, image::Handle& handle, key_argument key) {
+    return comes_last(image::content_of(space.windows, handle), handle.size, key) ? new_value(space, handle, handle.size, key)
+                                                                                  : value_in_order(space, handle, key);
 }
 template <class K, class V>
 inline V& XMapAccess<K, V>::value_in_order(image::Space& space, image::Handle& handle, key_argument key) {
@@ -327,10 +342,11 @@ inline V& XMapAccess<K, V>::value_in_order(image::Space& space, image::Handle& h
     constexpr const MapShape& SHAPE = contents().map;
     std::byte* const content = content_of(space.windows, handle);
     const Found place = image::search<K>(space.windows, content, handle.size, key);
-    if (place.found) [[likely]] {
-        return *object_at<V>(parts_of(content, handle, SHAPE).value(place.index, SHAPE));
-    }
-    return *::new (static_cast<void*>(insert_entry(space, handle, contents(), place.index, new_key<K>(key)))) V{};
+    return place.found ? *object_at<V>(parts_of(content, handle, SHAPE).value(place.index, SHAPE)) : new_value(space, handle, place.index, key);
+}
+template <class K, class V>
+inline V& XMapAccess<K, V>::new_value(image::Space& space, image::Handle& handle, std::uint32_t index, key_argument key) {
+    return *::new (static_cast<void*>(image::insert_entry(space, handle, contents(), index, image::new_key<K>(key)))) V{};
 }
 template <class K, class V>
 inline bool XMapAccess<K, V>::erase(key_argument key) const noexcept {
