@@ -608,6 +608,9 @@ format and its samples. Starts after the declarations and writes against them; w
 early, since part 5 needs it.
 - Done: the C# tests, the two-language test, a debug build of C++ with the released library, the example in which C++ and C#
   change one world, no cell slower than C# on `rewrite/core` ("rename every tenth" and "add an int" are the close ones).
+- Built so far: the C interface, [xbuffer_core.h](../csharp/native/xbuffer_core.h), with `ext/untyped.hpp`, which makes the tables
+  of types that a program describes at run time; `ext/share.hpp` and `from()`. `test_native_core` makes the same random changes
+  through it and through `XBuffer<T>`.
 
 **Part 4, transactions, deltas and the other extensions.** Section 10, C++ first, then in C# together with part 3. Handshake,
 evolution, fixed messages and reflection are a first small pull request.

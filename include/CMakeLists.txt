@@ -29,7 +29,8 @@ endif()
 xbuffer_header_target(handshake core)
 xbuffer_header_target(evolution core)
 xbuffer_header_target(fixed core)
-set(XBUFFER_EXTENSIONS handshake evolution fixed reflection PARENT_SCOPE)   # those that work
+xbuffer_header_target(share core)
+set(XBUFFER_EXTENSIONS handshake evolution fixed share reflection PARENT_SCOPE)   # those that work
 if(XBUFFER_HAS_REFLECTION)   # cmake/XBufferToolchain.cmake
     xbuffer_header_target(reflection core)
     target_compile_features(XBuffer_REFLECTION INTERFACE cxx_std_26)
