@@ -36,8 +36,6 @@ The first lines of each file in [cmake/toolchains](cmake/toolchains) name the to
 - What a call returns and what is in the buffer afterwards is written in [docs/API.md](docs/API.md): a change there comes with a
   test, and the other way round.
 - Code that receives needs a test with damaged messages.
-- With `-DXBUFFER_TEST_2X=ON` the same tests also run on 2.x, taken from the history of the repository. Where the two are meant
-  to differ is in [INTENDED_DIFFERENCES.md](tests/public/INTENDED_DIFFERENCES.md).
 
 ## Code
 
