@@ -79,7 +79,8 @@ One item for another in a map of N items with a text and a list each:
 - **Offsets and handles.** The fastest layout: 16% fewer instructions than `indexed` for a hop, 9% fewer raw bytes, no
   thread-local scope. But every access to a container goes through the message, a record alone cannot be read, and after
   compression the bytes are the same. Most of what it wins over the rewrite comes from not changing offsets in moved records,
-  and `indexed` has that, too. It is the way back if native syntax were ever given up.
+  and `indexed` has that, too. It is the way back if native syntax were ever given up. **[`offsets/`](offsets/README.md) builds
+  it**: a design, a prototype that is tested, a demo with servers and a player, and the comparison with the finished rewrite.
 - **Slots.** Packing and joining need no types and take half the time, but filling in takes 1.6 times as long as in 2.x, the
   full check 1.7 to 2 times, and the directory adds 9% after compression.
 - **Always packed.** Every change of a size moves what lies behind it: the time of a hop is 3 to 3.5 times that of 2.x, that
