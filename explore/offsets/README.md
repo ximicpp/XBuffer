@@ -104,8 +104,11 @@ for single operations. `edit()` costs 2 to 3 ns more than no scope at all, which
 | compact form (`rich.pack`) | 0.79 / 0.73 | 0.69 / 0.63 |
 | receive checked and read everything (`rich.recv_full`) | 0.79 / 0.65 | 0.68 / 0.62 |
 | new, fill, send (`rich.new_fill_send`) | 0.87 / 0.73 | 0.99 / 1.04 |
+| change values and texts in place, and back (`rich.rw`) | 0.48 / 0.47 | **0.59 / 0.50** |
 | small character (3 KB): receive and send | 0.99 / 0.91 | 1.02 / 0.95 |
 | small character: new, fill, send | 1.02 / 0.86 | **1.27 / 1.16** |
+| the same without `reserve()` (`flat.fill_grow`), only the filling | 0.81 / 0.66 | **1.29 / 1.26** |
+| small character: change in place, and back (`flat.rw`) | 0.97 / 0.90 | **1.06 / 1.08** |
 | 2,048 characters held: exchange an item of one | 0.55 / 0.51 | **0.39 / 0.37** |
 | walk through a map of 1,000 records with a text | 1.54 / 1.01 | **1.98 / 1.40** |
 | the same with 10,000 records | 1.50 / 1.54 | 1.22 / 1.18 |
@@ -123,10 +126,25 @@ for single operations. `edit()` costs 2 to 3 ns more than no scope at all, which
 | compile time of it, seconds | 1.65 | 0.45 | 0.77 |
 | lines of code | | 6,997 | 2,100 |
 
-- The gain in a round comes from two places: a record that moves is only copied, and there is no scope. Instructions of
-  `rich.hop`: 2.x 7,931, library 5,870, offsets 4,680.
-- Out of the caches both have the same lines to fetch, so the difference gets smaller, and in the demo, where the socket has
-  emptied the caches, it is 10% and 3%.
+- **Why a round is faster.** Most of it is fewer bytes to copy, and not records that move. Built up step by step, 48 items,
+  best of 9 runs, ns (GCC; Clang differs by up to 11):
+
+  | | library | offsets |
+  | --- | --- | --- |
+  | receive and send on, nothing changed | 435 | 342 |
+  | numbers and two texts | + 13 | + 37 |
+  | one more point of a path | + 32 | + 10 |
+  | an item more, with its texts and lists | + 31 | + 16 |
+  | an item less | + 46 | + 34 |
+
+  A message in memory has 16,413 instead of 18,108 bytes, because a handle has 8 bytes and a container of the library 12. The
+  message that arrives, the memory in which it stays and the one that is sent are 49 or 54 KB together, and the first cache of
+  this machine has 48 KB. So 9% fewer bytes save 21% here. With 6 items (11 KB) the same step takes 238 and 218 ns, 8%
+  for 5% fewer bytes. A processor with a larger first cache should show less of this at 16 KB; not measured.
+- The changes themselves are about 25 ns cheaper with 48 items and 59 ns with 6, for the containers that grow or lose something.
+  Changes that only write are dearer: `rich.rw` and `flat.rw` above. The library's lists of free blocks are not the reason: with
+  them taken out the round executes 6% fewer instructions and takes as long as before.
+- In the demo the socket has emptied the caches, and the difference is 10% and 3%.
 - Walks are slower because the place of every value has to be looked up while the map can grow. A packed map has no places.
 - The search with Clang executes as many instructions as that of the library (0.75 against 0.70 of 2.x). The same loop with other
   registers took 14 or 29 ns on this machine, so that cell says little.
