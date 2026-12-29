@@ -60,6 +60,20 @@ std::string next(lib::XDeltaSender<Message>& sender, lib::XBuffer<Message>& buff
     return frame;
 }
 
+// What the sender did not name although it changed it is the same content all the same, but another image: so old content could
+// stay with the receiver. The ledger of a debug build writes into dead blocks when it gives them back, and tells nobody.
+template <class Message>
+bool same_image(const lib::XBuffer<Message>& a, const lib::XBuffer<Message>& b) {
+    const lib::image::Space &from = lib::image::space_of(a), &to = lib::image::space_of(b);
+    constexpr std::uint32_t SKIPPED = lib::image::DELTA_SKIPPED;
+    if (from.ledger != nullptr) {
+        return true;
+    }
+    lib::image::open(from.windows.first, from.end);
+    lib::image::open(to.windows.first, to.end);
+    return from.end == to.end && std::memcmp(from.windows.first + SKIPPED, to.windows.first + SKIPPED, from.end - SKIPPED) == 0;
+}
+
 // The same change to the message and to its model: f(in, unit).
 template <class Message, class F>
 void both(lib::XBuffer<Message>& buffer, Model& model, F&& f) {
@@ -242,6 +256,7 @@ private:
             const XErrc code = copy.apply(frame);
             if (code == XErrc::ok) {
                 copy.model = mModel;
+                EXPECT(same_image(mBuffer, copy.buffer));
             } else {
                 EXPECT(code == XErrc::need_whole);
                 ++mAskedAgain;
@@ -642,6 +657,20 @@ void transactions() {
     }
     test::gWhere.clear();
 
+    // Two of them between two frames: the first one gives the end of the message back, and the second one takes it again.
+    const std::string first(400, 'a'), second(400, 'b');
+    both(buffer, model, [&](auto& in, auto& unit) { in[unit.title] = first; });
+    copy.takes(next(sender, buffer), model);
+    const std::uint32_t end = lib::image::space_of(buffer).end;
+    EXPECT(sender.transact(buffer, [](const Message& unit, lib::XWriter& writer) { return writer[unit.title].reset(), true; }));
+    EXPECT(XBUFFER_DEBUG != 0 || lib::image::space_of(buffer).end < end);
+    EXPECT(sender.transact(buffer, [&](const Message& unit, lib::XWriter& writer) { return writer[unit.tags[1]] = second, true; }));
+    EXPECT(XBUFFER_DEBUG != 0 || lib::image::space_of(buffer).end == end);
+    model.title.reset();
+    model.tags[1] = second;
+    copy.takes(next(sender, buffer), model);
+    EXPECT(same_image(buffer, copy.buffer));
+
     // On the buffer of a receiver. A refused one is no reason to ask for everything.
     raise(buffer, model);
     frame = next(sender, buffer);
@@ -827,6 +856,32 @@ void no_memory() {
     test::gWhere.clear();
 }
 
+bool shows_a_secret(std::string_view bytes) { return bytes.find("SECRET") != bytes.npos; }
+
+// What was removed does not go to players, also if there is no memory to lay the content out anew.
+void removed_content_without_memory() {
+    lib::XBuffer<Unmarked> server;
+    server[server->name] = "a text with a SECRET that is removed again";
+    server[server->steps].resize(200000);   // more than any memory that the thread has kept
+    server[server->name].clear();
+    lib::XBuffer<Marked> players;
+    lib::XDeltaSender<Unmarked> sender;
+    lib::XDeltaReceiver<Marked> receiver;
+    std::string frame;
+    EXPECT(XBUFFER_DEBUG != 0 || shows_a_secret(test::text_of(server.borrow())));   // else this test says nothing
+    EXPECT(sender.next(server, frame));
+    EXPECT(receiver.apply(players, frame, LIMIT));
+    lib::XDeltaSender<Marked> to_players;
+    for (int i = 0; i != 2; ++i) {
+        const test::NoMemory none;
+        const lib::XWire image = players.borrow();
+        EXPECT(image.status().code() == XErrc::no_memory && !shows_a_secret(test::text_of(image)));
+        EXPECT(to_players.next(players, frame).status().code() == XErrc::no_memory);
+    }
+    EXPECT(to_players.next(players, frame) && !shows_a_secret(frame));
+    EXPECT(!shows_a_secret(test::text_of(players.borrow())));
+}
+
 template <class Message>
 void all(std::uint64_t seed, int rounds) {
     stream<Message>();
@@ -854,5 +909,8 @@ int main(int argc, char** argv) {
     all<Unmarked>(seed, rounds);
     all<Marked>(seed, rounds);
     rolling_upgrade();
+    if (TEST_HEAP) {
+        removed_content_without_memory();
+    }
     return test::finish("test_deltas");
 }

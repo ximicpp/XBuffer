@@ -189,6 +189,31 @@ private:
 
 // ---------------------------------------------------------------- memory
 
+// Without memory to note down what is dead a transaction cannot succeed: nobody would find these blocks again.
+template <class Message>
+void dead_without_memory() {
+    lib::XBuffer<Message> buffer(test::LARGE_LIMIT);
+    Model model{};
+    for (std::uint32_t i = 0; i != 300; ++i) {
+        buffer[buffer[buffer->items].emplace_back().name] = "a name that needs a block of its own";
+        model.items.emplace_back().name = "a name that needs a block of its own";
+    }
+    const std::string image = test::borrowed(buffer);
+    const auto clear = [&](const Message&, lib::XWriter&) {
+        buffer->level = 1;   // the whole message is saved, and nothing else needs memory
+        void* const last = lib::image::take_reserve(1);
+        {
+            const test::NoMemory none;
+            buffer[buffer->items].clear();
+        }
+        lib::image::give_to_heap(last);
+        return true;
+    };
+    EXPECT(transact(buffer, clear).code() == XErrc::no_memory);
+    EXPECT(test::borrowed(buffer) == image);
+    test::verify(buffer, model);
+}
+
 // Every allocation of a transaction fails once; the handler helps where it is asked.
 template <class Message>
 void every_allocation() {
@@ -500,6 +525,7 @@ void all(std::uint64_t seed, int rounds) {
     empty_buffers<Message>();
     if (TEST_HEAP) {
         every_allocation<Message>();
+        dead_without_memory<Message>();
         a_handler_throws<Message>();
     }
     Transactions<Message>(seed).run(rounds);

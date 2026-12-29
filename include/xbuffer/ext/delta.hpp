@@ -362,7 +362,7 @@ XBUFFER_NOINLINE bool DeltaSender::provide(std::uint32_t used) noexcept {
     if (owned == nullptr) {
         return false;
     }
-    Stream* const stream = ::new (bytes_at(owned) + (-address_of(owned) & (alignof(Stream) - 1))) Stream;
+    Stream* const stream = ::new (bytes_at(owned) + ((0 - address_of(owned)) & (alignof(Stream) - 1))) Stream;
     Stream* const before = mStream;
     const std::size_t kept = before != nullptr ? before->used : 0;
     if (before != nullptr) {
