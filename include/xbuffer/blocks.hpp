@@ -432,13 +432,18 @@ XBUFFER_INLINE void shorten_block(Space& space, std::uint32_t offset, std::uint3
 
 // ---------------------------------------------------------------- references, and who watches them
 
+XBUFFER_INLINE void end_references_unwatched(Space& space) noexcept {   // if IS_TOLD is not set
+    const std::uint32_t next = static_cast<std::uint32_t>(space.current) + 1;
+    space.stamp = space.current = static_cast<Stamp>(next + (next == 0));
+}
 XBUFFER_INLINE void end_references(Space& space) noexcept {
     if (space.ledger != nullptr) [[unlikely]] {
         space.ledger->calls->settles(*space.ledger, space);
     }
-    const std::uint32_t next = static_cast<std::uint32_t>(space.current) + 1;
-    space.current = static_cast<Stamp>(next != 0 ? next : 1);
-    space.stamp = space.watchers == nullptr ? space.current : Stamp{0};
+    end_references_unwatched(space);
+    if (space.watchers != nullptr) {
+        space.stamp = Stamp{0};
+    }
 }
 
 XBUFFER_NOINLINE void watch(Space& space, Watcher& watcher) noexcept {

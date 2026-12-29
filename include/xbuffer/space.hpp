@@ -84,15 +84,16 @@ struct Space {
     Own drops_seen;                // `*drops` when what is in use was counted the last time
     Own counted;                   // how much that was. Or how much arrived, or was there after tidying
     Chains chains;                 // which chains of dead blocks are not empty
-    Change change;                 // for who sends deltas, see change_of() in ext/changes.hpp
-    Change base;                   // for who receives them, see base_of() there. Both are 0 when the content is new
-    const Table* table;            // of the root
-    const MemoryFunctions* memory;
-    Watcher* watchers;             // the one that came last
-    Ledger* ledger;                // of a debug build, or null
-    Piece* pieces;                 // all but the first one, the last one first
-    void* owned;                   // the memory of the first piece, as it was taken
+    // First what the first change after borrow() and the next borrow() need: with many messages, all of this is out of the cache.
     const std::atomic<std::uint32_t>* drops;   // `dropped` of the C++ side, or null
+    Watcher* watchers;             // the one that came last
+    Piece* pieces;                 // all but the first one, the last one first
+    Change change;                 // for who sends deltas, see change_of() in ext/changes.hpp
+    const Table* table;            // of the root
+    Change base;                   // for who receives deltas, see base_of() there. Both are 0 when the content is new
+    const MemoryFunctions* memory;
+    Ledger* ledger;                // of a debug build, or null
+    void* owned;                   // the memory of the first piece, as it was taken
     static constexpr std::uint32_t CHAIN_COUNT = 40;
     Own heads[CHAIN_COUNT];        // the first block of each chain
 };
@@ -118,7 +119,7 @@ XBUFFER_INLINE bool is_clean(const Space& space) noexcept { return (space.carefu
 // Two libraries can change one message only if they have this number in common. The lowest byte is raised with every change of
 // Space, of SharedSpace in ext/share.hpp, of a class that they point to, or of the bytes of a message. With AddressSanitizer the
 // number is another one: code without it does not know that dead blocks are poisoned.
-inline constexpr std::uint64_t SHARED_VERSION = 3 | std::uint64_t{sizeof(Space)} << 8 | std::uint64_t{XBUFFER_POISON} << 32;
+inline constexpr std::uint64_t SHARED_VERSION = 4 | std::uint64_t{sizeof(Space)} << 8 | std::uint64_t{XBUFFER_POISON} << 32;
 
 // ---------------------------------------------------------------- where things are
 
