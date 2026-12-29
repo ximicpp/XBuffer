@@ -1,6 +1,6 @@
 // The library against tests/format, which is written from docs/FORMAT.md alone: the examples of that page, fixed messages,
-// hellos and the frames of deltas. Both sides write the same, read the same, and refuse the same damaged bytes. test_damaged_messages.cpp,
-// test_model.cpp and others do this for messages and images.
+// hellos and the frames of deltas. Both sides write the same, read the same, and refuse the same damaged bytes.
+// test_damaged_messages.cpp, test_model.cpp and others do this for messages and images.
 #include "../format/frames.hpp"
 #include "samples.hpp"
 #include "verify.hpp"
@@ -276,18 +276,22 @@ const ByHand FRAMES[] = {
     {"bytes 0 to 7", 4, "08 00 01 80 01", XErrc::damaged},
     {"the last word", 4, "08 02 80 80 00", XErrc::ok},
     {"a word behind it", 4, "09 04 01 01 00", XErrc::damaged},
-    {"all of block 1", 4, "09 02 00 01 00 00 00 00 00 00 00 01 00 07 04 00 03 00 00 01 02 00 00 00 00 00 00 16 73 68 6f 72 74 00 00 "
-        "69 00 00 00 13 00 00 00 61 20 6e 6f 74 65 20 74 68 61 74 20 69 73 20 6c 6f 6e 67 00 00 00 00 00", XErrc::ok},
-    {"nearly all of it", 4, "0a 02 00 01 00 00 00 00 00 00 00 01 00 07 04 00 03 00 00 01 02 00 00 00 00 00 00 16 73 68 6f 72 74 00 "
-        "00 69 00 00 00 13 00 00 00 61 20 6e 6f 74 65 20 74 68 61 74 20 69 73 20 6c 6f 6e 67 00 00 00 00", XErrc::damaged},
-    {"all of block 0", 4, "0a 00 00 58 4f 01 01 80 00 00 00 fd 60 45 5c 8e 5e d7 a6 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 "
-        "08 00 00 00 0e 41 64 61 00 00 00 00 49 00 00 00 03 00 00 00 51 00 00 00 02 00 00 00 09 00 00 00", XErrc::damaged},
+    {"all of block 1", 4,
+     "09 02 00 01 00 00 00 00 00 00 00 01 00 07 04 00 03 00 00 01 02 00 00 00 00 00 00 16 73 68 6f 72 74 00 00 69 00 00 00 13 "
+     "00 00 00 61 20 6e 6f 74 65 20 74 68 61 74 20 69 73 20 6c 6f 6e 67 00 00 00 00 00", XErrc::ok},
+    {"nearly all of it", 4,
+     "0a 02 00 01 00 00 00 00 00 00 00 01 00 07 04 00 03 00 00 01 02 00 00 00 00 00 00 16 73 68 6f 72 74 00 00 69 00 00 00 13 "
+     "00 00 00 61 20 6e 6f 74 65 20 74 68 61 74 20 69 73 20 6c 6f 6e 67 00 00 00 00", XErrc::damaged},
+    {"all of block 0", 4,
+     "0a 00 00 58 4f 01 01 80 00 00 00 fd 60 45 5c 8e 5e d7 a6 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 08 00 00 00 0e "
+     "41 64 61 00 00 00 00 49 00 00 00 03 00 00 00 51 00 00 00 02 00 00 00 09 00 00 00", XErrc::damaged},
     {"a larger image", 2, "0a 14", XErrc::ok},
     {"the size that it has", 10, "0b 14", XErrc::ok},
     {"a word that is new", 6, "0c 15 04 10 ff 00 00 00 00 00 00 00 00", XErrc::ok},
     {"a word behind the new end", 4, "0d 04 20 01 00", XErrc::damaged},
-    {"all of the last block, which is shorter", 4, "0d 04 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 "
-        "00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00", XErrc::damaged},
+    {"all of the last block, which is shorter", 4,
+     "0d 04 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 "
+     "00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00", XErrc::damaged},
     {"the size from before", 10, "0d 10", XErrc::ok},
     {"no room for the record", 2, "0e 08", XErrc::damaged},
     {"a size that is too large", 2, "0e 80 80 80 80 01", XErrc::over_limit},
