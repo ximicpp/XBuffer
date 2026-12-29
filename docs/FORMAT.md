@@ -60,7 +60,9 @@ For every message holds:
 
 `CLEAN` says that every byte that is not part of the content is 0, except the padding in records, the header, and in an image what
 describes its blocks: rooms, the places of maps, the first 4 bytes of a hole and the first 8 of a dead block. It is set in every
-compact message and in every image of a type that is marked for players, and clear in all other images.
+compact message and in every image of a type that is marked for players, and clear in all other images. In an image without it
+these bytes can be anything, also what the process of the sender had in this memory before: such an image is only for programs
+that may see that.
 
 ## Handles
 

@@ -252,6 +252,13 @@ time, and the memory of a received object is 0.90 of 2.x, of a small one 0.71, o
 [API.md](API.md#messages-exchanged-with-players) says: dead blocks, removed elements, the tail of a shortened text, the value
 that a map has given up, and room when it is taken. A message with dropped records is tidied before its bytes go anywhere.
 
+In all other messages nobody clears new room, unlike on `rewrite/core`: it would cost 4 to 7% where messages are filled
+(`rich.new_fill_send`, GCC, 1.11 instead of 1.04 of 2.x). **So what `borrow()` and the frames of deltas give for a type without
+the mark for players can contain any bytes that the process had in this memory before.** They are for programs of your own. What
+goes to anybody else goes through `pack()`, which writes nothing but the content and its padding, or has a type with the mark.
+Debug builds fill new room with the pattern of dead blocks, so that images do not differ from run to run and Valgrind has
+nothing to report.
+
 **Who gives the memory.** The buffer carries a pointer to a table of three functions (take, grow, give back), set by the side
 that made it. Whoever changes the message uses them, so the two sides can have different C++ runtimes. Behind them is
 [memory.hpp](../include/xbuffer/memory.hpp) with its memory handler and limits, unchanged: without memory a change ends the
