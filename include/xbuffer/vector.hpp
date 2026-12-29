@@ -358,6 +358,7 @@ T* XVectorAccess<T>::insert(const T* at, I first, S last) const {
     } else {
         const std::uint32_t before = mHandle->size;
         append_each(std::move(first), std::move(last));
+        image::will_write(*mSpace, begin() + index, std::size_t{before - index} * sizeof(T));
         std::rotate(begin() + index, begin() + before, end());
         return begin() + index;
     }

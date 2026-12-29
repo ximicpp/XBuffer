@@ -252,7 +252,7 @@ XBUFFER_NOINLINE bool is_inside(const Space& space, const std::byte* place, std:
         end = piece->from;
     }
     const std::uintptr_t at = address_of(place) - address_of(space.windows.first);
-    return at < end && bytes <= end - at;
+    return has_memory(space) && at < end && bytes <= end - at;
 }
 
 // ---------------------------------------------------------------- another content
@@ -432,8 +432,10 @@ XBUFFER_NOINLINE XErrc tidy(Space& space, For whom) noexcept {
     end_references(space);
     if (has_memory(space)) {
         const bool from_unmarked = is_clean(space) && (object_at<Header>(space.windows.first)->flags & CLEAN) == 0;
-        const bool has_old_content = count_drops(space) || from_unmarked;   // a delta can come from a program without the mark
+        // What came with a delta keeps its header, for the next one changes that too. A delta can come from a program without the
+        // mark.
         const bool follows = (space.careful & FOLLOWS) != 0;
+        const bool has_old_content = ((!follows || is_clean(space)) && count_drops(space)) || from_unmarked;
         const bool much = whom == For::borrow ? is_untidy(space.end, space.dead) : space.dead > space.end / 4 * 3;
         if (((much && !follows) || has_old_content) && !lay_out_anew(space) && has_old_content) {
             return XErrc::no_memory;

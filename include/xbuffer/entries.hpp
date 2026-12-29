@@ -146,10 +146,12 @@ XBUFFER_NOINLINE void erase_entry(Space& space, Handle& map, const Contents& con
         room.free = PLACES_IN_USE;
     }
     const std::size_t behind = left - index;
-    std::byte* value = parts.value(index, shape);
+    std::byte* const value = parts.value(index, shape);
+    if (space.watchers != nullptr && shape.stays) [[unlikely]] {   // else tell_map() has told it
+        tell_writes(space, value, shape.value);
+        tell_ends(space, value, shape.value);
+    }
     if (parts.places != nullptr) {
-        will_write(space, value, shape.value);
-        will_end(space, value, shape.value);
         if (clean) {
             std::memset(value, 0, shape.value);
         }
@@ -172,8 +174,10 @@ XBUFFER_NOINLINE void erase_entry(Space& space, Handle& map, const Contents& con
         std::memset(at_key + behind * shape.key, 0, shape.key);
     }
     if (left == 0) {   // then the next keys can come in their order again
-        if (clean) {
-            std::memset(parts.keys, 0, static_cast<std::size_t>(shape.bytes(room.capacity, true)));
+        if (clean && room.free != 0) {
+            const std::size_t bytes = static_cast<std::size_t>(shape.bytes(room.capacity, true));
+            will_write(space, parts.keys, bytes);
+            std::memset(parts.keys, 0, bytes);
         }
         room.free = 0;
     }

@@ -16,54 +16,6 @@
 
 namespace xbuffer::image {
 
-// ---------------------------------------------------------------- the order of the keys, by their description
-
-template <class I>
-int compare_numbers(const std::byte* a, const std::byte* b) noexcept {
-    const I x = load<I>(a);
-    const I y = load<I>(b);
-    return (x > y) - (x < y);
-}
-// Calls f<I>() for the type of the numbers that this one holds.
-template <class F>
-XBUFFER_INLINE auto with_integer(const Type& number, F f) noexcept {
-    const bool negative = is_signed(number);
-    switch (number.size) {
-    case 1:
-        return negative ? f.template operator()<std::int8_t>() : f.template operator()<std::uint8_t>();
-    case 2:
-        return negative ? f.template operator()<std::int16_t>() : f.template operator()<std::uint16_t>();
-    case 4:
-        return negative ? f.template operator()<std::int32_t>() : f.template operator()<std::uint32_t>();
-    default:
-        return negative ? f.template operator()<std::int64_t>() : f.template operator()<std::uint64_t>();
-    }
-}
-XBUFFER_NOINLINE int compare_any_keys(const Type& key, const std::byte* a, const std::byte* b) noexcept {
-    if (key.kind != Kind::record) {
-        return with_integer(key, [&]<class I>() { return compare_numbers<I>(a, b); });
-    }
-    for (std::uint32_t i = 0; i != key.count; ++i) {
-        const Field& field = key.fields[i];
-        if (const int order = compare_any_keys(*field.type, a + field.offset, b + field.offset); order != 0) {
-            return order;
-        }
-    }
-    return 0;
-}
-// Not for strings.
-XBUFFER_NOINLINE bool keys_ascend(const Type& key, const std::byte* first, std::uint32_t count) noexcept {
-    if (key.kind != Kind::record) {
-        return with_integer(key, [&]<class I>() { return ascending_numbers<I>(first, count, sizeof(I)); });
-    }
-    for (; --count != 0; first += key.size) {
-        if (compare_any_keys(key, first, first + key.size) >= 0) {
-            return false;
-        }
-    }
-    return true;
-}
-
 // ---------------------------------------------------------------- is it what pack() writes?
 
 // Every block stands where pack() puts it. So the handle of a container has one right value, and one comparison shows that the
