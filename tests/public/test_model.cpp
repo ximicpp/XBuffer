@@ -9,6 +9,8 @@
 #include "random_change.hpp"
 #include "verify.hpp"
 
+#include <xbuffer/space.hpp>
+
 #include <algorithm>
 #include <array>
 #include <string>
@@ -26,12 +28,21 @@ template <class Message>
 struct Pair {
     Model model{};
     lib::XBuffer<Message> buffer{LARGE_LIMIT};
+    bool counts_all = true;   // that is dead. Not after a dropped record, or an image whose sender did not
 };
 
+int gCounted = 0;
+
 // The dead bytes that the buffer knows of when it has just given its image: docs/DESIGN.md, "Tidying".
-void verify_room(const checker::Image& seen, std::size_t size) {
+void verify_room(const checker::Image& seen, std::size_t size, bool& counts_all) {
     const bool too_much = seen.dead > size / 4 || (seen.dead > size / 8 && seen.dead >= 1024);
     EXPECT_THAT(!too_much, std::to_string(seen.dead) + " dead of " + std::to_string(size));
+    if (counts_all) {
+        ++gCounted;
+        EXPECT_THAT(seen.live + seen.dead == size,
+                    std::to_string(seen.live) + " alive and " + std::to_string(seen.dead) + " dead of " + std::to_string(size));
+    }
+    counts_all = seen.live + seen.dead == size;   // it may have been laid out anew
 }
 
 // A record goes from one message to another, or to another place in its own.
@@ -64,7 +75,8 @@ void trade(Pair<Message>& from, Pair<Message>& to, Random& random) {
 template <class Message>
 void send(Pair<Message>& from, Pair<Message>& to, Random& random) {
     std::string message;
-    switch (random() % 11) {
+    const std::uint64_t way = random() % 11;
+    switch (way) {
         case 0:
             EXPECT(from.buffer.pack(message));
             EXPECT(Untrusted(LARGE_LIMIT).load(to.buffer, message));
@@ -115,16 +127,21 @@ void send(Pair<Message>& from, Pair<Message>& to, Random& random) {
             from.model = {};
             to.buffer = std::move(moved);
             to.model = model;
+            to.counts_all = std::exchange(from.counts_all, true);
             return;
         }
         case 9:
             std::swap(from.buffer, to.buffer);
             std::swap(from.model, to.model);
+            std::swap(from.counts_all, to.counts_all);
             return;
         default:
             test::take_any_image(to.buffer, test::content_of(from.model), random);
     }
     to.model = Model(from.model);
+    if (way != 6 && way != 7) {
+        to.counts_all = way == 0 || way == 5 || (way != 10 && from.counts_all);
+    }
 }
 
 template <class Message>
@@ -138,7 +155,9 @@ void run(std::uint64_t seed, int rounds, bool each_change) {
         for (std::uint64_t n = random() % 8; n != 0; --n) {
             const Random change(random());
             test::change(game::Direct{}, pair.model, change);
+            const std::uint32_t drops = lib::image::dropped.load();
             test::change(pair.buffer, *pair.buffer, change);
+            pair.counts_all = pair.counts_all && lib::image::dropped.load() == drops;
             if (each_change) {
                 EXPECT_THAT(test::content_in(pair.buffer) == test::content_of(pair.model),
                             "change " + std::to_string(test::number_of_change(change)));
@@ -170,7 +189,7 @@ void run(std::uint64_t seed, int rounds, bool each_change) {
         for (Pair<Message>* each : {&pair, &other}) {
             if (random() % 3 == 0) {
                 const checker::Image seen = test::verify(each->buffer, each->model);
-                verify_room(seen, each->buffer.size_bytes());
+                verify_room(seen, each->buffer.size_bytes(), each->counts_all);
             } else {
                 test::verify_packed(each->buffer, test::content_of(each->model));
             }
@@ -187,5 +206,6 @@ int main(int argc, char** argv) {
     const bool each = test::argument(argc, argv, 3, 0) != 0;
     run<game::Unit<game::Lib>>(seed, rounds, each);
     run<game::Unit<game::Marked>>(seed, rounds, each);
+    EXPECT_THAT(gCounted > rounds / 2, std::to_string(gCounted));
     return test::finish("test_model");
 }

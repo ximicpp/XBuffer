@@ -47,6 +47,7 @@ function(xbuffer_public_test name)
 endfunction()
 
 find_package(Threads REQUIRED)
+xbuffer_public_test(test_blocks HEAP)
 xbuffer_public_test(test_buffer HEAP)
 xbuffer_public_test(test_buffer_bare SOURCE test_buffer.cpp HEAP BARE)
 xbuffer_public_test(test_damaged_messages)
