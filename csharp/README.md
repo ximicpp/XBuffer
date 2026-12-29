@@ -5,9 +5,9 @@ The guide for users is [docs/CSHARP.md](../docs/CSHARP.md). This page is for wor
 | Part | Where |
 | --- | --- |
 | The generator of the C# message types | [`include/xbuffer/ext/csharp.hpp`](../include/xbuffer/ext/csharp.hpp) |
-| The C# library, NuGet package `XBuffer` (netstandard2.1, C# 9) | [`XBuffer`](XBuffer) |
+| The C# library, NuGet package `XBuffer` (.NET 11) | [`XBuffer`](XBuffer) |
 | The native library: one for all message types | [`native`](native) |
-| An example | [`examples/world`](examples/world) |
+| Examples: messages between programs, one message with C++ | [`examples/world`](examples/world), [`examples/shared`](examples/shared) |
 
 The generated code says how each type lies in memory. From that the C# library describes the types to the native one when they
 are first used, which makes their tables ([`untyped.hpp`](../include/xbuffer/ext/untyped.hpp)), and compares the fingerprint.
@@ -15,26 +15,24 @@ C# reads and writes fields, finds keys, and adds to a list that has room; the C+
 as for C++ programs. Both libraries must come from one release: raise `XC_INTERFACE` (`native/xbuffer_core.h`) and `Interface`
 (`XBuffer/Native.cs`) with every change of what they share.
 
-A view is `{control block, place, version}`. The control block (`XCtl`) is shared with the native library and never freed, so a
-view of a disposed buffer still finds it. Each change of a buffer raises the version; inside an `Edit` views keep the version
-with which it began, and the native library writes down which places have ended if `XChecks` is on.
-
-An `Edit` that only writes values makes no native call, and neither does `Borrow` after it. The native library says in the
-control block when that is possible (`look_at_state()` in `xbuffer_core.cpp`, which has to follow `finish_scope()` and `borrow()`
-of the core), and hears of the `Edit` with the next call (`told()`), in the middle of it or later.
+A view is `{control block, place, number}`. The control block (`XCtl`) is the `XBuffer<T>` of C++ itself, so nothing is kept
+twice. Each access compares the number of the view with `stamp` there: a call that ends all views makes another one, and while
+`XChecks` or a transaction has to see each access, it is 0 and every access goes through `XCtl.Look()`. Control blocks are never
+given back to the system, so a view of a disposed buffer still finds its own.
 
 ## Tests
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build --target xbuffer_peer
 dotnet run --project csharp/tests/Tests.csproj -c Release      # against the C++ library
-dotnet run --project csharp/tests/bench -c Release             # time, next to MemoryPack
+dotnet run --project csharp/tests/bench -c Release             # time and garbage, beside MemoryPack
 ```
 
-The tests make the same random changes in C# and C++ and compare the images, the messages and the deltas byte by byte;
-`Tests SEEDS DAMAGED` says how many. They also read the [frozen messages](../tests/format/samples) of the format, without C++
-(`tests/Samples.cs`). CTest covers the generator (`test_csharp_generator`; `--write` updates the committed files) and the native
-library (`test_native_core`).
+The tests make the same random changes in C#, in C++, and in turn from both sides on one message, and compare the images and the
+messages byte by byte; `Tests SEEDS DAMAGED` says how many. CTest covers the generator (`test_csharp_generator`; `--write` updates
+the committed files) and the native library (`test_native_core`).
+
+Not back yet on this branch: the deltas, and the frozen messages of the format (`tests/Samples.cs`).
 
 For NativeAOT, publish a project of your own with `<PublishAot>true</PublishAot>` and the items of `tests/Tests.csproj`;
 `-p:PublishAot=true` on the command line does not work.

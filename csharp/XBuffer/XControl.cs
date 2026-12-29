@@ -1,129 +1,116 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace XBufferNet {
-    // The head of a string or container. The lowest two bits of `word` are its state; the others are the distance from the head
-    // to its first element, or the characters of a short string.
-    [StructLayout(LayoutKind.Sequential, Pack = 4)]
-    internal unsafe struct XHead {
-        public ulong word;
-        public uint size;
-
-        internal const uint Short = 2, Roomy = 3;   // states
-
-        [MethodImpl(XT.Inline)]
-        internal static byte* Data(byte* head) => head + (long)(((XHead*)head)->word & ~3UL);
-        // Of a container that has room to spare: how many elements its block has room for, and what lies in front of it.
-        [MethodImpl(XT.Inline)]
-        internal static uint Room(byte* data) => *(uint*)(data - 8);
-        [MethodImpl(XT.Inline)]
-        internal static uint Front(byte* data) => *(uint*)(data - 4);
-
-        // Is there a place behind the last element? Then the core would do nothing but write there.
-        [MethodImpl(XT.Inline)]
-        internal static bool HasPlace(byte* head, uint size) =>
-            ((uint)((XHead*)head)->word & 3) == Roomy && size < Room(Data(head));
-
-        [MethodImpl(XT.Inline)]
-        internal static ReadOnlySpan<byte> Text(byte* head) {
-            uint start = (uint)((XHead*)head)->word;
-            return (start & 3) == Short ? new ReadOnlySpan<byte>(head + 1, (int)(start >> 2 & 63))
-                                        : new ReadOnlySpan<byte>(Data(head), (int)((XHead*)head)->size);
-        }
+    // Every string, list and map in a message. The lowest bits of `at` say what it is: 00 a block with a Room in front of it, 01 an
+    // exact block, 10 a text of up to 7 bytes that lies here. The rest is the offset of the block. docs/FORMAT.md
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct XHandle {
+        internal uint at, size;
     }
 
-    // What C# and the native core share about one buffer: XCtl in xbuffer_core.h. The memory is never given back to the system,
-    // so a view that outlives its buffer finds another version here and throws. Used by generated code only.
+    // The control block of a buffer: XCtl in xbuffer_core.h, which is the beginning of XBuffer<T> in C++. Its memory is never given
+    // back to the system, so a view that outlives its buffer finds another stamp here and throws. For generated code only.
+    //
+    // A view is this address, that of a place in the message, and a number, which has to be `stamp` at each access. While a
+    // transaction or XChecks have to see each access, `stamp` is 0 and every access goes through Look().
     [EditorBrowsable(EditorBrowsableState.Never)]
     [StructLayout(LayoutKind.Sequential)]
     public unsafe struct XCtl {
-        internal byte* root;
-        internal uint version;
-        internal uint writing;      // the version while an Edit is open, else 0
-        internal uint checks;
-        internal uint error;
-        internal uint quiet;        // 1: an Edit that only writes values needs no call of the core
-        internal uint untold;       // 1: there was one since the last call of the core, or one is open
-        internal uint sendable;     // the size of the image if there is nothing to do before it is sent, else 0
-        internal void* core;        // null: disposed
-        internal void* next;
+        internal byte* first, last;
+        internal uint firstUnits, lastFrom, lastUnits, roomFirst, roomLast;     // bytes / 8
+        internal uint stamp, current;
+        internal uint enter;
+        internal ulong version;
 
+        internal const uint Empty = 1, Untouched = 2, Held = 3, Gone = 4;       // `enter`
         internal const int Header = 32;     // the bytes in front of the root
 
-        // What xc_begin and xc_end do for such an Edit.
+        // The place of a field, which the program is going to read or change.
         [MethodImpl(XT.Inline)]
-        internal static void Begin(XCtl* c) {
-            c->untold = 1;
-            c->writing = c->version = After(c->version);
-        }
-        [MethodImpl(XT.Inline)]
-        internal static void End(XCtl* c) {
-            c->version = After(c->writing);     // the core has not heard of the Edit, so nobody has changed `version`
-            c->writing = 0;
-        }
-        [MethodImpl(XT.Inline)]
-        static uint After(uint version) => version != uint.MaxValue ? version + 1 : 1;    // 0 is no version
-
-        // The place of a view that is going to be read, or changed.
-        [MethodImpl(XT.Inline)]
-        public static byte* Read(XCtl* c, byte* place, uint version) {
-            if (c->version != version) Check(c, place, version);
+        public static byte* At(XCtl* c, byte* place, uint number, int bytes) {
+            if (c->stamp != number) Look(c, place, number, bytes);
             return place;
         }
+        // The same, and the number for views that are taken from this one.
         [MethodImpl(XT.Inline)]
-        public static byte* Write(XCtl* c, byte* place, uint version) {
-            if (c->writing != version) CheckWrite(c, place, version);
-            return place;
-        }
+        internal static uint See(XCtl* c, byte* place, uint number, int bytes) =>
+            c->stamp == number ? number : Look(c, place, number, bytes);
+        // The number for a view of a new element.
+        [MethodImpl(XT.Inline)]
+        internal static uint Now(XCtl* c, byte* place, int bytes) => c->stamp != 0 ? c->stamp : Look(c, place, c->current, bytes);
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        static void CheckWrite(XCtl* c, byte* place, uint version) {
-            if (c->version == version)
-                throw new InvalidOperationException("XBuffer: change a buffer inside buffer.Edit(...), through the root that it passes");
-            Check(c, place, version);
-        }
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        static void Check(XCtl* c, byte* place, uint version) {
-            bool editing = c->core != null && c->writing != 0;
-            uint ended = editing && c->checks != 0 ? Native.xc_ended(c, place, version) : 2;
-            if (ended == 0) return;
+        internal static uint Look(XCtl* c, byte* place, uint number, int bytes) {
+            uint why = 0;
+            uint now = c->enter != Gone ? Native.xc_look(c, place, (uint)bytes, number, &why) : 0;
+            if (now != 0) return now;
             throw new InvalidOperationException(
                 c == Nothing ? "XBuffer: there is nothing here (TryGetValue returned false)" :
-                c->core == null ? "XBuffer: the buffer of this view is disposed" :
-                ended == 1 ? "XBuffer: this element was removed, or its container has moved it; take it from the container again" :
-                editing ? "XBuffer: this view is from before the Edit; take it from the root that Edit passes" :
-                "XBuffer: the buffer has changed since this view was taken; take it from Root again");
+                c->enter == Gone ? "XBuffer: the buffer of this view is disposed" :
+                why == 2 ? "XBuffer: this element was removed, or its container has moved it; take it from the container again" :
+                "XBuffer: the buffer was sent, received into or laid out anew since this view was taken; take it from Root again");
         }
 
-        // The block of views that name nothing.
-        internal static readonly XCtl* Nothing = MakeNothing();
-        static XCtl* MakeNothing() {
-            var c = (XCtl*)Marshal.AllocHGlobal(sizeof(XCtl));
-            *c = default;
-            c->version = 1;
+        // Where a handle leads to. The message is in one piece, or in several while it grows.
+        [MethodImpl(XT.Inline)]
+        internal static byte* Content(XCtl* c, uint at) {
+            uint unit = at >> 3;
+            if (unit < c->firstUnits) return c->first + (nuint)unit * 8;
+            uint there = unit - c->lastFrom;
+            return there < c->lastUnits ? c->last + (nuint)there * 8 : Native.xc_at(c, at & ~7u);
+        }
+        // The content of a list that has room for one more, else null. An exact block becomes a very large number here.
+        [MethodImpl(XT.Inline)]
+        internal static byte* ContentWithRoom(XCtl* c, XHandle* list) {
+            uint unit = BitOperations.RotateRight(list->at, 3);
+            byte* content;
+            if (unit < c->roomFirst) {
+                content = c->first + (nuint)unit * 8;
+            } else {
+                uint there = unit - c->lastFrom;
+                if (there >= c->roomLast) return null;
+                content = c->last + (nuint)there * 8;
+            }
+            return list->size < *(uint*)(content - 8) ? content : null;
+        }
+        [MethodImpl(XT.Inline)]
+        internal static ReadOnlySpan<byte> Text(XCtl* c, byte* handle) {
+            uint at = ((XHandle*)handle)->at;
+            return (at & 2) != 0 ? new ReadOnlySpan<byte>(handle + 1, (int)(at >> 2 & 63))
+                                 : new ReadOnlySpan<byte>(Content(c, at), (int)((XHandle*)handle)->size);
+        }
+
+        // The control block of a disposed buffer, and that of views that name nothing. Neither is known to the library.
+        internal static readonly XCtl* Disposed = MakeGone(), Nothing = MakeGone();
+        static XCtl* MakeGone() {
+            var c = (XCtl*)NativeMemory.AllocZeroed((nuint)sizeof(XCtl));
+            c->stamp = c->current = 1;
+            c->enter = Gone;
             return c;
         }
     }
 
-#pragma warning disable 0649
     // What every view consists of: CopyFrom looks at one through this.
-    internal readonly unsafe struct XView {
+#pragma warning disable CS0649  // nothing writes the fields
+    internal readonly unsafe struct XPlace {
         internal readonly XCtl* c;
         internal readonly byte* p;
         internal readonly uint v;
     }
-#pragma warning restore 0649
+#pragma warning restore CS0649
 
     public static unsafe class XViews {
         // The content of `from` in place of what is here, as `to = from` in C++; it can come from another buffer.
         public static void CopyFrom<V>(this V to, V from) where V : unmanaged, IXView<V> {
-            XView t = *(XView*)&to, f = *(XView*)&from;
-            XCtl.Write(t.c, t.p, t.v);
-            XCtl.Read(f.c, f.p, f.v);
-            Native.xc_copy_value(t.c, default(V).Type.P, t.p, f.p);
+            XPlace t = *(XPlace*)&to, f = *(XPlace*)&from;
+            XCtl.At(f.c, f.p, f.v, V.Stride);
+            XCtl.At(t.c, t.p, t.v, V.Stride);
+            Native.xc_copy_value(t.c, V.Type.P, t.p, f.c, f.p);
         }
     }
 
@@ -133,15 +120,13 @@ namespace XBufferNet {
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static void Key() => throw new KeyNotFoundException("XBuffer: no such key; ask TryGetValue or ContainsKey first");
         [MethodImpl(MethodImplOptions.NoInlining)]
-        internal static void Disposed() => throw new ObjectDisposedException("XBuffer", "XBuffer: the buffer is disposed");
+        internal static void Disposed() =>
+            throw new ObjectDisposedException("XBuffer", "XBuffer: the buffer is disposed, or its owner in C++ has given it back");
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static void NoValue() => throw new InvalidOperationException("XBuffer: no value");
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static void ChangedByMatch() =>
             throw new InvalidOperationException("XBuffer: the function that RemoveAll asks has changed the list");
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        internal static void NoSpan() =>
-            throw new NotSupportedException("XBuffer: elements with an XOptional are changed one by one, with Set");
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static void Failed(XError error) => throw new XBufferException(error);
     }

@@ -7,12 +7,12 @@ namespace XBufferNet {
     //
     //     static readonly XHandshake Handshake = new XHandshake().Add<World>().Add<PlayerState>();
     public sealed unsafe class XHandshake {
-        readonly List<IntPtr> messages = new List<IntPtr>();
-        readonly List<string> names = new List<string>();
+        readonly List<IntPtr> messages = new();
+        readonly List<string> names = new();
 
-        public XHandshake Add<R>() where R : struct, IXView<R>, IXMessage {
+        public XHandshake Add<R>() where R : unmanaged, IXView<R>, IXMessage {
             messages.Add((IntPtr)XMessage<R>.P);
-            names.Add(default(R).Name);
+            names.Add(R.Name);
             return this;
         }
 

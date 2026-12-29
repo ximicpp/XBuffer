@@ -1,119 +1,152 @@
 using System;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace XBufferNet {
-    // One message of type R in native memory: read through Root, changed inside Edit, and sent without a serialization step.
-    // Dispose frees the memory; there is no finalizer. A buffer belongs to one thread at a time; as long as nobody changes it,
-    // any number of threads may read it.
+    // One message of type R in native memory, which the program reads and changes through Root and sends without a serialization
+    // step. It has the same memory as XBuffer<R> in C++, and both languages can work on one message: Address and Attach.
     //
-    // Calls that are not expected to fail throw XBufferException, receiving (XReceiver) returns an XError, and wrong use
+    // References, views and spans end when the buffer is sent or received into (all calls below but Pack and the sizes), and those of
+    // an element when its list or map grows or changes in front of it. A view that has ended throws; a `ref` or a Span is not looked
+    // at again. docs/CSHARP.md
+    //
+    // One thread at a time may change a buffer; while nobody does, any number may read it. Dispose frees the memory; there is no
+    // finalizer. Calls that are not expected to fail throw XBufferException, receiving (XReceiver) returns an XError, and wrong use
     // throws InvalidOperationException.
-    public sealed unsafe class XBuffer<R> : IDisposable where R : struct, IXView<R>, IXMessage {
-        XCtl* control;
+    public sealed unsafe class XBuffer<R> : IDisposable where R : unmanaged, IXView<R>, IXMessage {
+        XCtl* control;              // never null
+        XCtl* incoming;             // for a message that is arriving, see XReceiver.Prepare
+        byte* packed;               // of the last Pack
+        int packedRoom;
+        XMemory borrowed;
+        readonly bool attached, watched;
         readonly XLeak leak;
 
-        // The content is that of a new message in C++. The limit is compared with the size of the message after each Edit.
-        public XBuffer(int limit = int.MaxValue) {
-            if (limit < 0) throw new ArgumentOutOfRangeException(nameof(limit));
-            control = Native.xc_new(XMessage<R>.P, (uint)limit, XChecks.Enabled ? 1u : 0u);
-            if (control == null) XThrow.Failed(XError.NoMemory);
+        // The content is that of a new message in C++. It takes memory when Root is used first. The limit counts when it is sent.
+        public XBuffer(int limit = int.MaxValue) : this(Made(limit), false) { }
+        static XCtl* Made(int limit) {
+            ArgumentOutOfRangeException.ThrowIfNegative(limit);
+            XCtl* c = Native.xc_new(XMessage<R>.P, (uint)limit);
+            if (c == null) XThrow.Failed(XError.NoMemory);
+            return c;
+        }
+        XBuffer(XCtl* c, bool attached) {
+            control = c;
+            this.attached = attached;
+            watched = XChecks.Enabled && Native.xc_start_checks(c) == XError.Ok;
             leak = XLeak.Watch(typeof(XBuffer<R>));
         }
 
-        // The memory goes back; views of this buffer throw from now on.
+        // The message of an XShared<R> in C++, by its address(); or of another XBuffer<R> here, by its Address. It is the same
+        // memory, and it stays with its owner: after the owner has given it back, everything here throws.
+        public static XBuffer<R> Attach(nint address) {
+            if (address == 0) throw new ArgumentNullException(nameof(address));
+            XError error = Native.xc_attach((void*)address, XMessage<R>.P);
+            if (error != XError.Ok) XThrow.Failed(error);
+            return new XBuffer<R>((XCtl*)address, true);
+        }
+        // For XBuffer<R>::from() in C++. Valid until Dispose.
+        public nint Address => (nint)Live;
+
+        // Views and attached buffers throw from now on. Of an attached buffer only this object ends.
         public void Dispose() {
-            if (control == null) return;
-            if (control->writing != 0) XThrow.Failed(XError.Busy);
-            Native.xc_free(control);
-            control = null;
+            XCtl* c = control;
+            if (c == XCtl.Disposed) return;
+            if (watched) Native.xc_stop_checks(c);
+            if (attached) {
+                Native.xc_detach(c);
+            } else if (Native.xc_free(c) is var error and not XError.Ok) {
+                if (watched) Native.xc_start_checks(c);
+                XThrow.Failed(error);
+            }
+            control = XCtl.Disposed;
+            if (incoming != null) Native.xc_free(incoming);
+            incoming = null;
+            NativeMemory.Free(packed);
+            packed = null;
+            packedRoom = 0;
             XLeak.Disposed(leak);
         }
 
         internal XCtl* Live {
             [MethodImpl(XT.Inline)]
             get {
-                if (control == null) XThrow.Disposed();
-                return control;
+                XCtl* c = control;
+                if (c->enter == XCtl.Gone) XThrow.Disposed();
+                return c;
             }
         }
 
-        // Valid until the buffer changes.
+        // The content, to be read and changed.
         public R Root {
             [MethodImpl(XT.Inline)]
-            get => RootOf(Live);
-        }
-        [MethodImpl(XT.Inline)]
-        static R RootOf(XCtl* c) => default(R).At(c, c->root, c->version);
-
-        // The only place where the content can be changed: calls `change` with the root. Views taken before the Edit end when it
-        // begins, and those taken inside when it ends; inside, a list ends the views of its elements when it gets or loses one.
-        // OverLimit: the change is done, but the message is larger than the limit. An Edit of the same buffer inside `change` is
-        // a part of this one. If `change` throws, what it has done until then stays.
-        public XError Edit(Action<R> change) {
-            if (change == null) throw new ArgumentNullException(nameof(change));
-            return Edit(change, CallWithRoot);
-        }
-        static readonly Action<R, Action<R>> CallWithRoot = (root, change) => change(root);
-
-        // The same without garbage: `change` is a static function, or a lambda that captures nothing, and gets the state.
-        public XError Edit<S>(S state, Action<R, S> change) {
-            if (change == null) throw new ArgumentNullException(nameof(change));
-            var c = Live;
-            if (c->writing != 0) {
-                change(RootOf(c), state);
-                return XError.Ok;
+            get {
+                XCtl* c = control;
+                if (c->enter != 0) ComeIn(c);
+                return R.At(c, c->first + XCtl.Header, c->current);
             }
-            if (c->quiet != 0) XCtl.Begin(c);
-            else Done(Native.xc_begin(c));
-            // The finally block neither uses `c` nor does more than this: otherwise the JIT keeps `c` in memory, and calls the
-            // block like a function each time.
-            bool thrown = true;
-            try {
-                change(RootOf(c), state);
-                thrown = false;
-            } finally {
-                if (thrown) End(control);
-            }
-            return End(c);
         }
-        [MethodImpl(XT.Inline)]
-        static XError End(XCtl* c) {
-            if (c->untold == 0) return Native.xc_end(c);
-            XCtl.End(c);
-            return XError.Ok;
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static void ComeIn(XCtl* c) {
+            switch (c->enter) {
+                case XCtl.Empty: Done(Native.xc_take_memory(c)); break;
+                case XCtl.Untouched: c->enter = 0; break;   // several threads that read can do this at once
+                case XCtl.Gone: XThrow.Disposed(); break;
+            }
         }
 
         // ---- sending
 
-        // The image as it lies in memory, without a copy: between servers that trust each other, and for a peer that goes on
-        // changing the message. Valid until the buffer changes. It can have to join the content first: that ends views.
+        // The message as it lies in memory, without a copy: between servers that trust each other, and for a peer that goes on
+        // changing the message. Valid until the next change.
         public ReadOnlySpan<byte> Borrow() {
-            var c = Live;
-            uint bytes = c->sendable;
-            if (bytes != 0 && c->writing == 0) return new ReadOnlySpan<byte>(c->root - XCtl.Header, (int)bytes);
-            byte* image = Native.xc_borrow(c, &bytes);
-            return Bytes(image, bytes);
+            XError error = TryBorrow(out var message);
+            if (error != XError.Ok) XThrow.Failed(error);
+            return message;
         }
-        // The compact form: the smallest, for players, for storage and for all untrusted links. Valid until the next Pack of
-        // this buffer; it does not change the content.
-        public ReadOnlySpan<byte> Pack() {
+        // OverLimit: the message is larger than the limit, however it is laid out. It is there all the same.
+        public XError TryBorrow(out ReadOnlySpan<byte> message) {
+            byte* start;
             uint bytes;
-            byte* message = Native.xc_pack(Live, &bytes);
-            return Bytes(message, bytes);
+            XError error = Native.xc_borrow(Live, &start, &bytes);
+            message = new ReadOnlySpan<byte>(start, (int)bytes);
+            return error;
         }
-        // False if it does not fit; then `bytes` says how much is needed. PackRoom is always enough.
-        public bool TryPack(Span<byte> to, out int bytes) {
+        // For Socket.SendAsync, which takes no span. It makes no garbage: a later call gives the same object other bytes.
+        public ReadOnlyMemory<byte> BorrowMemory() => XMemory.Of(ref borrowed, control, Borrow());
+
+        // The compact form: the smallest, for players, for storage and for all untrusted links. Valid until the next Pack of this
+        // buffer. It does not change the content.
+        public ReadOnlySpan<byte> Pack() {
+            XCtl* c = Live;
+            int room = PackRoom;
+            if (room > packedRoom) {
+                NativeMemory.Free(packed);
+                packedRoom = 0;
+                room = (int)Math.Min(room + (long)room / 4, int.MaxValue);
+                packed = (byte*)NativeMemory.Alloc((nuint)room);
+                packedRoom = room;
+            }
+            uint bytes = (uint)packedRoom;
+            Done(Native.xc_pack_into(c, packed, &bytes));
+            return new ReadOnlySpan<byte>(packed, (int)bytes);
+        }
+        // Into memory of the program. NoSpace: `bytes` says how much is needed; PackRoom is always enough. OverLimit: the message
+        // is there, but larger than the limit.
+        public XError TryPack(Span<byte> to, out int bytes) {
             uint size = (uint)to.Length;
             XError error;
             fixed (byte* t = to) error = Native.xc_pack_into(Live, t, &size);
             bytes = (int)size;
-            if (error != XError.NoSpace) Done(error);
-            return error == XError.Ok;
+            return error;
         }
-        public int PackRoom => SizeBytes + 32;
-        ReadOnlySpan<byte> Bytes(byte* start, uint bytes) {
-            if (start == null) XThrow.Failed((XError)control->error);
-            return new ReadOnlySpan<byte>(start, (int)bytes);
+        public int PackRoom => (int)Math.Min((long)SizeBytes + 32, int.MaxValue);
+
+        // What a message gives up is used again, but not all of it. Borrow sees to it that this does not become too much; a program
+        // that only packs calls this after each round of changes.
+        public void Tidy() {
+            XError error = Native.xc_tidy(Live);
+            if (error != XError.OverLimit) Done(error);
         }
 
         // ---- the whole content
@@ -121,19 +154,37 @@ namespace XBufferNet {
         public void CopyFrom(XBuffer<R> other) => Done(Native.xc_copy(Live, other.Live));
         public void Clear() => Done(Native.xc_clear(Live));     // the content of a new message; the memory stays
         public void Reserve(int bytes) {                        // room for a message of this size
-            if (bytes < 0) throw new ArgumentOutOfRangeException(nameof(bytes));
+            ArgumentOutOfRangeException.ThrowIfNegative(bytes);
             Done(Native.xc_reserve(Live, (uint)bytes));
         }
         public void SetLimit(int limit) {
-            if (limit < 0) throw new ArgumentOutOfRangeException(nameof(limit));
+            ArgumentOutOfRangeException.ThrowIfNegative(limit);
             Native.xc_set_limit(Live, (uint)limit);
         }
 
-        public int SizeBytes => (int)Native.xc_size(Live);          // of the image
-        public long MemoryBytes => (long)Native.xc_memory(Live);    // room for messages that it keeps
+        public int SizeBytes => (int)Native.xc_size(Live);      // of the message so far, with what is dead
+        public int MemoryBytes => (int)Native.xc_memory(Live);  // room for a message of this size; 0 without memory
 
         static void Done(XError error) {
             if (error != XError.Ok) XThrow.Failed(error);
+        }
+
+        // ---- receiving, see XReceiver
+
+        internal XError Prepare(int bytes, int limit, out Span<byte> room) {
+            ArgumentOutOfRangeException.ThrowIfNegative(bytes);
+            XCtl* c = Live;
+            if (incoming == null) incoming = Made(int.MaxValue);
+            byte* place;
+            XError error = Native.xc_prepare(incoming, c, (uint)bytes, (uint)limit, &place);
+            room = error == XError.Ok ? new Span<byte>(place, bytes) : default;
+            return error;
+        }
+        internal Memory<byte> Prepared(Span<byte> room) => XMemory.Of(ref borrowed, incoming, room);
+        internal XError Commit(XBuffer<R> to, int bytes, uint untrusted, int limit) {
+            ArgumentOutOfRangeException.ThrowIfNegative(bytes);
+            if (incoming == null) return XError.Damaged;        // there was no Prepare
+            return Native.xc_commit(incoming, to.Live, (uint)bytes, untrusted, (uint)limit);
         }
     }
 }

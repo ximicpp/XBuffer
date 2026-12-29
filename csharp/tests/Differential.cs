@@ -4,8 +4,8 @@ using System.Threading;
 using Game;
 using XBufferNet;
 
-// The same random changes in C++ and in C#: the same images, the same messages, the same content read, the same results at a
-// limit. Messages and deltas change hands both ways.
+// The same random changes in C++, in C#, and by both in turn on one message that they share: the same images, the same messages,
+// the same content read. Messages change hands both ways.
 internal static class Differential {
     // Random changes with their texts.
     internal sealed class Batch {
@@ -20,19 +20,30 @@ internal static class Differential {
             bytes = 0;
             for (int n = 0; n < count; ++n) {
                 int op = r.Next(Ops.Count);
-                if ((op == 28 || op == 33 || op == 72) && r.Next(4) != 0) op = 41;     // what shortens lists, less often
+                if ((op == 28 || op == 33 || op == 79) && r.Next(4) != 0) op = 41;     // what shortens lists, less often
                 changes[n] = new Change { op = op, i = r.Next(1000), j = r.Next(24), v = r.Next(100000), length = Text() };
             }
         }
-        // Lengths around the 10 bytes that fit into a head, and longer ones.
+        // Lengths around the 7 bytes that fit into a handle, and longer ones.
         int Text() {
-            int length = r.Next(4) switch { 0 => r.Next(4), 1 => r.Next(8, 13), 2 => r.Next(40), _ => r.Next(300) };
+            int length = r.Next(4) switch { 0 => r.Next(4), 1 => r.Next(5, 13), 2 => r.Next(40), _ => r.Next(300) };
             // Few different ones when short: keys come again.
             for (int i = 0; i < length; ++i) texts[bytes++] = (byte)('a' + r.Next(length < 4 ? 3 : 26));
             return length;
         }
-        internal XError Edit(XBuffer<Kitchen> buffer) => Ops.Edit(buffer, changes, count, texts);
-        internal XError Edit(Peer peer) => peer.Edit(changes.AsSpan(0, count), texts.AsSpan(0, bytes));
+        internal void Make(XBuffer<Kitchen> buffer) => Ops.Make(buffer, changes.AsSpan(0, count), texts);
+        internal void Make(Peer peer) => peer.Make(changes.AsSpan(0, count), texts.AsSpan(0, bytes));
+        // Each change by one of the two, which work on the same message.
+        internal void Make(XBuffer<Kitchen> mine, Peer cpp) {
+            int text = 0;
+            for (int n = 0; n < count; ++n) {
+                var change = changes.AsSpan(n, 1);
+                var itsText = texts.AsSpan(text, changes[n].length);
+                if (r.Next(2) == 0) Ops.Make(mine, change, itsText);
+                else cpp.Make(change, itsText);
+                text += changes[n].length;
+            }
+        }
     }
 
     static void Same(ReadOnlySpan<byte> mine, ReadOnlySpan<byte> cpp, string what) {
@@ -51,30 +62,24 @@ internal static class Differential {
             Interlocked.Add(ref bytes, b);
         });
         Test.Require(refused > seeds, "the limit was not reached");
-        Console.WriteLine("ok  " + changes + " changes in C++ and C#, " + seeds * steps + " edits (" + refused + " over the limit), " +
-                          bytes / seeds / steps + " bytes on average");
+        Console.WriteLine("ok  " + changes + " changes in C++, C# and both, " + seeds * steps + " rounds (" + refused +
+                          " over the limit), " + bytes / seeds / steps + " bytes on average");
     }
 
-    // Each seed in a thread of its own: where blocks lie depends on the memory that a thread keeps for its next edit.
     static void InParallel(int count, Action<int> work) {
         var failures = new ConcurrentQueue<Exception>();
         int next = -1;
-        void Loop() {
-            for (int i; failures.IsEmpty && (i = Interlocked.Increment(ref next)) < count;) {
-                var thread = new Thread(() => {
-                    try {
-                        work(i);
-                    } catch (Exception e) {
-                        failures.Enqueue(e);
-                    }
-                }, 1 << 22);
-                thread.Start();
-                thread.Join();
-            }
+        var threads = new Thread[Math.Max(1, Environment.ProcessorCount)];
+        for (int n = 0; n < threads.Length; ++n) {
+            (threads[n] = new Thread(() => {
+                try {
+                    for (int i; failures.IsEmpty && (i = Interlocked.Increment(ref next)) < count;) work(i);
+                } catch (Exception e) {
+                    failures.Enqueue(e);
+                }
+            }, 1 << 22)).Start();
         }
-        var loops = new Thread[Math.Max(1, Environment.ProcessorCount)];
-        for (int i = 0; i < loops.Length; ++i) (loops[i] = new Thread(Loop)).Start();
-        foreach (var loop in loops) loop.Join();
+        foreach (var thread in threads) thread.Join();
         if (failures.TryDequeue(out var first)) throw new Exception("seed failed", first);
     }
 
@@ -84,57 +89,67 @@ internal static class Differential {
         int limit = seed % 4 == 3 ? 6000 + 500 * (seed % 16) : int.MaxValue;
         using var cpp = new Peer(limit);
         using var mine = new XBuffer<Kitchen>(limit);
-        using var sender = new XDeltaSender<Kitchen>();
-        using var follower = new XBuffer<Kitchen>();
-        var receiver = new XDeltaReceiver<Kitchen>();
+        // The shared one belongs to C# or to C++.
+        using var owner = seed % 2 == 0 ? new XBuffer<Kitchen>(limit) : null;
+        using var cppShared = owner != null ? Peer.From(owner.Address) : new Peer(limit);
+        using var attached = owner == null ? XBuffer<Kitchen>.Attach(cppShared.Address) : null;
+        var shared = owner ?? attached;
         var batch = new Batch(r);
         for (int step = 0; step < steps; ++step) {
             batch.Next();
             Test.Doing = "seed " + seed + ", step " + step + ", first change " + batch.changes[0].op;
-            XError a = batch.Edit(mine), b = batch.Edit(cpp);
-            Test.Require(a == b, "C++ says " + b + ", C# " + a);
+            batch.Make(mine);
+            batch.Make(cpp);
+            batch.Make(shared, cppShared);
             changes += batch.count;
-            if (a != XError.Ok) ++refused;
 
-            Same(mine.Borrow(), cpp.Borrow(), "the image");
-            if (step % 3 == 0) {
-                // The same bytes but for the name of the stream, which is random; each side follows the other one.
-                var fromMe = sender.Next(mine).Bytes;
-                var fromPeer = cpp.Next();
-                Same(fromMe.Slice(0, 4), fromPeer.Slice(0, 4), "the start of the delta");
-                Same(fromMe.Slice(12), fromPeer.Slice(12), "the delta");
-                Test.Require(cpp.Apply(fromMe) == XError.Ok, "C++ refuses the C# delta");
-                Test.Require(receiver.Apply(follower, fromPeer, 1 << 26) == XError.Ok, "C# refuses the C++ delta");
-                if (step % 4 == 0) {
-                    ulong digest = Ops.Digest(mine.Root);
-                    Test.Require(cpp.FollowerDigest == digest && Ops.Digest(follower.Root) == digest, "a delta made another content");
-                }
-            }
+            XError error = mine.TryBorrow(out var image);
+            Same(image, cpp.Borrow(), "the image");
+            Test.Require(error == cpp.Error, "C++ says " + cpp.Error + ", C# " + error);
+            if (error != XError.Ok) ++refused;
+            bool byCpp = r.Next(2) == 0;
+            Test.Require((byCpp ? cppShared.Error : shared.TryBorrow(out image)) == error || byCpp, "the limit of the shared one");
+            Same(byCpp ? cppShared.Borrow() : image, cpp.Borrow(), "the shared image");
             if (step % 4 == 0) {
-                var message = mine.Pack();
+                ulong digest = Ops.Digest(mine.Root);
+                Test.Require(digest == cpp.Digest, "C# reads other values than C++");
+                Test.Require(digest == cppShared.Digest && digest == Ops.Digest(shared.Root), "other values in the shared one");
+                var message = Pack(mine);
                 bytes += 4 * message.Length;
                 Same(message, cpp.Pack(), "the message");
-                Test.Require(Ops.Digest(mine.Root) == cpp.Digest, "C# reads other values than C++");
+                Same(message, byCpp ? cppShared.Pack() : Pack(shared), "the shared message");
             }
             if (step % 32 == 31) {
-                // Both go on with what the other one sends.
-                bool image = r.Next(3) == 0, inPlace = r.Next(2) == 0;
-                XLink link = image || r.Next(2) == 0 ? XLink.Trusted : XLink.Untrusted;
-                var loader = new XReceiver(link, 1 << 26);
-                byte[] fromCpp = (image ? cpp.Borrow() : cpp.Pack()).ToArray(), fromMine = (image ? mine.Borrow() : mine.Pack()).ToArray();
-                if (!inPlace) {
-                    Test.Require(loader.Load(mine, fromCpp) == XError.Ok, "C# refuses the C++ message");
-                } else {
-                    using var memory = new XBuffer<Kitchen>();
-                    Test.Require(loader.Prepare(memory, fromCpp.Length, out var room) == XError.Ok, "no room");
-                    fromCpp.CopyTo(room);
-                    Test.Require(loader.Commit(memory, mine, fromCpp.Length) == XError.Ok, "C# refuses the C++ message in place");
-                }
+                // All go on with what another one sends.
+                bool whole = r.Next(3) == 0, inPlace = r.Next(2) == 0;
+                XLink link = whole || r.Next(2) == 0 ? XLink.Trusted : XLink.Untrusted;
+                byte[] fromCpp = (whole ? cpp.Borrow() : cpp.Pack()).ToArray();
+                byte[] fromMine = (whole ? mine.TryBorrow(out image) == XError.Refused ? default : image : Pack(mine)).ToArray();
+                Load(mine, link, fromCpp, inPlace);
                 Test.Require(cpp.Load(link, fromMine, inPlace) == XError.Ok, "C++ refuses the C# message");
+                if (byCpp) Test.Require(cppShared.Load(link, fromMine, inPlace) == XError.Ok, "C++ refuses the C# message");
+                else Load(shared, link, fromCpp, inPlace);
                 Test.Require(Ops.Digest(mine.Root) == cpp.Digest, "the content changed on the way");
             }
         }
         return (changes, refused, bytes);
+    }
+    // Also over the limit, where Pack throws.
+    static ReadOnlySpan<byte> Pack(XBuffer<Kitchen> buffer) {
+        var message = new byte[buffer.PackRoom];
+        buffer.TryPack(message, out int bytes);
+        return message.AsSpan(0, bytes);
+    }
+    static void Load(XBuffer<Kitchen> buffer, XLink link, byte[] message, bool inPlace) {
+        var loader = new XReceiver(link, 1 << 26);
+        if (!inPlace) {
+            Test.Require(loader.Load(buffer, message) == XError.Ok, "C# refuses the C++ message");
+            return;
+        }
+        using var memory = new XBuffer<Kitchen>();
+        Test.Require(loader.Prepare(memory, message.Length, out var room) == XError.Ok, "no room");
+        message.CopyTo(room);
+        Test.Require(loader.Commit(memory, buffer, message.Length) == XError.Ok, "C# refuses the C++ message in place");
     }
 
     // Damaged messages: C# refuses what C++ refuses, for the same reason.
@@ -151,7 +166,7 @@ internal static class Differential {
             for (int round = 0; round < rounds / 8; ++round) {
                 if (round % 100 == 0) {
                     batch.Next();
-                    batch.Edit(source);
+                    batch.Make(source);
                 }
                 Test.Doing = "damaged message " + round + ", seed " + seed;
                 var good = source.Pack();

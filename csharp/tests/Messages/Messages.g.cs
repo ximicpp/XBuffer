@@ -6,75 +6,77 @@ using XBufferNet;
 
 namespace Game {
     public readonly unsafe struct Kitchen : IXView<Kitchen>, IXMessage {
-        public sbyte i8 { [MethodImpl(XT.Inline)] get => *(sbyte*)(__r + 0); [MethodImpl(XT.Inline)] set => *(sbyte*)(__w + 0) = value; }
-        public byte u8 { [MethodImpl(XT.Inline)] get => *(byte*)(__r + 1); [MethodImpl(XT.Inline)] set => *(byte*)(__w + 1) = value; }
-        public short i16 { [MethodImpl(XT.Inline)] get => *(short*)(__r + 2); [MethodImpl(XT.Inline)] set => *(short*)(__w + 2) = value; }
-        public ushort u16 { [MethodImpl(XT.Inline)] get => *(ushort*)(__r + 4); [MethodImpl(XT.Inline)] set => *(ushort*)(__w + 4) = value; }
-        public Old old { [MethodImpl(XT.Inline)] get => *(Old*)(__r + 6); [MethodImpl(XT.Inline)] set => *(Old*)(__w + 6) = value; }
-        public int i32 { [MethodImpl(XT.Inline)] get => *(int*)(__r + 8); [MethodImpl(XT.Inline)] set => *(int*)(__w + 8) = value; }
-        public uint u32 { [MethodImpl(XT.Inline)] get => *(uint*)(__r + 12); [MethodImpl(XT.Inline)] set => *(uint*)(__w + 12) = value; }
-        public long i64 { [MethodImpl(XT.Inline)] get => *(long*)(__r + 16); [MethodImpl(XT.Inline)] set => *(long*)(__w + 16) = value; }
-        public ulong u64 { [MethodImpl(XT.Inline)] get => *(ulong*)(__r + 24); [MethodImpl(XT.Inline)] set => *(ulong*)(__w + 24) = value; }
-        public float f32 { [MethodImpl(XT.Inline)] get => *(float*)(__r + 32); [MethodImpl(XT.Inline)] set => *(float*)(__w + 32) = value; }
-        public Region region { [MethodImpl(XT.Inline)] get => *(Region*)(__r + 36); [MethodImpl(XT.Inline)] set => *(Region*)(__w + 36) = value; }
-        public double f64 { [MethodImpl(XT.Inline)] get => *(double*)(__r + 40); [MethodImpl(XT.Inline)] set => *(double*)(__w + 40) = value; }
-        public bool flag { [MethodImpl(XT.Inline)] get => __r[48] != 0; [MethodImpl(XT.Inline)] set => __w[48] = value ? (byte)1 : (byte)0; }
-        public byte letter { [MethodImpl(XT.Inline)] get => *(byte*)(__r + 49); [MethodImpl(XT.Inline)] set => *(byte*)(__w + 49) = value; }
-        public byte raw { [MethodImpl(XT.Inline)] get => *(byte*)(__r + 50); [MethodImpl(XT.Inline)] set => *(byte*)(__w + 50) = value; }
-        public Mode mode { [MethodImpl(XT.Inline)] get => *(Mode*)(__r + 51); [MethodImpl(XT.Inline)] set => *(Mode*)(__w + 51) = value; }
-        public Level level { [MethodImpl(XT.Inline)] get => *(Level*)(__r + 52); [MethodImpl(XT.Inline)] set => *(Level*)(__w + 52) = value; }
-        public Pos pos { [MethodImpl(XT.Inline)] get => *(Pos*)(__r + 56); [MethodImpl(XT.Inline)] set => *(Pos*)(__w + 56) = value; }
-        public Item item { [MethodImpl(XT.Inline)] get => *(Item*)(__r + 64); [MethodImpl(XT.Inline)] set => XT.Put(__w + 64, value); }
-        public Mark mark { [MethodImpl(XT.Inline)] get => *(Mark*)(__r + 144); [MethodImpl(XT.Inline)] set => *(Mark*)(__w + 144) = value; }
-        public XArray<XBool> switches { [MethodImpl(XT.Inline)] get => new XArray<XBool>(__c, __p + 148, __v, 4); }
-        public Hero hero { [MethodImpl(XT.Inline)] get => new Hero(__c, __p + 152, __v); }
-        public XArrayOf<Hero> pair { [MethodImpl(XT.Inline)] get => new XArrayOf<Hero>(__c, __p + 208, __v, 2); }
-        public XOptionalOf<Hero> maybe_hero { [MethodImpl(XT.Inline)] get => new XOptionalOf<Hero>(__c, __p + 320, __v); }
-        public XOptional<int> maybe { [MethodImpl(XT.Inline)] get => *(XOptional<int>*)(__r + 384); [MethodImpl(XT.Inline)] set => XT.Put(__w + 384, value); }
-        public XOptional<Pos> maybe_pos { [MethodImpl(XT.Inline)] get => *(XOptional<Pos>*)(__r + 392); [MethodImpl(XT.Inline)] set => XT.Put(__w + 392, value); }
-        public XOptionalOf<XString> maybe_name { [MethodImpl(XT.Inline)] get => new XOptionalOf<XString>(__c, __p + 404, __v); }
-        public XString title { [MethodImpl(XT.Inline)] get => new XString(__c, __p + 420, __v); }
-        public XArrayOf<XString> tags { [MethodImpl(XT.Inline)] get => new XArrayOf<XString>(__c, __p + 432, __v, 2); }
-        public XArray<int> quad { [MethodImpl(XT.Inline)] get => new XArray<int>(__c, __p + 456, __v, 4); }
-        public XArray<Pos> path { [MethodImpl(XT.Inline)] get => new XArray<Pos>(__c, __p + 472, __v, 2); }
-        public XVector<int> scores { [MethodImpl(XT.Inline)] get => new XVector<int>(__c, __p + 488, __v); }
-        public XVector<double> doubles { [MethodImpl(XT.Inline)] get => new XVector<double>(__c, __p + 500, __v); }
-        public XVector<byte> letters { [MethodImpl(XT.Inline)] get => new XVector<byte>(__c, __p + 512, __v); }
-        public XVector<XBool> bits { [MethodImpl(XT.Inline)] get => new XVector<XBool>(__c, __p + 524, __v); }
-        public XVector<Mode> modes { [MethodImpl(XT.Inline)] get => new XVector<Mode>(__c, __p + 536, __v); }
-        public XVector<Item> items { [MethodImpl(XT.Inline)] get => new XVector<Item>(__c, __p + 548, __v); }
-        public XVector<XOptional<int>> maybes { [MethodImpl(XT.Inline)] get => new XVector<XOptional<int>>(__c, __p + 560, __v); }
-        public XVector<int_x3> triples { [MethodImpl(XT.Inline)] get => new XVector<int_x3>(__c, __p + 572, __v); }
-        public XVectorOf<XString> lines { [MethodImpl(XT.Inline)] get => new XVectorOf<XString>(__c, __p + 584, __v); }
-        public XVectorOf<XVector<int>> grid { [MethodImpl(XT.Inline)] get => new XVectorOf<XVector<int>>(__c, __p + 596, __v); }
-        public XVectorOf<Hero> heroes { [MethodImpl(XT.Inline)] get => new XVectorOf<Hero>(__c, __p + 608, __v); }
-        public XMap<uint, int> quests { [MethodImpl(XT.Inline)] get => new XMap<uint, int>(__c, __p + 620, __v); }
-        public XMap<byte, double> weights { [MethodImpl(XT.Inline)] get => new XMap<byte, double>(__c, __p + 632, __v); }
-        public XMap<long, ushort> ledger { [MethodImpl(XT.Inline)] get => new XMap<long, ushort>(__c, __p + 644, __v); }
-        public XMap<ulong, XBool> guids { [MethodImpl(XT.Inline)] get => new XMap<ulong, XBool>(__c, __p + 656, __v); }
-        public XMap<Level, Item> by_level { [MethodImpl(XT.Inline)] get => new XMap<Level, Item>(__c, __p + 668, __v); }
-        public XMapOf<uint, Hero> by_id { [MethodImpl(XT.Inline)] get => new XMapOf<uint, Hero>(__c, __p + 680, __v); }
-        public XMapOf<short, XVector<long>> groups { [MethodImpl(XT.Inline)] get => new XMapOf<short, XVector<long>>(__c, __p + 692, __v); }
-        public XMapOf<sbyte, XString> small { [MethodImpl(XT.Inline)] get => new XMapOf<sbyte, XString>(__c, __p + 704, __v); }
-        public XStringMap<int> stats { [MethodImpl(XT.Inline)] get => new XStringMap<int>(__c, __p + 716, __v); }
-        public XStringMap<long> totals { [MethodImpl(XT.Inline)] get => new XStringMap<long>(__c, __p + 728, __v); }
-        public XStringMapOf<Hero> by_name { [MethodImpl(XT.Inline)] get => new XStringMapOf<Hero>(__c, __p + 740, __v); }
-        public XStringMapOf<XString> aliases { [MethodImpl(XT.Inline)] get => new XStringMapOf<XString>(__c, __p + 752, __v); }
+        public ref sbyte i8 { [MethodImpl(XT.Inline)] get => ref *(sbyte*)XCtl.At(__c, __p + 0, __v, 1); }
+        public ref byte u8 { [MethodImpl(XT.Inline)] get => ref *(byte*)XCtl.At(__c, __p + 1, __v, 1); }
+        public ref short i16 { [MethodImpl(XT.Inline)] get => ref *(short*)XCtl.At(__c, __p + 2, __v, 2); }
+        public ref ushort u16 { [MethodImpl(XT.Inline)] get => ref *(ushort*)XCtl.At(__c, __p + 4, __v, 2); }
+        public ref Old old { [MethodImpl(XT.Inline)] get => ref *(Old*)XCtl.At(__c, __p + 6, __v, 2); }
+        public ref int i32 { [MethodImpl(XT.Inline)] get => ref *(int*)XCtl.At(__c, __p + 8, __v, 4); }
+        public ref uint u32 { [MethodImpl(XT.Inline)] get => ref *(uint*)XCtl.At(__c, __p + 12, __v, 4); }
+        public ref long i64 { [MethodImpl(XT.Inline)] get => ref *(long*)XCtl.At(__c, __p + 16, __v, 8); }
+        public ref ulong u64 { [MethodImpl(XT.Inline)] get => ref *(ulong*)XCtl.At(__c, __p + 24, __v, 8); }
+        public ref float f32 { [MethodImpl(XT.Inline)] get => ref *(float*)XCtl.At(__c, __p + 32, __v, 4); }
+        public ref Region region { [MethodImpl(XT.Inline)] get => ref *(Region*)XCtl.At(__c, __p + 36, __v, 4); }
+        public ref double f64 { [MethodImpl(XT.Inline)] get => ref *(double*)XCtl.At(__c, __p + 40, __v, 8); }
+        public ref XBool flag { [MethodImpl(XT.Inline)] get => ref *(XBool*)XCtl.At(__c, __p + 48, __v, 1); }
+        public ref byte letter { [MethodImpl(XT.Inline)] get => ref *(byte*)XCtl.At(__c, __p + 49, __v, 1); }
+        public ref byte raw { [MethodImpl(XT.Inline)] get => ref *(byte*)XCtl.At(__c, __p + 50, __v, 1); }
+        public ref Mode mode { [MethodImpl(XT.Inline)] get => ref *(Mode*)XCtl.At(__c, __p + 51, __v, 1); }
+        public ref Level level { [MethodImpl(XT.Inline)] get => ref *(Level*)XCtl.At(__c, __p + 52, __v, 4); }
+        public ref Pos pos { [MethodImpl(XT.Inline)] get => ref *(Pos*)XCtl.At(__c, __p + 56, __v, 8); }
+        public Item item { [MethodImpl(XT.Inline)] get => new Item(__c, __p + 64, __v); }
+        public ref Shot shot { [MethodImpl(XT.Inline)] get => ref *(Shot*)XCtl.At(__c, __p + 96, __v, 64); }
+        public ref Mark mark { [MethodImpl(XT.Inline)] get => ref *(Mark*)XCtl.At(__c, __p + 160, __v, 4); }
+        public ref XBool_x4 switches { [MethodImpl(XT.Inline)] get => ref *(XBool_x4*)XCtl.At(__c, __p + 164, __v, 4); }
+        public Hero hero { [MethodImpl(XT.Inline)] get => new Hero(__c, __p + 168, __v); }
+        public XArrayOf<Hero> pair { [MethodImpl(XT.Inline)] get => new XArrayOf<Hero>(__c, __p + 216, __v, 2); }
+        public XOptionalOf<Hero> maybe_hero { [MethodImpl(XT.Inline)] get => new XOptionalOf<Hero>(__c, __p + 312, __v); }
+        public XOptional<int> maybe { [MethodImpl(XT.Inline)] get => new XOptional<int>(__c, __p + 368, __v); }
+        public XOptional<Pos> maybe_pos { [MethodImpl(XT.Inline)] get => new XOptional<Pos>(__c, __p + 376, __v); }
+        public XOptionalOf<XString> maybe_name { [MethodImpl(XT.Inline)] get => new XOptionalOf<XString>(__c, __p + 388, __v); }
+        public XString title { [MethodImpl(XT.Inline)] get => new XString(__c, __p + 400, __v); }
+        public XArrayOf<XString> tags { [MethodImpl(XT.Inline)] get => new XArrayOf<XString>(__c, __p + 408, __v, 2); }
+        public ref int_x4 quad { [MethodImpl(XT.Inline)] get => ref *(int_x4*)XCtl.At(__c, __p + 424, __v, 16); }
+        public ref Pos_x2 path { [MethodImpl(XT.Inline)] get => ref *(Pos_x2*)XCtl.At(__c, __p + 440, __v, 16); }
+        public XVector<int> scores { [MethodImpl(XT.Inline)] get => new XVector<int>(__c, __p + 456, __v); }
+        public XVector<double> doubles { [MethodImpl(XT.Inline)] get => new XVector<double>(__c, __p + 464, __v); }
+        public XVector<byte> letters { [MethodImpl(XT.Inline)] get => new XVector<byte>(__c, __p + 472, __v); }
+        public XVector<XBool> bits { [MethodImpl(XT.Inline)] get => new XVector<XBool>(__c, __p + 480, __v); }
+        public XVector<Mode> modes { [MethodImpl(XT.Inline)] get => new XVector<Mode>(__c, __p + 488, __v); }
+        public XVector<Shot> shots { [MethodImpl(XT.Inline)] get => new XVector<Shot>(__c, __p + 496, __v); }
+        public XVectorOf<Item> items { [MethodImpl(XT.Inline)] get => new XVectorOf<Item>(__c, __p + 504, __v); }
+        public XVectorOf<XOptional<int>> maybes { [MethodImpl(XT.Inline)] get => new XVectorOf<XOptional<int>>(__c, __p + 512, __v); }
+        public XVector<int_x3> triples { [MethodImpl(XT.Inline)] get => new XVector<int_x3>(__c, __p + 520, __v); }
+        public XVectorOf<XString> lines { [MethodImpl(XT.Inline)] get => new XVectorOf<XString>(__c, __p + 528, __v); }
+        public XVectorOf<XVector<int>> grid { [MethodImpl(XT.Inline)] get => new XVectorOf<XVector<int>>(__c, __p + 536, __v); }
+        public XVectorOf<Hero> heroes { [MethodImpl(XT.Inline)] get => new XVectorOf<Hero>(__c, __p + 544, __v); }
+        public XMap<uint, int> quests { [MethodImpl(XT.Inline)] get => new XMap<uint, int>(__c, __p + 552, __v); }
+        public XMap<byte, double> weights { [MethodImpl(XT.Inline)] get => new XMap<byte, double>(__c, __p + 560, __v); }
+        public XMap<long, ushort> ledger { [MethodImpl(XT.Inline)] get => new XMap<long, ushort>(__c, __p + 568, __v); }
+        public XMap<ulong, XBool> guids { [MethodImpl(XT.Inline)] get => new XMap<ulong, XBool>(__c, __p + 576, __v); }
+        public XMap<Level, Shot> by_level { [MethodImpl(XT.Inline)] get => new XMap<Level, Shot>(__c, __p + 584, __v); }
+        public XMapOf<uint, Hero> by_id { [MethodImpl(XT.Inline)] get => new XMapOf<uint, Hero>(__c, __p + 592, __v); }
+        public XMapOf<short, XVector<long>> groups { [MethodImpl(XT.Inline)] get => new XMapOf<short, XVector<long>>(__c, __p + 600, __v); }
+        public XMapOf<sbyte, XString> small { [MethodImpl(XT.Inline)] get => new XMapOf<sbyte, XString>(__c, __p + 608, __v); }
+        public XStringMap<int> stats { [MethodImpl(XT.Inline)] get => new XStringMap<int>(__c, __p + 616, __v); }
+        public XStringMap<long> totals { [MethodImpl(XT.Inline)] get => new XStringMap<long>(__c, __p + 624, __v); }
+        public XStringMapOf<Hero> by_name { [MethodImpl(XT.Inline)] get => new XStringMapOf<Hero>(__c, __p + 632, __v); }
+        public XStringMapOf<XString> aliases { [MethodImpl(XT.Inline)] get => new XStringMapOf<XString>(__c, __p + 640, __v); }
+        public XMap<Cell, int> cells { [MethodImpl(XT.Inline)] get => new XMap<Cell, int>(__c, __p + 648, __v); }
+        public XMapOf<Cell, Hero> areas { [MethodImpl(XT.Inline)] get => new XMapOf<Cell, Hero>(__c, __p + 656, __v); }
         readonly XCtl* __c;
         readonly byte* __p;
         readonly uint __v;
-        byte* __r { [MethodImpl(XT.Inline)] get => XCtl.Read(__c, __p, __v); }
-        byte* __w { [MethodImpl(XT.Inline)] get => XCtl.Write(__c, __p, __v); }
         [MethodImpl(XT.Inline)]
-        public Kitchen(XCtl* c, byte* place, uint version) { __c = c; __p = place; __v = version; }
+        public Kitchen(XCtl* c, byte* place, uint number) { __c = c; __p = place; __v = number; }
         [MethodImpl(XT.Inline)]
-        Kitchen IXView<Kitchen>.At(XCtl* c, byte* place, uint version) => new Kitchen(c, place, version);
-        int IXView<Kitchen>.Stride { [MethodImpl(XT.Inline)] get => 784; }
-        int IXView<Kitchen>.Align { [MethodImpl(XT.Inline)] get => 8; }
-        XTypeRef IXView<Kitchen>.Type => __Types.__Kitchen;
-        string IXMessage.Name => "kitchen.Kitchen";
-        ulong IXMessage.Fingerprint => 0xe1278e592a7c04c1;
-        bool IXMessage.ToPlayers => true;
+        static Kitchen IXView<Kitchen>.At(XCtl* c, byte* place, uint number) => new Kitchen(c, place, number);
+        static int IXView<Kitchen>.Stride => 680;
+        static int IXView<Kitchen>.Align => 8;
+        static XTypeRef IXView<Kitchen>.Type => __Types.__Kitchen;
+        static string IXMessage.Name => "kitchen.Kitchen";
+        static ulong IXMessage.Fingerprint => 0xbc66a1a523e5eed3;
+        static bool IXMessage.ToPlayers => true;
     }
     public enum Old : short {
         old_a = 3,
@@ -103,59 +105,24 @@ namespace Game {
         public float y;
         XTypeRef IXValue.Type => __Types.__Pos;
     }
-    public unsafe struct Item : IXValue {
-        public uint id;
-        public ushort count;
-        public XBool locked;
-        public byte star;
-        public int_x3 rolls;
-        public Pos_x2 path;
-        public short_x3_x2 table;
-        public XOptional<int> price;
-        public XOptional<Mode> last;
-        public Mark mark;
-        public XBool_x2 seen;
-        public char_x5 code;
-        fixed byte __spare[11];
-        // As C++ starts it; `new` and `default` are all zeros.
-        public static Item Default => XT.Default<Item>();
-        XTypeRef IXValue.Type => __Types.__Item;
-    }
-    public unsafe struct int_x3 : IXValue {
-        fixed int __e[3];
-        public int Length => 3;
-        public int this[int index] {
-            get { XT.CheckIndex(index, Length); fixed (int* e = __e) return e[index]; }
-            set { XT.CheckIndex(index, Length); fixed (int* e = __e) e[index] = value; }
-        }
-        XTypeRef IXValue.Type => __Types.__int_x3;
-    }
-    public unsafe struct Pos_x2 : IXValue {
-        Pos __e0, __e1;
-        public int Length => 2;
-        public Pos this[int index] {
-            get { XT.CheckIndex(index, Length); fixed (Pos* e = &__e0) return e[index]; }
-            set { XT.CheckIndex(index, Length); fixed (Pos* e = &__e0) e[index] = value; }
-        }
-        XTypeRef IXValue.Type => __Types.__Pos_x2;
-    }
-    public unsafe struct short_x3_x2 : IXValue {
-        short_x3 __e0, __e1;
-        public int Length => 2;
-        public short_x3 this[int index] {
-            get { XT.CheckIndex(index, Length); fixed (short_x3* e = &__e0) return e[index]; }
-            set { XT.CheckIndex(index, Length); fixed (short_x3* e = &__e0) e[index] = value; }
-        }
-        XTypeRef IXValue.Type => __Types.__short_x3_x2;
-    }
-    public unsafe struct short_x3 : IXValue {
-        fixed short __e[3];
-        public int Length => 3;
-        public short this[int index] {
-            get { XT.CheckIndex(index, Length); fixed (short* e = __e) return e[index]; }
-            set { XT.CheckIndex(index, Length); fixed (short* e = __e) e[index] = value; }
-        }
-        XTypeRef IXValue.Type => __Types.__short_x3;
+    public readonly unsafe struct Item : IXView<Item> {
+        public ref uint id { [MethodImpl(XT.Inline)] get => ref *(uint*)XCtl.At(__c, __p + 0, __v, 4); }
+        public ref ushort count { [MethodImpl(XT.Inline)] get => ref *(ushort*)XCtl.At(__c, __p + 4, __v, 2); }
+        public ref XBool locked { [MethodImpl(XT.Inline)] get => ref *(XBool*)XCtl.At(__c, __p + 6, __v, 1); }
+        public ref byte star { [MethodImpl(XT.Inline)] get => ref *(byte*)XCtl.At(__c, __p + 7, __v, 1); }
+        public XOptional<int> price { [MethodImpl(XT.Inline)] get => new XOptional<int>(__c, __p + 8, __v); }
+        public XOptional<Mode> last { [MethodImpl(XT.Inline)] get => new XOptional<Mode>(__c, __p + 16, __v); }
+        public ref Mark mark { [MethodImpl(XT.Inline)] get => ref *(Mark*)XCtl.At(__c, __p + 18, __v, 4); }
+        readonly XCtl* __c;
+        readonly byte* __p;
+        readonly uint __v;
+        [MethodImpl(XT.Inline)]
+        public Item(XCtl* c, byte* place, uint number) { __c = c; __p = place; __v = number; }
+        [MethodImpl(XT.Inline)]
+        static Item IXView<Item>.At(XCtl* c, byte* place, uint number) => new Item(c, place, number);
+        static int IXView<Item>.Stride => 32;
+        static int IXView<Item>.Align => 4;
+        static XTypeRef IXView<Item>.Type => __Types.__Item;
     }
     public unsafe struct Mark : IXValue {
         public ushort kind;
@@ -163,66 +130,125 @@ namespace Game {
         public byte more;
         XTypeRef IXValue.Type => __Types.__Mark;
     }
-    public unsafe struct XBool_x2 : IXValue {
-        XBool __e0, __e1;
-        public int Length => 2;
-        public XBool this[int index] {
-            get { XT.CheckIndex(index, Length); fixed (XBool* e = &__e0) return e[index]; }
-            set { XT.CheckIndex(index, Length); fixed (XBool* e = &__e0) e[index] = value; }
-        }
+    public unsafe struct Shot : IXValue {
+        public uint id;
+        public ushort count;
+        public XBool locked;
+        public byte star;
+        public int_x3 rolls;
+        public Pos_x2 path;
+        public short_x3_x2 table;
+        public Mark mark;
+        public XBool_x2 seen;
+        public char_x5 code;
+        fixed byte __spare[5];
+        // As C++ starts it; `new` and `default` are all zeros.
+        public static Shot Default => XT.Default<Shot>();
+        XTypeRef IXValue.Type => __Types.__Shot;
+    }
+    [InlineArray(3)]
+    public struct int_x3 : IXValue {
+        int __e;
+        public readonly int Length => 3;
+        XTypeRef IXValue.Type => __Types.__int_x3;
+    }
+    [InlineArray(2)]
+    public struct Pos_x2 : IXValue {
+        Pos __e;
+        public readonly int Length => 2;
+        XTypeRef IXValue.Type => __Types.__Pos_x2;
+    }
+    [InlineArray(2)]
+    public struct short_x3_x2 : IXValue {
+        short_x3 __e;
+        public readonly int Length => 2;
+        XTypeRef IXValue.Type => __Types.__short_x3_x2;
+    }
+    [InlineArray(3)]
+    public struct short_x3 : IXValue {
+        short __e;
+        public readonly int Length => 3;
+        XTypeRef IXValue.Type => __Types.__short_x3;
+    }
+    [InlineArray(2)]
+    public struct XBool_x2 : IXValue {
+        XBool __e;
+        public readonly int Length => 2;
         XTypeRef IXValue.Type => __Types.__XBool_x2;
     }
-    public unsafe struct char_x5 : IXValue {
-        fixed byte __e[5];
-        public int Length => 5;
-        public byte this[int index] {
-            get { XT.CheckIndex(index, Length); fixed (byte* e = __e) return e[index]; }
-            set { XT.CheckIndex(index, Length); fixed (byte* e = __e) e[index] = value; }
-        }
+    [InlineArray(5)]
+    public struct char_x5 : IXValue {
+        byte __e;
+        public readonly int Length => 5;
         XTypeRef IXValue.Type => __Types.__char_x5;
     }
+    [InlineArray(4)]
+    public struct XBool_x4 : IXValue {
+        XBool __e;
+        public readonly int Length => 4;
+        XTypeRef IXValue.Type => __Types.__XBool_x4;
+    }
     public readonly unsafe struct Hero : IXView<Hero> {
-        public uint id { [MethodImpl(XT.Inline)] get => *(uint*)(__r + 0); [MethodImpl(XT.Inline)] set => *(uint*)(__w + 0) = value; }
-        public bool alive { [MethodImpl(XT.Inline)] get => __r[4] != 0; [MethodImpl(XT.Inline)] set => __w[4] = value ? (byte)1 : (byte)0; }
-        public XArray<byte> initials { [MethodImpl(XT.Inline)] get => new XArray<byte>(__c, __p + 5, __v, 3); }
+        public ref uint id { [MethodImpl(XT.Inline)] get => ref *(uint*)XCtl.At(__c, __p + 0, __v, 4); }
+        public ref XBool alive { [MethodImpl(XT.Inline)] get => ref *(XBool*)XCtl.At(__c, __p + 4, __v, 1); }
+        public ref char_x3 initials { [MethodImpl(XT.Inline)] get => ref *(char_x3*)XCtl.At(__c, __p + 5, __v, 3); }
         public XString name { [MethodImpl(XT.Inline)] get => new XString(__c, __p + 8, __v); }
-        public XVector<Item> bag { [MethodImpl(XT.Inline)] get => new XVector<Item>(__c, __p + 20, __v); }
-        public double power { [MethodImpl(XT.Inline)] get => *(double*)(__r + 32); [MethodImpl(XT.Inline)] set => *(double*)(__w + 32) = value; }
-        public XArray<ushort> marks { [MethodImpl(XT.Inline)] get => new XArray<ushort>(__c, __p + 40, __v, 4); }
+        public XVectorOf<Item> bag { [MethodImpl(XT.Inline)] get => new XVectorOf<Item>(__c, __p + 16, __v); }
+        public ref double power { [MethodImpl(XT.Inline)] get => ref *(double*)XCtl.At(__c, __p + 24, __v, 8); }
+        public ref ushort_x4 marks { [MethodImpl(XT.Inline)] get => ref *(ushort_x4*)XCtl.At(__c, __p + 32, __v, 8); }
         readonly XCtl* __c;
         readonly byte* __p;
         readonly uint __v;
-        byte* __r { [MethodImpl(XT.Inline)] get => XCtl.Read(__c, __p, __v); }
-        byte* __w { [MethodImpl(XT.Inline)] get => XCtl.Write(__c, __p, __v); }
         [MethodImpl(XT.Inline)]
-        public Hero(XCtl* c, byte* place, uint version) { __c = c; __p = place; __v = version; }
+        public Hero(XCtl* c, byte* place, uint number) { __c = c; __p = place; __v = number; }
         [MethodImpl(XT.Inline)]
-        Hero IXView<Hero>.At(XCtl* c, byte* place, uint version) => new Hero(c, place, version);
-        int IXView<Hero>.Stride { [MethodImpl(XT.Inline)] get => 56; }
-        int IXView<Hero>.Align { [MethodImpl(XT.Inline)] get => 8; }
-        XTypeRef IXView<Hero>.Type => __Types.__Hero;
+        static Hero IXView<Hero>.At(XCtl* c, byte* place, uint number) => new Hero(c, place, number);
+        static int IXView<Hero>.Stride => 48;
+        static int IXView<Hero>.Align => 8;
+        static XTypeRef IXView<Hero>.Type => __Types.__Hero;
+    }
+    [InlineArray(3)]
+    public struct char_x3 : IXValue {
+        byte __e;
+        public readonly int Length => 3;
+        XTypeRef IXValue.Type => __Types.__char_x3;
+    }
+    [InlineArray(4)]
+    public struct ushort_x4 : IXValue {
+        ushort __e;
+        public readonly int Length => 4;
+        XTypeRef IXValue.Type => __Types.__ushort_x4;
+    }
+    [InlineArray(4)]
+    public struct int_x4 : IXValue {
+        int __e;
+        public readonly int Length => 4;
+        XTypeRef IXValue.Type => __Types.__int_x4;
+    }
+    public unsafe struct Cell : IXValue {
+        public short x;
+        public short y;
+        XTypeRef IXValue.Type => __Types.__Cell;
     }
     public readonly unsafe struct Profile : IXView<Profile>, IXMessage {
-        public ulong id { [MethodImpl(XT.Inline)] get => *(ulong*)(__r + 0); [MethodImpl(XT.Inline)] set => *(ulong*)(__w + 0) = value; }
+        public ref ulong id { [MethodImpl(XT.Inline)] get => ref *(ulong*)XCtl.At(__c, __p + 0, __v, 8); }
         public XString name { [MethodImpl(XT.Inline)] get => new XString(__c, __p + 8, __v); }
-        public Badge badge { [MethodImpl(XT.Inline)] get => *(Badge*)(__r + 20); [MethodImpl(XT.Inline)] set => *(Badge*)(__w + 20) = value; }
-        public int rank { [MethodImpl(XT.Inline)] get => *(int*)(__r + 36); [MethodImpl(XT.Inline)] set => *(int*)(__w + 36) = value; }
-        public bool vip { [MethodImpl(XT.Inline)] get => __r[40] != 0; [MethodImpl(XT.Inline)] set => __w[40] = value ? (byte)1 : (byte)0; }
+        public ref Badge badge { [MethodImpl(XT.Inline)] get => ref *(Badge*)XCtl.At(__c, __p + 16, __v, 16); }
+        public ref int rank { [MethodImpl(XT.Inline)] get => ref *(int*)XCtl.At(__c, __p + 32, __v, 4); }
+        public ref XBool vip { [MethodImpl(XT.Inline)] get => ref *(XBool*)XCtl.At(__c, __p + 36, __v, 1); }
         readonly XCtl* __c;
         readonly byte* __p;
         readonly uint __v;
-        byte* __r { [MethodImpl(XT.Inline)] get => XCtl.Read(__c, __p, __v); }
-        byte* __w { [MethodImpl(XT.Inline)] get => XCtl.Write(__c, __p, __v); }
         [MethodImpl(XT.Inline)]
-        public Profile(XCtl* c, byte* place, uint version) { __c = c; __p = place; __v = version; }
+        public Profile(XCtl* c, byte* place, uint number) { __c = c; __p = place; __v = number; }
         [MethodImpl(XT.Inline)]
-        Profile IXView<Profile>.At(XCtl* c, byte* place, uint version) => new Profile(c, place, version);
-        int IXView<Profile>.Stride { [MethodImpl(XT.Inline)] get => 56; }
-        int IXView<Profile>.Align { [MethodImpl(XT.Inline)] get => 8; }
-        XTypeRef IXView<Profile>.Type => __Types.__Profile;
-        string IXMessage.Name => "kitchen.Profile";
-        ulong IXMessage.Fingerprint => 0xe2055b49c891f4a8;
-        bool IXMessage.ToPlayers => false;
+        static Profile IXView<Profile>.At(XCtl* c, byte* place, uint number) => new Profile(c, place, number);
+        static int IXView<Profile>.Stride => 56;
+        static int IXView<Profile>.Align => 8;
+        static XTypeRef IXView<Profile>.Type => __Types.__Profile;
+        static string IXMessage.Name => "kitchen.Profile";
+        static ulong IXMessage.Fingerprint => 0x1982e9b18d6de655;
+        static bool IXMessage.ToPlayers => false;
     }
     public unsafe struct Badge : IXValue {
         public uint id;
@@ -231,170 +257,189 @@ namespace Game {
         XTypeRef IXValue.Type => __Types.__Badge;
     }
     public readonly unsafe struct Report : IXView<Report>, IXMessage {
-        public byte kind { [MethodImpl(XT.Inline)] get => *(byte*)(__r + 0); [MethodImpl(XT.Inline)] set => *(byte*)(__w + 0) = value; }
-        public ulong time { [MethodImpl(XT.Inline)] get => *(ulong*)(__r + 8); [MethodImpl(XT.Inline)] set => *(ulong*)(__w + 8) = value; }
+        public ref byte kind { [MethodImpl(XT.Inline)] get => ref *(byte*)XCtl.At(__c, __p + 0, __v, 1); }
+        public ref ulong time { [MethodImpl(XT.Inline)] get => ref *(ulong*)XCtl.At(__c, __p + 8, __v, 8); }
         public XVector<Mark> marks { [MethodImpl(XT.Inline)] get => new XVector<Mark>(__c, __p + 16, __v); }
+        public XVectorOf<Loose> loose { [MethodImpl(XT.Inline)] get => new XVectorOf<Loose>(__c, __p + 24, __v); }
+        public XMapOf<uint, Loose> by_id { [MethodImpl(XT.Inline)] get => new XMapOf<uint, Loose>(__c, __p + 32, __v); }
         readonly XCtl* __c;
         readonly byte* __p;
         readonly uint __v;
-        byte* __r { [MethodImpl(XT.Inline)] get => XCtl.Read(__c, __p, __v); }
-        byte* __w { [MethodImpl(XT.Inline)] get => XCtl.Write(__c, __p, __v); }
         [MethodImpl(XT.Inline)]
-        public Report(XCtl* c, byte* place, uint version) { __c = c; __p = place; __v = version; }
+        public Report(XCtl* c, byte* place, uint number) { __c = c; __p = place; __v = number; }
         [MethodImpl(XT.Inline)]
-        Report IXView<Report>.At(XCtl* c, byte* place, uint version) => new Report(c, place, version);
-        int IXView<Report>.Stride { [MethodImpl(XT.Inline)] get => 32; }
-        int IXView<Report>.Align { [MethodImpl(XT.Inline)] get => 8; }
-        XTypeRef IXView<Report>.Type => __Types.__Report;
-        string IXMessage.Name => "kitchen.Report";
-        ulong IXMessage.Fingerprint => 0x2b821322440f3e78;
-        bool IXMessage.ToPlayers => false;
+        static Report IXView<Report>.At(XCtl* c, byte* place, uint number) => new Report(c, place, number);
+        static int IXView<Report>.Stride => 40;
+        static int IXView<Report>.Align => 8;
+        static XTypeRef IXView<Report>.Type => __Types.__Report;
+        static string IXMessage.Name => "kitchen.Report";
+        static ulong IXMessage.Fingerprint => 0x152c041f1f5b98b2;
+        static bool IXMessage.ToPlayers => false;
+    }
+    public readonly unsafe struct Loose : IXView<Loose> {
+        public ref byte kind { [MethodImpl(XT.Inline)] get => ref *(byte*)XCtl.At(__c, __p + 0, __v, 1); }
+        public ref uint count { [MethodImpl(XT.Inline)] get => ref *(uint*)XCtl.At(__c, __p + 4, __v, 4); }
+        readonly XCtl* __c;
+        readonly byte* __p;
+        readonly uint __v;
+        [MethodImpl(XT.Inline)]
+        public Loose(XCtl* c, byte* place, uint number) { __c = c; __p = place; __v = number; }
+        [MethodImpl(XT.Inline)]
+        static Loose IXView<Loose>.At(XCtl* c, byte* place, uint number) => new Loose(c, place, number);
+        static int IXView<Loose>.Stride => 8;
+        static int IXView<Loose>.Align => 4;
+        static XTypeRef IXView<Loose>.Type => __Types.__Loose;
     }
     public readonly unsafe struct Tick : IXView<Tick>, IXMessage {
-        public ulong frame { [MethodImpl(XT.Inline)] get => *(ulong*)(__r + 0); [MethodImpl(XT.Inline)] set => *(ulong*)(__w + 0) = value; }
-        public bool paused { [MethodImpl(XT.Inline)] get => __r[8] != 0; [MethodImpl(XT.Inline)] set => __w[8] = value ? (byte)1 : (byte)0; }
+        public ref ulong frame { [MethodImpl(XT.Inline)] get => ref *(ulong*)XCtl.At(__c, __p + 0, __v, 8); }
+        public ref XBool paused { [MethodImpl(XT.Inline)] get => ref *(XBool*)XCtl.At(__c, __p + 8, __v, 1); }
         readonly XCtl* __c;
         readonly byte* __p;
         readonly uint __v;
-        byte* __r { [MethodImpl(XT.Inline)] get => XCtl.Read(__c, __p, __v); }
-        byte* __w { [MethodImpl(XT.Inline)] get => XCtl.Write(__c, __p, __v); }
         [MethodImpl(XT.Inline)]
-        public Tick(XCtl* c, byte* place, uint version) { __c = c; __p = place; __v = version; }
+        public Tick(XCtl* c, byte* place, uint number) { __c = c; __p = place; __v = number; }
         [MethodImpl(XT.Inline)]
-        Tick IXView<Tick>.At(XCtl* c, byte* place, uint version) => new Tick(c, place, version);
-        int IXView<Tick>.Stride { [MethodImpl(XT.Inline)] get => 16; }
-        int IXView<Tick>.Align { [MethodImpl(XT.Inline)] get => 8; }
-        XTypeRef IXView<Tick>.Type => __Types.__Tick;
-        string IXMessage.Name => "kitchen.Tick";
-        ulong IXMessage.Fingerprint => 0x248ee888ccc36d54;
-        bool IXMessage.ToPlayers => false;
+        static Tick IXView<Tick>.At(XCtl* c, byte* place, uint number) => new Tick(c, place, number);
+        static int IXView<Tick>.Stride => 16;
+        static int IXView<Tick>.Align => 8;
+        static XTypeRef IXView<Tick>.Type => __Types.__Tick;
+        static string IXMessage.Name => "kitchen.Tick";
+        static ulong IXMessage.Fingerprint => 0x9260fe2d72a095dd;
+        static bool IXMessage.ToPlayers => false;
     }
     public readonly unsafe struct WorldView : IXView<WorldView>, IXMessage {
-        public ulong tick { [MethodImpl(XT.Inline)] get => *(ulong*)(__r + 0); [MethodImpl(XT.Inline)] set => *(ulong*)(__w + 0) = value; }
+        public ref ulong tick { [MethodImpl(XT.Inline)] get => ref *(ulong*)XCtl.At(__c, __p + 0, __v, 8); }
         public XVectorOf<Unit> units { [MethodImpl(XT.Inline)] get => new XVectorOf<Unit>(__c, __p + 8, __v); }
         readonly XCtl* __c;
         readonly byte* __p;
         readonly uint __v;
-        byte* __r { [MethodImpl(XT.Inline)] get => XCtl.Read(__c, __p, __v); }
-        byte* __w { [MethodImpl(XT.Inline)] get => XCtl.Write(__c, __p, __v); }
         [MethodImpl(XT.Inline)]
-        public WorldView(XCtl* c, byte* place, uint version) { __c = c; __p = place; __v = version; }
+        public WorldView(XCtl* c, byte* place, uint number) { __c = c; __p = place; __v = number; }
         [MethodImpl(XT.Inline)]
-        WorldView IXView<WorldView>.At(XCtl* c, byte* place, uint version) => new WorldView(c, place, version);
-        int IXView<WorldView>.Stride { [MethodImpl(XT.Inline)] get => 40; }
-        int IXView<WorldView>.Align { [MethodImpl(XT.Inline)] get => 8; }
-        XTypeRef IXView<WorldView>.Type => __Types.__WorldView;
-        string IXMessage.Name => "game.WorldView";
-        ulong IXMessage.Fingerprint => 0x77a2fd2ec50d12fc;
-        bool IXMessage.ToPlayers => true;
+        static WorldView IXView<WorldView>.At(XCtl* c, byte* place, uint number) => new WorldView(c, place, number);
+        static int IXView<WorldView>.Stride => 32;
+        static int IXView<WorldView>.Align => 8;
+        static XTypeRef IXView<WorldView>.Type => __Types.__WorldView;
+        static string IXMessage.Name => "game.WorldView";
+        static ulong IXMessage.Fingerprint => 0xb64acbccc0864e2b;
+        static bool IXMessage.ToPlayers => true;
     }
     public readonly unsafe struct Unit : IXView<Unit> {
-        public uint id { [MethodImpl(XT.Inline)] get => *(uint*)(__r + 0); [MethodImpl(XT.Inline)] set => *(uint*)(__w + 0) = value; }
-        public uint owner { [MethodImpl(XT.Inline)] get => *(uint*)(__r + 4); [MethodImpl(XT.Inline)] set => *(uint*)(__w + 4) = value; }
-        public int x { [MethodImpl(XT.Inline)] get => *(int*)(__r + 8); [MethodImpl(XT.Inline)] set => *(int*)(__w + 8) = value; }
-        public int y { [MethodImpl(XT.Inline)] get => *(int*)(__r + 12); [MethodImpl(XT.Inline)] set => *(int*)(__w + 12) = value; }
-        public int hp { [MethodImpl(XT.Inline)] get => *(int*)(__r + 16); [MethodImpl(XT.Inline)] set => *(int*)(__w + 16) = value; }
+        public ref uint id { [MethodImpl(XT.Inline)] get => ref *(uint*)XCtl.At(__c, __p + 0, __v, 4); }
+        public ref uint owner { [MethodImpl(XT.Inline)] get => ref *(uint*)XCtl.At(__c, __p + 4, __v, 4); }
+        public ref int x { [MethodImpl(XT.Inline)] get => ref *(int*)XCtl.At(__c, __p + 8, __v, 4); }
+        public ref int y { [MethodImpl(XT.Inline)] get => ref *(int*)XCtl.At(__c, __p + 12, __v, 4); }
+        public ref int hp { [MethodImpl(XT.Inline)] get => ref *(int*)XCtl.At(__c, __p + 16, __v, 4); }
         public XString name { [MethodImpl(XT.Inline)] get => new XString(__c, __p + 20, __v); }
         readonly XCtl* __c;
         readonly byte* __p;
         readonly uint __v;
-        byte* __r { [MethodImpl(XT.Inline)] get => XCtl.Read(__c, __p, __v); }
-        byte* __w { [MethodImpl(XT.Inline)] get => XCtl.Write(__c, __p, __v); }
         [MethodImpl(XT.Inline)]
-        public Unit(XCtl* c, byte* place, uint version) { __c = c; __p = place; __v = version; }
+        public Unit(XCtl* c, byte* place, uint number) { __c = c; __p = place; __v = number; }
         [MethodImpl(XT.Inline)]
-        Unit IXView<Unit>.At(XCtl* c, byte* place, uint version) => new Unit(c, place, version);
-        int IXView<Unit>.Stride { [MethodImpl(XT.Inline)] get => 40; }
-        int IXView<Unit>.Align { [MethodImpl(XT.Inline)] get => 4; }
-        XTypeRef IXView<Unit>.Type => __Types.__Unit;
+        static Unit IXView<Unit>.At(XCtl* c, byte* place, uint number) => new Unit(c, place, number);
+        static int IXView<Unit>.Stride => 36;
+        static int IXView<Unit>.Align => 4;
+        static XTypeRef IXView<Unit>.Type => __Types.__Unit;
     }
     public readonly unsafe struct MoveOrder : IXView<MoveOrder>, IXMessage {
-        public ulong player_id { [MethodImpl(XT.Inline)] get => *(ulong*)(__r + 0); [MethodImpl(XT.Inline)] set => *(ulong*)(__w + 0) = value; }
-        public uint unit_id { [MethodImpl(XT.Inline)] get => *(uint*)(__r + 8); [MethodImpl(XT.Inline)] set => *(uint*)(__w + 8) = value; }
+        public ref ulong player_id { [MethodImpl(XT.Inline)] get => ref *(ulong*)XCtl.At(__c, __p + 0, __v, 8); }
+        public ref uint unit_id { [MethodImpl(XT.Inline)] get => ref *(uint*)XCtl.At(__c, __p + 8, __v, 4); }
         public XVector<int> waypoints { [MethodImpl(XT.Inline)] get => new XVector<int>(__c, __p + 12, __v); }
         readonly XCtl* __c;
         readonly byte* __p;
         readonly uint __v;
-        byte* __r { [MethodImpl(XT.Inline)] get => XCtl.Read(__c, __p, __v); }
-        byte* __w { [MethodImpl(XT.Inline)] get => XCtl.Write(__c, __p, __v); }
         [MethodImpl(XT.Inline)]
-        public MoveOrder(XCtl* c, byte* place, uint version) { __c = c; __p = place; __v = version; }
+        public MoveOrder(XCtl* c, byte* place, uint number) { __c = c; __p = place; __v = number; }
         [MethodImpl(XT.Inline)]
-        MoveOrder IXView<MoveOrder>.At(XCtl* c, byte* place, uint version) => new MoveOrder(c, place, version);
-        int IXView<MoveOrder>.Stride { [MethodImpl(XT.Inline)] get => 40; }
-        int IXView<MoveOrder>.Align { [MethodImpl(XT.Inline)] get => 8; }
-        XTypeRef IXView<MoveOrder>.Type => __Types.__MoveOrder;
-        string IXMessage.Name => "game.MoveOrder";
-        ulong IXMessage.Fingerprint => 0x940c259bad528c25;
-        bool IXMessage.ToPlayers => true;
+        static MoveOrder IXView<MoveOrder>.At(XCtl* c, byte* place, uint number) => new MoveOrder(c, place, number);
+        static int IXView<MoveOrder>.Stride => 32;
+        static int IXView<MoveOrder>.Align => 8;
+        static XTypeRef IXView<MoveOrder>.Type => __Types.__MoveOrder;
+        static string IXMessage.Name => "game.MoveOrder";
+        static ulong IXMessage.Fingerprint => 0xdc334216f4a04718;
+        static bool IXMessage.ToPlayers => true;
     }
     // What the native library has to know of these types.
     static unsafe class __Types {
         internal static readonly XTypeRef __Pos = XT.Value<Pos>(XT.Record(8, 4, null, default, ("x", 0, XT.F32),
             ("y", 4, XT.F32)));
+        internal static readonly XTypeRef __Mark = XT.Value<Mark>(XT.Record(4, 2, null, default, ("kind", 0, XT.U16),
+            ("is", 2, XT.U8), ("more", 3, XT.U8)));
+        static readonly (int, byte)[] __Item_start = { (4, 1), (18, 7) };
+        internal static readonly XTypeRef __Item = XT.Record(32, 4, __Item_start, default, ("id", 0, XT.U32),
+            ("count", 4, XT.U16), ("locked", 6, XT.Bool), ("star", 7, XT.Enum<byte>()), ("price", 8, XT.Optional(XT.I32)),
+            ("last", 16, XT.Optional(XT.Enum<byte>())), ("mark", 18, __Mark), ("spare", 22, XT.Spare(10)));
         internal static readonly XTypeRef __int_x3 = XT.Value<int_x3>(XT.Array(XT.I32, 3));
         internal static readonly XTypeRef __Pos_x2 = XT.Value<Pos_x2>(XT.Array(__Pos, 2));
         internal static readonly XTypeRef __short_x3 = XT.Value<short_x3>(XT.Array(XT.I16, 3));
         internal static readonly XTypeRef __short_x3_x2 = XT.Value<short_x3_x2>(XT.Array(__short_x3, 2));
-        internal static readonly XTypeRef __Mark = XT.Value<Mark>(XT.Record(4, 2, null, default, ("kind", 0, XT.U16),
-            ("is", 2, XT.U8), ("more", 3, XT.U8)));
         internal static readonly XTypeRef __XBool_x2 = XT.Value<XBool_x2>(XT.Array(XT.Bool, 2));
         internal static readonly XTypeRef __char_x5 = XT.Value<char_x5>(XT.Array(XT.Char, 5));
-        static readonly (int, byte)[] __Item_start = { (4, 1), (58, 7) };
-        internal static readonly XTypeRef __Item = XT.Value<Item>(XT.Record(80, 4, __Item_start, default,
+        static readonly (int, byte)[] __Shot_start = { (4, 1), (48, 7) };
+        internal static readonly XTypeRef __Shot = XT.Value<Shot>(XT.Record(64, 4, __Shot_start, default,
             ("id", 0, XT.U32), ("count", 4, XT.U16), ("locked", 6, XT.Bool), ("star", 7, XT.Enum<byte>()),
-            ("rolls", 8, __int_x3), ("path", 20, __Pos_x2), ("table", 36, __short_x3_x2),
-            ("price", 48, XT.Optional(XT.I32)), ("last", 56, XT.Optional(XT.Enum<byte>())), ("mark", 58, __Mark),
-            ("seen", 62, __XBool_x2), ("code", 64, __char_x5), ("spare", 69, XT.Spare(11))));
-        static readonly (int, byte)[] __Hero_start = { (4, 1), (38, 248), (39, 63), (44, 9) };
-        internal static readonly XTypeRef __Hero = XT.Record(56, 8, __Hero_start, default, ("id", 0, XT.U32),
-            ("alive", 4, XT.Bool), ("initials", 5, XT.Array(XT.Char, 3)), ("name", 8, XT.String),
-            ("bag", 20, XT.Vector(__Item)), ("power", 32, XT.F64), ("marks", 40, XT.Array(XT.U16, 4)),
-            ("spare", 48, XT.Spare(8)));
+            ("rolls", 8, __int_x3), ("path", 20, __Pos_x2), ("table", 36, __short_x3_x2), ("mark", 48, __Mark),
+            ("seen", 52, __XBool_x2), ("code", 54, __char_x5), ("spare", 59, XT.Spare(5))));
+        internal static readonly XTypeRef __XBool_x4 = XT.Value<XBool_x4>(XT.Array(XT.Bool, 4));
+        internal static readonly XTypeRef __char_x3 = XT.Value<char_x3>(XT.Array(XT.Char, 3));
+        internal static readonly XTypeRef __ushort_x4 = XT.Value<ushort_x4>(XT.Array(XT.U16, 4));
+        static readonly (int, byte)[] __Hero_start = { (4, 1), (30, 248), (31, 63), (36, 9) };
+        internal static readonly XTypeRef __Hero = XT.Record(48, 8, __Hero_start, default, ("id", 0, XT.U32),
+            ("alive", 4, XT.Bool), ("initials", 5, __char_x3), ("name", 8, XT.String), ("bag", 16, XT.Vector(__Item)),
+            ("power", 24, XT.F64), ("marks", 32, __ushort_x4), ("spare", 40, XT.Spare(8)));
+        internal static readonly XTypeRef __int_x4 = XT.Value<int_x4>(XT.Array(XT.I32, 4));
+        internal static readonly XTypeRef __Cell = XT.Value<Cell>(XT.Record(4, 2, null, default, ("x", 0, XT.I16),
+            ("y", 2, XT.I16)));
         static readonly (int, byte)[] __Kitchen_start = { (8, 251), (9, 255), (10, 255), (11, 255), (51, 1), (68, 1),
-            (122, 7), (156, 1), (190, 248), (191, 63), (196, 9), (212, 1), (246, 248), (247, 63), (252, 9), (268, 1),
-            (302, 248), (303, 63), (308, 9) };
-        internal static readonly XTypeRef __Kitchen = XT.Record(784, 8, __Kitchen_start, default, ("i8", 0, XT.I8),
+            (82, 7), (100, 1), (144, 7), (172, 1), (198, 248), (199, 63), (204, 9), (220, 1), (246, 248), (247, 63),
+            (252, 9), (268, 1), (294, 248), (295, 63), (300, 9) };
+        internal static readonly XTypeRef __Kitchen = XT.Record(680, 8, __Kitchen_start, default, ("i8", 0, XT.I8),
             ("u8", 1, XT.U8), ("i16", 2, XT.I16), ("u16", 4, XT.U16), ("old", 6, XT.Enum<short>()), ("i32", 8, XT.I32),
             ("u32", 12, XT.U32), ("i64", 16, XT.I64), ("u64", 24, XT.U64), ("f32", 32, XT.F32),
             ("region", 36, XT.Enum<uint>()), ("f64", 40, XT.F64), ("flag", 48, XT.Bool), ("letter", 49, XT.Char),
             ("raw", 50, XT.Enum<byte>()), ("mode", 51, XT.Enum<byte>()), ("level", 52, XT.Enum<int>()), ("pos", 56, __Pos),
-            ("item", 64, __Item), ("mark", 144, __Mark), ("switches", 148, XT.Array(XT.Bool, 4)), ("hero", 152, __Hero),
-            ("pair", 208, XT.Array(__Hero, 2)), ("maybe_hero", 320, XT.Optional(__Hero)),
-            ("maybe", 384, XT.Optional(XT.I32)), ("maybe_pos", 392, XT.Optional(__Pos)),
-            ("maybe_name", 404, XT.Optional(XT.String)), ("title", 420, XT.String), ("tags", 432, XT.Array(XT.String, 2)),
-            ("quad", 456, XT.Array(XT.I32, 4)), ("path", 472, __Pos_x2), ("scores", 488, XT.Vector(XT.I32)),
-            ("doubles", 500, XT.Vector(XT.F64)), ("letters", 512, XT.Vector(XT.Char)), ("bits", 524, XT.Vector(XT.Bool)),
-            ("modes", 536, XT.Vector(XT.Enum<byte>())), ("items", 548, XT.Vector(__Item)),
-            ("maybes", 560, XT.Vector(XT.Optional(XT.I32))), ("triples", 572, XT.Vector(__int_x3)),
-            ("lines", 584, XT.Vector(XT.String)), ("grid", 596, XT.Vector(XT.Vector(XT.I32))),
-            ("heroes", 608, XT.Vector(__Hero)), ("quests", 620, XT.Map(XT.U32, XT.I32)),
-            ("weights", 632, XT.Map(XT.U8, XT.F64)), ("ledger", 644, XT.Map(XT.I64, XT.U16)),
-            ("guids", 656, XT.Map(XT.U64, XT.Bool)), ("by_level", 668, XT.Map(XT.Enum<int>(), __Item)),
-            ("by_id", 680, XT.Map(XT.U32, __Hero)), ("groups", 692, XT.Map(XT.I16, XT.Vector(XT.I64))),
-            ("small", 704, XT.Map(XT.I8, XT.String)), ("stats", 716, XT.Map(XT.String, XT.I32)),
-            ("totals", 728, XT.Map(XT.String, XT.I64)), ("by_name", 740, XT.Map(XT.String, __Hero)),
-            ("aliases", 752, XT.Map(XT.String, XT.String)), ("spare", 764, XT.Spare(20)));
+            ("item", 64, __Item), ("shot", 96, __Shot), ("mark", 160, __Mark), ("switches", 164, __XBool_x4),
+            ("hero", 168, __Hero), ("pair", 216, XT.Array(__Hero, 2)), ("maybe_hero", 312, XT.Optional(__Hero)),
+            ("maybe", 368, XT.Optional(XT.I32)), ("maybe_pos", 376, XT.Optional(__Pos)),
+            ("maybe_name", 388, XT.Optional(XT.String)), ("title", 400, XT.String), ("tags", 408, XT.Array(XT.String, 2)),
+            ("quad", 424, __int_x4), ("path", 440, __Pos_x2), ("scores", 456, XT.Vector(XT.I32)),
+            ("doubles", 464, XT.Vector(XT.F64)), ("letters", 472, XT.Vector(XT.Char)), ("bits", 480, XT.Vector(XT.Bool)),
+            ("modes", 488, XT.Vector(XT.Enum<byte>())), ("shots", 496, XT.Vector(__Shot)),
+            ("items", 504, XT.Vector(__Item)), ("maybes", 512, XT.Vector(XT.Optional(XT.I32))),
+            ("triples", 520, XT.Vector(__int_x3)), ("lines", 528, XT.Vector(XT.String)),
+            ("grid", 536, XT.Vector(XT.Vector(XT.I32))), ("heroes", 544, XT.Vector(__Hero)),
+            ("quests", 552, XT.Map(XT.U32, XT.I32)), ("weights", 560, XT.Map(XT.U8, XT.F64)),
+            ("ledger", 568, XT.Map(XT.I64, XT.U16)), ("guids", 576, XT.Map(XT.U64, XT.Bool)),
+            ("by_level", 584, XT.Map(XT.Enum<int>(), __Shot)), ("by_id", 592, XT.Map(XT.U32, __Hero)),
+            ("groups", 600, XT.Map(XT.I16, XT.Vector(XT.I64))), ("small", 608, XT.Map(XT.I8, XT.String)),
+            ("stats", 616, XT.Map(XT.String, XT.I32)), ("totals", 624, XT.Map(XT.String, XT.I64)),
+            ("by_name", 632, XT.Map(XT.String, __Hero)), ("aliases", 640, XT.Map(XT.String, XT.String)),
+            ("cells", 648, XT.Map(__Cell, XT.I32)), ("areas", 656, XT.Map(__Cell, __Hero)), ("spare", 664, XT.Spare(16)));
         internal static readonly XTypeRef __Before1 = XT.Record(16, 4, null, default, ("id", 0, XT.U32),
             ("spare", 4, XT.Spare(12)));
         internal static readonly XTypeRef __Before2 = XT.Record(56, 8, null, default, ("id", 0, XT.U64),
-            ("name", 8, XT.String), ("badge", 20, __Before1), ("spare", 36, XT.Spare(20)));
+            ("name", 8, XT.String), ("badge", 16, __Before1), ("spare", 32, XT.Spare(20)));
         internal static readonly XTypeRef __Badge = XT.Value<Badge>(XT.Record(16, 4, null, __Before1,
             ("id", 0, XT.U32), ("color", 4, XT.U32), ("spare", 8, XT.Spare(8))));
         internal static readonly XTypeRef __Profile = XT.Record(56, 8, null, __Before2, ("id", 0, XT.U64),
-            ("name", 8, XT.String), ("badge", 20, __Badge), ("rank", 36, XT.I32), ("vip", 40, XT.Bool),
-            ("spare", 41, XT.Spare(15)));
-        internal static readonly XTypeRef __Report = XT.Record(32, 8, null, default, ("kind", 0, XT.U8),
-            ("time", 8, XT.U64), ("marks", 16, XT.Vector(__Mark)));
+            ("name", 8, XT.String), ("badge", 16, __Badge), ("rank", 32, XT.I32), ("vip", 36, XT.Bool),
+            ("spare", 37, XT.Spare(15)));
+        static readonly (int, byte)[] __Loose_start = { (4, 3) };
+        internal static readonly XTypeRef __Loose = XT.Record(8, 4, __Loose_start, default, ("kind", 0, XT.U8),
+            ("count", 4, XT.U32));
+        internal static readonly XTypeRef __Report = XT.Record(40, 8, null, default, ("kind", 0, XT.U8),
+            ("time", 8, XT.U64), ("marks", 16, XT.Vector(__Mark)), ("loose", 24, XT.Vector(__Loose)),
+            ("by_id", 32, XT.Map(XT.U32, __Loose)));
         internal static readonly XTypeRef __Tick = XT.Record(16, 8, null, default, ("frame", 0, XT.U64),
             ("paused", 8, XT.Bool), ("spare", 9, XT.Spare(7)));
         static readonly (int, byte)[] __Unit_start = { (16, 100) };
-        internal static readonly XTypeRef __Unit = XT.Record(40, 4, __Unit_start, default, ("id", 0, XT.U32),
+        internal static readonly XTypeRef __Unit = XT.Record(36, 4, __Unit_start, default, ("id", 0, XT.U32),
             ("owner", 4, XT.U32), ("x", 8, XT.I32), ("y", 12, XT.I32), ("hp", 16, XT.I32), ("name", 20, XT.String),
-            ("spare", 32, XT.Spare(8)));
-        internal static readonly XTypeRef __WorldView = XT.Record(40, 8, null, default, ("tick", 0, XT.U64),
-            ("units", 8, XT.Vector(__Unit)), ("spare", 20, XT.Spare(20)));
-        internal static readonly XTypeRef __MoveOrder = XT.Record(40, 8, null, default, ("player_id", 0, XT.U64),
-            ("unit_id", 8, XT.U32), ("waypoints", 12, XT.Vector(XT.I32)), ("spare", 24, XT.Spare(16)));
+            ("spare", 28, XT.Spare(8)));
+        internal static readonly XTypeRef __WorldView = XT.Record(32, 8, null, default, ("tick", 0, XT.U64),
+            ("units", 8, XT.Vector(__Unit)), ("spare", 16, XT.Spare(16)));
+        internal static readonly XTypeRef __MoveOrder = XT.Record(32, 8, null, default, ("player_id", 0, XT.U64),
+            ("unit_id", 8, XT.U32), ("waypoints", 12, XT.Vector(XT.I32)), ("spare", 20, XT.Spare(12)));
     }
 }

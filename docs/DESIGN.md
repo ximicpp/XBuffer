@@ -620,7 +620,9 @@ early, since part 5 needs it.
   change one world, no cell slower than C# on `rewrite/core` ("rename every tenth" and "add an int" are the close ones).
 - Built so far: the C interface, [xbuffer_core.h](../csharp/native/xbuffer_core.h), with `ext/untyped.hpp`, which makes the tables
   of types that a program describes at run time; `ext/share.hpp` and `from()`. `test_native_core` makes the same random changes
-  through it and through `XBuffer<T>`.
+  through it and through `XBuffer<T>`. The C# library, its generator and `docs/CSHARP.md`, without deltas and transactions. The
+  tests make the same changes in C#, in C++ and in turn from both on one message; checks.yml also runs them with C++ code from a
+  debug build. The example is [examples/shared](../csharp/examples/shared).
 
 **Part 4, transactions, deltas and the other extensions.** Section 10, C++ first, then in C# together with part 3. Handshake,
 evolution, fixed messages and reflection are a first small pull request.

@@ -1,325 +1,497 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using Game;
 using XBufferNet;
 
-// The rules of docs/CSHARP.md: when a view is valid, wrong use, receiving, the handshake, the checks of development builds,
-// and that nothing makes garbage.
+// The rules of docs/CSHARP.md: changes, when a view is valid, wrong use, a message that two sides share, receiving, the handshake,
+// the checks of development builds, and that nothing makes garbage.
 internal static class Use {
     internal static void Run() {
-        Edits();
-        EditsOfValues();
-        Views();
-        WrongUse();
-        EndedInside();
-        Receiving();
-        Deltas();
+        foreach (bool checks in new[] { false, true }) {
+            XChecks.Enabled = checks;
+            Changes();
+            Limits();
+            RecordsWithPadding();
+            Views();
+            Disposed();
+            States();
+            WrongUse();
+            Shared();
+            Receiving();
+            Asynchronous();
+        }
+        EndedElements();
+        Readers();
         Handshake();
         Leaks();
+        XChecks.Enabled = false;
         NoGarbage();
         Errors();
-        Console.WriteLine("ok  edits, views, wrong use, receiving, deltas, handshake, no garbage");
+        Console.WriteLine("ok  changes, views, wrong use, sharing, receiving, handshake, no garbage");
     }
     const string Long = "text that takes a block of its own";
 
-    static void Edits() {
-        Test.Doing = "edits";
+    static void Changes() {
+        Test.Doing = "changes";
         using var buffer = new XBuffer<Kitchen>();
-        Test.Require(buffer.Root.i32 == -5 && buffer.Root.hero.marks[2] == 9 && buffer.Root.mode == Mode.run, "the start of C++");
-        Test.Require(Item.Default.count == 1 && Item.Default.mark.kind == 7, "Default");
         Test.Require(buffer.MemoryBytes == 0, "a new buffer takes no memory");
+        var k = buffer.Root;
+        Test.Require(k.i32 == -5 && k.hero.marks[2] == 9 && k.mode == Mode.run && k.shot.mark.kind == 7, "the start of C++");
+        Test.Require(Shot.Default.count == 1 && Shot.Default.mark.kind == 7, "Default");
+        Test.Require(k.hero.power == 1.5 && k.pair[1].alive && k.item.count == 1, "the start of C++");
 
-        Test.Require(buffer.Edit(k => {
-            k.i32 = 1;
-            // It is a part of the outer one.
-            Test.Require(buffer.Edit(inner => inner.lines.Add().Set(Long)) == XError.Ok, "an Edit inside an Edit");
-            Test.Require(k.lines[0].ToString() == Long, "a view from before the inner Edit");
-        }) == XError.Ok, "an Edit");
-        Test.Require(buffer.Root.i32 == 1 && buffer.Root.lines.Count == 1, "after the Edit");
+        // Fields, also those of a struct in a struct.
+        k.i32 += 6;
+        k.flag = true;
+        k.pos.x = 2;
+        k.shot.path[1].y += 3;
+        k.shot.table[1][2] = 4;
+        k.hero.marks[3]++;
+        Interlocked.Increment(ref k.i64);
+        Span<int> quad = k.quad;
+        quad.Fill(3);
+        foreach (ref Pos pos in (Span<Pos>)k.path) pos.x = 1;
+        Test.Require(k.i32 == 1 && k.flag && k.pos.x == 2 && k.shot.path[1].y == 3 && k.shot.table[1][2] == 4, "fields");
+        Test.Require(k.hero.marks[3] == 1 && k.i64 == 1 && k.quad[3] == 3 && k.path[1].x == 1, "fields");
 
-        // What was done until the exception stays.
-        Test.Throws<FormatException>(() => buffer.Edit(k => {
-            k.i32 = 2;
-            throw new FormatException();
-        }), "the exception of the function");
-        Test.Require(buffer.Root.i32 == 2 && buffer.Edit(k => k.i32 = 3) == XError.Ok, "after an exception");
+        // Lists of values: by reference, as a Span, in a loop that adds to the list.
+        k.scores.Resize(10);
+        Span<int> scores = k.scores.Span;
+        for (int i = 0; i < scores.Length; ++i) scores[i] = i;
+        k.scores[3] += 100;
+        k.scores[3] -= 100;
+        int seen = 0;
+        foreach (ref int x in k.scores) {
+            if (seen++ < 5) k.scores.Add(x);
+        }
+        Test.Require(seen == 15, "a loop over a list that grows");
+        Test.Require(k.scores.RemoveAll(x => x < 5) == 10 && k.scores[0] == 5 && k.scores.Count == 5, "RemoveAll");
+        k.scores.AddRange(k.scores.Span);
+        k.scores.InsertRange(1, k.scores.Span.Slice(0, 2));
+        Test.Require(k.scores.Count == 12 && k.scores[1] == 5 && k.scores[2] == 6 && k.scores[11] == 9, "a part of the same list");
+        k.scores.RemoveRange(0, 10);
+        k.scores.Assign(k.scores.Span.Slice(1));
+        Test.Require(k.scores.Count == 1 && k.scores[0] == 9, "Assign");
+        k.shots.Add(Shot.Default);
+        k.shots[0].rolls[1] = 8;
+        foreach (ref Shot shot in k.shots) shot.count = 2;
+        Test.Require(k.shots[0].rolls[1] == 8 && k.shots[0].count == 2, "an element that is a struct");
+        k.triples.Resize(2);
+        k.triples[1][2] = 7;
+        Test.Require(k.triples[1][2] == 7 && k.triples[1].Length == 3, "an element that is an array");
 
-        buffer.SetLimit(2000);
-        Test.Require(buffer.Edit(k => k.title.Set(new string('x', 3000))) == XError.OverLimit, "a limit");
-        Test.Require(buffer.Root.title.Length == 3000 && buffer.Pack().Length > 3000, "the change is done all the same");
-        Test.Require(buffer.Edit(k => k.title.Clear()) == XError.Ok, "within the limit again");
+        // Lists of views.
+        k.lines.Add(Long);
+        k.lines.Add("x");
+        k.lines.Insert(1, k.lines[0].Utf8);
+        k.lines[2].Append(k.lines[0].Utf8.Slice(4));
+        Test.Require(k.lines[1].ToString() == Long && k.lines[2].ToString() == "x" + Long.Substring(4), "texts");
+        var item = k.items.Add();
+        Test.Require(item.count == 1 && !item.price.HasValue, "the start of an element");
+        item.price.Set(7);
+        item.price.Value += 1;
+        Test.Require(k.items[0].price.Value == 8 && k.items[0].price.GetValueOrDefault(1) == 8, "an optional");
+        item.price.Reset();
+        Test.Require(!item.price.TryGetValue(out int none) && none == 0 && item.price.GetValueOrDefault(1) == 1, "no value");
+        k.tags[1].Set("tag");
+        k.maybe_name.Emplace().Set("name");
+        Test.Require(k.maybe_name.HasValue && k.maybe_name.Value.ToString() == "name" && k.tags[1].Length == 3, "texts");
+        k.grid.Add().AddRange(stackalloc int[] { 1, 2, 3 });
+        k.grid.Insert(0).Add(4);
+        Test.Require(k.grid[1].Count == 3 && k.grid[0][0] == 4, "lists of lists");
 
+        // Maps. Keys as C# strings, in the order of their bytes.
+        k.quests.GetOrAdd(5) += 2;
+        k.quests.GetOrAdd(5) += 2;
+        k.quests[5] *= 3;
+        k.quests.Set(1, 1);
+        Test.Require(k.quests[5] == 12 && k.quests.Count == 2 && k.quests.KeyAt(0) == 1 && k.quests.ValueAt(1) == 12, "a map");
+        foreach (var entry in k.quests) entry.Value += (int)entry.Key;
+        Test.Require(k.quests[5] == 17 && k.quests[1] == 2, "values in a loop");
+        k.cells.Set(new Cell { x = -1, y = 5 }, 1);
+        k.cells.Set(new Cell { x = -2, y = 9 }, 2);
+        Test.Require(k.cells.KeyAt(0).x == -2 && k.cells[new Cell { x = -1, y = 5 }] == 1, "a record as key");
+        foreach (string key in new[] { "b", "h\u00e9llo", "a", Long, "" }) k.stats.Set(key, key.Length);
+        k.by_name.GetOrAdd("m").id = 5;
+        var keys = new List<string>();
+        foreach (var (key, value) in k.stats) keys.Add(key.ToString() + value);
+        Test.Require(string.Join(" ", keys) == "0 a1 b1 h\u00e9llo5 " + Long + Long.Length, "the order of the keys");
+        Test.Require(k.stats["h\u00e9llo"] == 5 && k.stats.TryGetValue("b", out int one) && one == 1, "a key");
+        Test.Require(k.by_name["m"].id == 5 && !k.by_name.ContainsKey("n") && k.stats.Remove("a") && !k.stats.Remove("a"), "a key");
+        k.stats.RemoveAt(0);
+        Test.Require(k.stats.KeyAt(0).ToString() == "b", "RemoveAt");
+
+        // Other buffers.
         using var other = new XBuffer<Kitchen>();
         other.CopyFrom(buffer);
         Test.Require(other.Pack().SequenceEqual(buffer.Pack()) && other.Borrow().Length == other.SizeBytes, "a copy");
-        // From one buffer to another, and from a list to itself.
-        other.Edit(k => {
-            k.lines.Add().CopyFrom(buffer.Root.lines[0]);
-            k.scores.AddRange(stackalloc int[] { 1, 2, 3 });
-            k.scores.AddRange(k.scores.Span);
-            k.title.Set(k.lines[1].Utf8.Slice(5));
-            k.title.Append(k.title.Utf8);
-        });
-        Test.Require(other.Root.lines[1].ToString() == Long && other.Root.scores.Count == 6 && other.Root.scores[5] == 3, "copies");
+        other.Root.lines.Add().CopyFrom(buffer.Root.lines[0]);
+        other.Root.hero.CopyFrom(buffer.Root.by_name["m"]);
+        other.Root.title.Set(other.Root.lines[3].Utf8.Slice(5));
+        other.Root.title.Append(other.Root.title.Utf8);
+        Test.Require(other.Root.lines[3].ToString() == Long && other.Root.hero.id == 5, "a part of another buffer");
         Test.Require(other.Root.title.ToString() == Long.Substring(5) + Long.Substring(5), "a part of the same buffer");
         other.Clear();
         Test.Require(other.Root.i32 == -5 && other.Root.lines.Count == 0, "Clear");
         other.Reserve(10000);
         Test.Require(other.MemoryBytes >= 10000, "Reserve");
-
-        // EditSpan, a loop that changes the list, and values that are changed as a whole.
-        other.Edit(k => {
-            k.scores.Resize(10);
-            var scores = k.scores.EditSpan;
-            for (int i = 0; i < scores.Length; ++i) scores[i] = i;
-            int seen = 0;
-            foreach (int x in k.scores) {
-                if (seen++ < 5) k.scores.Add(x);
-            }
-            Test.Require(seen == 15, "a loop over a list that grows");
-            Test.Require(k.scores.RemoveAll(x => x < 5) == 10 && k.scores[0] == 5, "RemoveAll");
-            k.items.Add(Item.Default);
-            var item = k.items[0];
-            item.price = 7;
-            k.items.Set(0, item);
-            k.quad.EditSpan.Fill(3);
-        });
-        Test.Require(other.Root.items[0].price.Value == 7 && other.Root.quad[3] == 3, "values");
-
-        // Keys as C# strings, and in order.
-        other.Edit(k => {
-            foreach (string key in new[] { "b", "h\u00e9llo", "a", Long, "" }) k.stats.Set(key, key.Length);
-            k.by_name.GetOrAdd("m").id = 5;
-        });
-        var keys = new List<string>();
-        foreach (var (key, value) in other.Root.stats) keys.Add(key.ToString() + value);
-        Test.Require(string.Join(" ", keys) == "0 a1 b1 h\u00e9llo5 " + Long + Long.Length, "the order of the keys");
-        Test.Require(other.Root.stats["h\u00e9llo"] == 5 && other.Root.stats.TryGetValue("b", out int one) && one == 1, "a key");
-        Test.Require(other.Root.by_name["m"].id == 5 && !other.Root.by_name.ContainsKey("n"), "a key");
     }
 
-    // An Edit that only writes values does not call the core, which hears of it later or in the middle.
-    static void EditsOfValues() {
-        Test.Doing = "edits of values";
-        bool checks = XChecks.Enabled;
-        XChecks.Enabled = false;
-        using var a = new XBuffer<Kitchen>();
-        using var b = new XBuffer<Kitchen>();
-        XChecks.Enabled = checks;
-        a.Edit(k => k.lines.Add().Set(Long));
-        b.CopyFrom(a);
-        var before = a.Root;
-        Test.Require(a.Edit(k => k.i32 = 1) == XError.Ok && a.Root.i32 == 1, "a value");
-        Test.Throws<InvalidOperationException>(() => _ = before.i32, "a view from before the Edit");
-        Test.Require(a.Borrow().Length == a.SizeBytes && !a.Borrow().SequenceEqual(b.Borrow()), "the image after the Edit");
-        b.Edit(k => k.i32 = 1);
-        Test.Require(a.Borrow().SequenceEqual(b.Borrow()) && a.Pack().SequenceEqual(b.Pack()), "the same Edit of a copy");
+    static void Limits() {
+        Test.Doing = "limits";
+        using var buffer = new XBuffer<Kitchen>(2000);
+        buffer.Root.title.Set(new string('x', 3000));
+        Test.Require(buffer.Root.title.Length == 3000, "the limit does not count before the message is sent");
+        Test.Require(buffer.TryBorrow(out var image) == XError.OverLimit && image.Length > 3000, "the bytes are there all the same");
+        Fails(XError.OverLimit, () => buffer.Borrow(), "Borrow");
+        Fails(XError.OverLimit, () => buffer.Pack(), "Pack");
+        var room = new byte[buffer.PackRoom];
+        Test.Require(buffer.TryPack(room, out int bytes) == XError.OverLimit && bytes > 3000, "TryPack");
+        using var other = new XBuffer<Kitchen>();
+        Test.Require(new XReceiver(XLink.Untrusted, 10000).Load(other, room.AsSpan(0, bytes)) == XError.Ok, "it is a message");
+        buffer.SetLimit(bytes);
+        Test.Require(buffer.Pack().Length == bytes, "a limit that is just large enough");
+        buffer.SetLimit(2000);
+        buffer.Root.title.Clear();
+        Test.Require(buffer.Borrow().Length <= 2000, "within the limit again");
+        Test.Require(buffer.TryPack(room.AsSpan(0, 10), out int needed) == XError.NoSpace && needed == buffer.Pack().Length, "no room");
 
-        Kitchen inside = default;
-        Test.Throws<FormatException>(() => a.Edit(k => {
-            inside = k;
-            k.i32 = 2;
-            throw new FormatException();
-        }), "the exception of the function");
-        Test.Require(a.Root.i32 == 2, "what was done until the exception");
-        Test.Throws<InvalidOperationException>(() => inside.i32 = 3, "a view from inside the Edit");
-
-        // Inside the Edit the buffer is busy, and the values that it has written stay.
-        var receiver = new XReceiver(XLink.Trusted, 100000);
-        var message = b.Pack().ToArray();
-        a.Edit(k => {
-            k.i32 = 4;
-            Test.Require(receiver.Load(a, message) == XError.Busy, "Load inside the Edit");
-            k.u32 = 5;
-            Test.Throws<XBufferException>(() => a.CopyFrom(b), "CopyFrom inside the Edit");
-            Test.Throws<XBufferException>(() => a.Borrow(), "Borrow inside the Edit");
-        });
-        Test.Require(a.Root.i32 == 4 && a.Root.u32 == 5, "the values after the Edit");
-
-        // Two buffers, of which the core hears in either order.
-        foreach (bool outer_first in new[] { true, false }) {
-            a.Edit(x => {
-                x.i32 = 6;
-                b.Edit(y => {
-                    y.i32 = 7;
-                    if (outer_first) x.lines.Add().Set(Long);
-                    y.lines.Add().Set(Long);
-                    for (int i = 0; i < 100; ++i) (i % 3 != 0 ? x : y).lines.Add().Set(Long + i);
-                });
-                x.lines.Add().Set("last");
-            });
-            Test.Require(a.Root.i32 == 6 && b.Root.i32 == 7 && a.Root.lines[a.Root.lines.Count - 1].ToString() == "last", "two Edits");
-            Test.Require(b.Root.lines[b.Root.lines.Count - 1].ToString() == Long + 99, "the inner Edit");
+        // A program that only packs.
+        for (int i = 0; i < 5000; ++i) {
+            buffer.Root.lines.Add(Long);
+            buffer.Root.lines.RemoveAt(0);
+            buffer.Root.heroes.Add().bag.Resize(1 + i % 40);
+            buffer.Root.heroes.Clear();
+            buffer.Tidy();
         }
-        Test.Require(a.Root.lines.Count == 1 + 1 + 2 * (66 + 1) && b.Root.lines.Count == 1 + 2 * (1 + 34), "both lists");
-
-        // The limit counts the content without the room that the image has to spare.
-        int content = a.Pack().Length;
-        Test.Require(content < a.SizeBytes, "room to spare");
-        a.SetLimit(content - 8);
-        Test.Require(a.Edit(k => k.i32 = 8) == XError.OverLimit && a.Root.i32 == 8, "over a limit that is new");
-        a.SetLimit(content);
-        Test.Require(a.Edit(k => k.i32 = 9) == XError.Ok && a.Root.i32 == 9, "a limit that is just large enough");
+        Test.Require(buffer.SizeBytes < 20000, "Tidy");
     }
 
+    // Views, though C++ has no containers in them.
+    static void RecordsWithPadding() {
+        Test.Doing = "records with padding";
+        using var buffer = new XBuffer<Report>();
+        var loose = buffer.Root.loose.Add();
+        Test.Require(loose.count == 3, "the start of C++");
+        loose.kind = 200;
+        loose.count += 2;
+        buffer.Root.by_id.GetOrAdd(9).CopyFrom(loose);
+        buffer.Root.marks.Add(new Mark { kind = 1 });
+        using var other = new XBuffer<Report>();
+        Test.Require(new XReceiver(XLink.Untrusted, 1000).Load(other, buffer.Pack()) == XError.Ok, "a message");
+        Test.Require(other.Root.by_id[9].count == 5 && other.Root.loose[0].kind == 200 && other.Root.marks[0].kind == 1, "its content");
+    }
+
+    static void Fails(XError error, Action action, string what) {
+        try {
+            action();
+        } catch (XBufferException e) {
+            Test.Require(e.Error == error, what + ": " + e.Error);
+            return;
+        }
+        Test.Require(false, "no XBufferException: " + what);
+    }
+    static void Ends(Action action, string what) => Test.Throws<InvalidOperationException>(action, what);
+
+    // Rule 1: a call for the whole message ends every view, also if nothing had to move.
     static void Views() {
         Test.Doing = "views";
-        var buffer = new XBuffer<Kitchen>();
-        Hero outside = default;
-        Kitchen before = buffer.Root;
-        Test.Require(before.i32 == -5, "the root");
-        buffer.Edit(k => {
-            Test.Throws<InvalidOperationException>(() => _ = before.i32, "a view from before the Edit");
-            k.heroes.Add().name.Set(Long);
-            outside = k.heroes[0];
-            Test.Require(buffer.Root.heroes[0].name.ToString() == Long, "Root inside the Edit");
-        });
-        Test.Throws<InvalidOperationException>(() => _ = outside.id, "a view from inside the Edit");
-        Test.Throws<InvalidOperationException>(() => _ = before.i32, "a view from before the Edit");
+        using var buffer = new XBuffer<Kitchen>();
+        using var other = new XBuffer<Kitchen>();
+        var receiver = new XReceiver(XLink.Trusted, 100000);
+        var message = other.Pack().ToArray();
+        buffer.Root.heroes.Add().name.Set(Long);
 
-        // Reading changes nothing: all views stay.
         var root = buffer.Root;
         var name = root.heroes[0].name;
+        root.i32 = 3;
+        root.lines.Add(Long);
         _ = buffer.Pack();
-        _ = buffer.Borrow();
-        Test.Require(name.ToString() == Long && root.i32 == -5, "views after Pack and Borrow");
+        _ = buffer.SizeBytes + buffer.PackRoom;
+        Test.Require(name.ToString() == Long && root.i32 == 3, "changes and Pack end no view");
 
-        var receiver = new XReceiver(XLink.Trusted, 100000);
-        Test.Require(receiver.Load(buffer, buffer.Pack()) == XError.Ok, "a message");
-        Test.Throws<InvalidOperationException>(() => _ = root.i32, "a view from before a message");
+        foreach (var (what, call) in new (string, Action)[] {
+            ("Borrow", () => buffer.Borrow()), ("Tidy", buffer.Tidy), ("Reserve", () => buffer.Reserve(1)),
+            ("CopyFrom", () => buffer.CopyFrom(other)), ("Clear", buffer.Clear),
+            ("Load", () => Test.Require(receiver.Load(buffer, message) == XError.Ok, "a message")),
+            ("Prepare", () => receiver.Prepare(buffer, message.Length, out _)),
+        }) {
+            root = buffer.Root;
+            var title = root.title;
+            var scores = root.scores;
+            call();
+            Ends(() => _ = root.i32, "a view from before " + what);
+            Ends(() => root.i32 = 1, "a change through a view from before " + what);
+            Ends(() => scores.Add(1), "a change through a view from before " + what);
+            Ends(() => _ = title.Utf8.Length, "a view from before " + what);
+        }
         root = buffer.Root;
-        Test.Require(receiver.Load(buffer, new byte[100]) == XError.WrongType && root.i32 == -5, "a refused message changes nothing");
-        buffer.Clear();
-        Test.Throws<InvalidOperationException>(() => _ = root.i32, "a view from before Clear");
+        Test.Require(receiver.Load(buffer, new byte[100]) == XError.WrongType && root.i32 == -5, "a refused message ends no view");
+    }
 
-        root = buffer.Root;
-        buffer.Edit(k => Test.Throws<XBufferException>(() => buffer.Dispose(), "Dispose inside the Edit"));
-        root = buffer.Root;
+    static void Disposed() {
+        Test.Doing = "a disposed buffer";
+        var buffer = new XBuffer<Kitchen>();
+        var root = buffer.Root;
+        var memory = buffer.BorrowMemory();
         buffer.Dispose();
         buffer.Dispose();
-        Test.Throws<InvalidOperationException>(() => _ = root.i32, "a view of a disposed buffer");
-        Test.Throws<ObjectDisposedException>(() => _ = buffer.Root, "a disposed buffer");
+        Ends(() => _ = root.i32, "a view");
+        Ends(() => _ = memory.Span.Length, "its memory");
+        Test.Throws<ObjectDisposedException>(() => _ = buffer.Root, "Root");
+        Test.Throws<ObjectDisposedException>(() => buffer.Borrow(), "Borrow");
+        Test.Throws<ObjectDisposedException>(() => buffer.Pack(), "Pack");
+        Test.Throws<ObjectDisposedException>(() => _ = buffer.Address, "Address");
+        Test.Throws<ObjectDisposedException>(() => new XReceiver(XLink.Trusted, 1000).Load(buffer, new byte[100]), "Load");
         using var next = new XBuffer<Kitchen>();    // it can have the control block of the other one
-        Test.Throws<InvalidOperationException>(() => _ = root.i32, "a view of a disposed buffer");
+        next.Root.i32 = 1;
+        Ends(() => _ = root.i32, "a view, after another buffer");
+    }
+
+    // Each call on a buffer that has never been used, on one that was cleared, that is there to be received into, and that belongs
+    // to C++.
+    static void States() {
+        var trusted = new XReceiver(XLink.Trusted, 100000);
+        foreach (string state in new[] { "new", "cleared", "prepared", "of C++" }) {
+            foreach (string call in new[] { "Root", "Borrow", "Pack", "Tidy", "Clear", "Reserve", "CopyFrom", "as source", "Load", "Commit" }) {
+                Test.Doing = call + " on a buffer that is " + state;
+                using var peer = new Peer();
+                using var buffer = state == "of C++" ? XBuffer<Kitchen>.Attach(peer.Address) : new XBuffer<Kitchen>();
+                using var other = new XBuffer<Kitchen>();
+                other.Root.i32 = 6;
+                byte[] message = other.Pack().ToArray();
+                if (state == "cleared") {
+                    buffer.Root.lines.Add(Long);
+                    buffer.Clear();
+                } else if (state == "prepared") {
+                    buffer.Root.lines.Add(Long);
+                    Test.Require(trusted.Prepare(buffer, message.Length, out var room) == XError.Ok, "Prepare");
+                    message.CopyTo(room);
+                }
+                int expected = -5;
+                switch (call) {
+                    case "Root": _ = buffer.Root; break;
+                    case "Borrow": Test.Require(buffer.Borrow().Length == 32 + 680, "an empty message"); break;
+                    case "Pack": Test.Require(buffer.Pack().Length == 32 + 680, "an empty message"); break;
+                    case "Tidy": buffer.Tidy(); break;
+                    case "Clear": buffer.Clear(); break;
+                    case "Reserve": buffer.Reserve(5000); break;
+                    case "CopyFrom": buffer.CopyFrom(other); expected = 6; break;
+                    case "as source": other.CopyFrom(buffer); Test.Require(other.Root.i32 == -5, "its content"); break;
+                    case "Load": Test.Require(trusted.Load(buffer, message) == XError.Ok, "a message"); expected = 6; break;
+                    case "Commit": {
+                        XError error = trusted.Commit(buffer, message.Length);
+                        Test.Require(error == (state == "prepared" ? XError.Ok : XError.Damaged), "it is " + error);
+                        if (state == "prepared") expected = 6;
+                        break;
+                    }
+                }
+                Test.Require(buffer.Root.i32 == expected && buffer.Root.lines.Count == 0, "the content");
+                buffer.Root.i32 = 9;
+                buffer.Root.lines.Add(Long);
+                Test.Require(trusted.Load(other, buffer.Borrow()) == XError.Ok && other.Root.i32 == 9, "it goes on");
+                Test.Require(other.Root.lines[0].ToString() == Long, "it goes on");
+            }
+        }
     }
 
     static void WrongUse() {
         Test.Doing = "wrong use";
         using var buffer = new XBuffer<Kitchen>();
-        var root = buffer.Root;
-        Test.Throws<InvalidOperationException>(() => root.i32 = 1, "a change outside of Edit");
-        Test.Throws<InvalidOperationException>(() => root.scores.Add(1), "a change outside of Edit");
-        Test.Throws<InvalidOperationException>(() => root.scores.Clear(), "a change outside of Edit");
-        Test.Throws<InvalidOperationException>(() => root.lines.Add(), "a change outside of Edit");
-        Test.Throws<InvalidOperationException>(() => root.title.Set("x"), "a change outside of Edit");
-        Test.Throws<InvalidOperationException>(() => root.quests.Set(1, 1), "a change outside of Edit");
-        Test.Throws<InvalidOperationException>(() => root.by_id.GetOrAdd(1), "a change outside of Edit");
-        Test.Throws<InvalidOperationException>(() => root.quad.Set(1, 1), "a change outside of Edit");
-        Test.Throws<InvalidOperationException>(() => root.maybe_name.Emplace(), "a change outside of Edit");
-        Test.Throws<InvalidOperationException>(() => root.hero.CopyFrom(root.pair[0]), "a change outside of Edit");
-        Test.Require(!root.quests.TryGetValue(3, out _) && !root.maybe.HasValue, "nothing changed");
-
-        buffer.Edit(k => {
+        var k = buffer.Root;
+        k.scores.Add(1);
+        k.lines.Add();
+        k.quests.Set(3, 4);
+        Outside(() => _ = k.scores[1], "an index");
+        Outside(() => _ = k.scores[-1], "an index");
+        Outside(() => k.scores[1] = 1, "an index");
+        Outside(() => k.scores.Insert(2, 1), "an index");
+        Outside(() => k.scores.RemoveAt(1), "an index");
+        Outside(() => k.scores.RemoveRange(0, 2), "an index");
+        Outside(() => k.scores.RemoveRange(-1, 1), "an index");
+        Outside(() => k.scores.Reserve(-1), "a number of elements");
+        Outside(() => k.scores.Resize(-1), "a number of elements");
+        Outside(() => _ = k.lines[1], "an index");
+        Outside(() => k.lines.Insert(2, "x"), "an index");
+        Outside(() => _ = k.tags[2], "an index");
+        Outside(() => k.quests.RemoveAt(1), "an index");
+        Outside(() => k.quests.KeyAt(1), "an index");
+        Outside(() => _ = k.by_id.ValueAt(0), "an index");
+        Outside(() => buffer.Reserve(-1), "a number of bytes");
+        Outside(() => new XBuffer<Kitchen>(-1), "a limit");
+        int four = 4;
+        Test.Throws<IndexOutOfRangeException>(() => k.quad[four] = 0, "an index");
+        Test.Throws<IndexOutOfRangeException>(() => _ = k.shot.rolls[-four], "an index");
+        Ends(() => k.scores.RemoveAll(x => {
             k.scores.Add(1);
-            k.lines.Add();
-            k.quests.Set(3, 4);
-            Test.Throws<ArgumentOutOfRangeException>(() => _ = k.scores[1], "an index");
-            Test.Throws<ArgumentOutOfRangeException>(() => _ = k.scores[-1], "an index");
-            Test.Throws<ArgumentOutOfRangeException>(() => k.scores.Set(1, 1), "an index");
-            Test.Throws<ArgumentOutOfRangeException>(() => k.scores.Insert(2, 1), "an index");
-            Test.Throws<ArgumentOutOfRangeException>(() => k.scores.RemoveAt(1), "an index");
-            Test.Throws<ArgumentOutOfRangeException>(() => k.scores.RemoveRange(0, 2), "an index");
-            Test.Throws<ArgumentOutOfRangeException>(() => k.scores.Reserve(-1), "a number of elements");
-            Test.Throws<ArgumentOutOfRangeException>(() => k.scores.Resize(-1), "a number of elements");
-            Test.Throws<ArgumentOutOfRangeException>(() => _ = k.lines[1], "an index");
-            Test.Throws<ArgumentOutOfRangeException>(() => _ = k.tags[2], "an index");
-            Test.Throws<ArgumentOutOfRangeException>(() => k.quad.Set(4, 0), "an index");
-            Test.Throws<ArgumentOutOfRangeException>(() => _ = k.item.rolls[3], "an index");
-            Test.Throws<ArgumentOutOfRangeException>(() => k.quests.RemoveAt(1), "an index");
-            Test.Throws<NotSupportedException>(() => _ = k.items.EditSpan.Length, "a Span over values with an XOptional");
-            Test.Throws<InvalidOperationException>(() => k.scores.RemoveAll(x => {
-                k.scores.Add(1);
-                return false;
-            }), "RemoveAll with a function that changes the list");
-            Test.Throws<XBufferException>(() => buffer.Pack(), "Pack inside the Edit");
-            Test.Throws<XBufferException>(() => buffer.Clear(), "Clear inside the Edit");
-            Test.Require(new XReceiver(XLink.Trusted, 1000).Load(buffer, new byte[100]) == XError.Busy, "Load inside the Edit");
-        });
-        root = buffer.Root;
-        Test.Throws<KeyNotFoundException>(() => _ = root.quests[4], "a key");
-        Test.Throws<KeyNotFoundException>(() => _ = root.stats["none"], "a key");
-        Test.Require(!root.by_id.TryGetValue(1, out var nobody), "a key");
-        Test.Throws<InvalidOperationException>(() => _ = nobody.id, "the view of nothing");
-        Test.Require(!root.maybe_hero.TryGetValue(out nobody), "an empty optional");
-        Test.Throws<InvalidOperationException>(() => _ = nobody.id, "the view of nothing");
-        Test.Throws<InvalidOperationException>(() => _ = root.maybe.Value, "no value");
-        Test.Throws<InvalidOperationException>(() => _ = root.maybe_hero.Value, "no value");
-        Test.Throws<ArgumentNullException>(() => buffer.Edit(k => k.title.Set((string)null)), "no string");
-        Test.Throws<ArgumentNullException>(() => buffer.Edit(null), "no function");
-        Test.Throws<ArgumentOutOfRangeException>(() => new XBuffer<Kitchen>(-1), "a limit");
+            return false;
+        }), "RemoveAll with a function that changes the list");
+
+        Test.Throws<KeyNotFoundException>(() => _ = k.quests[4], "a key");
+        Test.Throws<KeyNotFoundException>(() => k.quests[4] = 1, "a key");
+        Test.Throws<KeyNotFoundException>(() => _ = k.stats["none"], "a key");
+        Test.Require(!k.by_id.TryGetValue(1, out var nobody), "a key");
+        Ends(() => _ = nobody.id, "the view of nothing");
+        Ends(() => nobody.name.Set("x"), "the view of nothing");
+        Test.Require(!k.maybe_hero.TryGetValue(out nobody), "an empty optional");
+        Ends(() => _ = nobody.id, "the view of nothing");
+        Ends(() => _ = k.maybe.Value, "no value");
+        Ends(() => _ = k.maybe_hero.Value, "no value");
+        Test.Throws<ArgumentNullException>(() => k.title.Set((string)null), "no string");
+        Test.Require(k.scores.Count == 2 && k.quests.Count == 1, "nothing changed");
+    }
+    static void Outside(Action action, string what) => Test.Throws<ArgumentOutOfRangeException>(action, what);
+
+    static void Shared() {
+        Test.Doing = "one message with C++";
+        // C++ has made it.
+        var peer = new Peer();
+        var mine = XBuffer<Kitchen>.Attach(peer.Address);
+        var second = XBuffer<Kitchen>.Attach(peer.Address);
+        mine.Root.lines.Add(Long);
+        peer.Make(new[] { new Change { op = 32, length = 3 }, new Change { op = 0, v = 11 } }, "abc"u8);
+        var k = mine.Root;
+        Test.Require(k.lines.Count == 2 && k.lines[1].ToString() == "abc" && k.i32 == 11, "what C++ has changed");
+        peer.Make(new[] { new Change { op = 14, v = 5 } }, default);
+        Test.Require(k.scores[0] == 5 && second.Root.scores[0] == 5, "a change of C++ ends no view that it does not have to");
+        Test.Require(Ops.Digest(k) == peer.Digest, "C++ reads the same");
+        _ = peer.Borrow();
+        Ends(() => _ = k.i32, "a call for the whole message in C++");
+        second.Dispose();
+        k = mine.Root;
+        k.i32 = 12;
+        Test.Require(peer.Borrow().SequenceEqual(mine.Borrow()), "one message");
+        k = mine.Root;
+        peer.Dispose();
+        Ends(() => _ = k.i32, "a view after C++ has given the message back");
+        Test.Throws<ObjectDisposedException>(() => _ = mine.Root, "a buffer after C++ has given the message back");
+        Test.Throws<ObjectDisposedException>(() => mine.Borrow(), "a buffer after C++ has given the message back");
+        mine.Dispose();
+
+        // C# has made it, and C# or C++ gets its address.
+        var owner = new XBuffer<Kitchen>();
+        var attached = XBuffer<Kitchen>.Attach(owner.Address);
+        using var cpp = Peer.From(owner.Address);
+        cpp.Make(new[] { new Change { op = 13, v = 4, length = 2 } }, "Al"u8);
+        Test.Require(owner.Root.hero.name.ToString() == "Al" && attached.Root.hero.id == 4, "what C++ has changed");
+        attached.Dispose();
+        Test.Require(owner.Root.hero.id == 4, "only the attached object has ended");
+        attached = XBuffer<Kitchen>.Attach(owner.Address);
+        nint address = owner.Address;
+        owner.Dispose();
+        Test.Throws<ObjectDisposedException>(() => _ = attached.Root, "after the owner was disposed");
+        Test.Require(Peer.From(address) == null, "C++ does not take it either");
+        attached.Dispose();
+
+        using var tick = new XBuffer<Tick>();
+        Fails(XError.WrongType, () => XBuffer<Kitchen>.Attach(tick.Address), "another message");
+        Test.Require(Peer.From(tick.Address) == null, "another message in C++");
+        Test.Throws<ArgumentNullException>(() => XBuffer<Kitchen>.Attach(0), "no address");
     }
 
-    // Development builds: an element that is gone, or that its container has moved, inside the same Edit.
-    static void EndedInside() {
-        Test.Doing = "views that end inside an Edit";
-        bool before = XChecks.Enabled;
+    // Rule 2, with checks: an element that is gone, or that its container has moved.
+    static void EndedElements() {
+        Test.Doing = "elements that end";
         XChecks.Enabled = true;
         using var buffer = new XBuffer<Kitchen>();
-        XChecks.Enabled = before;
-        buffer.Edit(k => {
-            for (uint i = 0; i < 20; ++i) k.heroes.Add().id = i;
-            var third = k.heroes[3];
-            var tenth = k.heroes[10];
-            var heroes = k.heroes;
-            k.heroes.RemoveAt(10);
-            Test.Require(third.id == 3 && heroes.Count == 19, "an element in front of it, and the list itself");
-            Test.Throws<InvalidOperationException>(() => _ = tenth.id, "a removed element");
-            third.name.Set(Long);
-            Test.Require(k.i32 == -5 && third.name.ToString() == Long, "a string that grows moves nothing");
-            var name = third.name;
-            k.heroes.Insert(0);
-            Test.Throws<InvalidOperationException>(() => _ = third.id, "an element that has moved");
-            Test.Throws<InvalidOperationException>(() => name.Set("x"), "a field of an element that has moved");
-            third = k.heroes[4];
-            Test.Require(third.name.ToString() == Long, "taken again");
-            k.heroes.Reserve(1000);
-            Test.Throws<InvalidOperationException>(() => _ = third.id, "a list that moved into a larger block");
-            third = k.heroes[4];
-            k.heroes.Clear();
-            Test.Throws<InvalidOperationException>(() => _ = third.id, "an element of a cleared list");
+        var k = buffer.Root;
+        k.heroes.Reserve(30);
+        for (uint i = 0; i < 20; ++i) k.heroes.Add().id = i;
+        var third = k.heroes[3];
+        var tenth = k.heroes[10];
+        var heroes = k.heroes;
+        k.heroes.RemoveAt(10);
+        Test.Require(third.id == 3 && heroes.Count == 19, "an element in front of it, and the list itself");
+        Ends(() => _ = tenth.id, "a removed element");
+        third.name.Set(Long);
+        Test.Require(k.i32 == -5 && third.name.ToString() == Long, "a string that grows moves nothing");
+        var name = third.name;
+        k.heroes.Add().id = 5;
+        Test.Require(third.id == 3, "a new one behind it");
+        k.heroes.Insert(0);
+        Ends(() => _ = third.id, "an element that has moved");
+        Ends(() => name.Set("x"), "a field of an element that has moved");
+        third = k.heroes[4];
+        Test.Require(third.name.ToString() == Long, "taken again");
+        k.heroes.Reserve(1000);
+        Ends(() => _ = third.id, "a list that moved into a larger block");
+        third = k.heroes[4];
+        k.heroes.Clear();
+        Ends(() => _ = third.id, "an element of a cleared list");
 
-            // Lists in lists: what lies below goes as well.
-            var row = k.grid.Add();
-            row.Add(1);
-            Test.Require(row.Count == 1, "the list that was added to");
-            k.grid.RemoveAt(0);
-            Test.Throws<InvalidOperationException>(() => row.Add(2), "a removed list");
-            var held = k.maybe_hero.Emplace();
-            held.id = 5;
-            k.maybe_hero.Reset();
-            Test.Throws<InvalidOperationException>(() => held.name.Set("x"), "a field of an optional that has no value any more");
+        // Lists in lists: what lies below goes as well.
+        var row = k.grid.Add();
+        row.Add(1);
+        Test.Require(row.Count == 1, "the list that was added to");
+        k.grid.RemoveAt(0);
+        Ends(() => row.Add(2), "a removed list");
+        var held = k.maybe_hero.Emplace();
+        held.id = 5;
+        k.maybe_hero.Reset();
+        Ends(() => held.name.Set("x"), "a field of an optional that has no value any more");
 
-            // A new key ends the views of all entries.
-            for (uint i = 0; i < 8; ++i) k.by_id.GetOrAdd(i * 2).id = i;
-            var entry = k.by_id[8];
-            Test.Require(k.by_id.GetOrAdd(8).id == 4 && entry.id == 4, "a key that was there");
-            k.by_id.GetOrAdd(1);
-            Test.Throws<InvalidOperationException>(() => _ = entry.id, "an entry beside a new one");
-            entry = k.by_id[8];
-            Test.Require(!k.by_id.Remove(3) && entry.id == 4, "a key that was not there");
-            k.by_id.Remove(2);
-            Test.Throws<InvalidOperationException>(() => _ = entry.id, "an entry beside a removed one");
-        });
+        // Values that stay end when their own key goes or the map has to grow.
+        k.by_id.Reserve(20);
+        for (uint i = 0; i < 8; ++i) k.by_id.GetOrAdd(i * 2).id = i;
+        var entry = k.by_id[8];
+        k.by_id.GetOrAdd(1);
+        k.by_id.Remove(2);
+        Test.Require(k.by_id.GetOrAdd(8).id == 4 && entry.id == 4, "a value beside new ones and one that has gone");
+        k.by_id.Remove(8);
+        Ends(() => _ = entry.id, "a value that has gone");
+        entry = k.by_id[10];
+        k.by_id.Reserve(1000);
+        Ends(() => _ = entry.id, "a value of a map that has grown");
+        // Small ones move with every key.
+        for (short i = 0; i < 4; ++i) k.groups.GetOrAdd(i).Add(i);
+        var group = k.groups[2];
+        k.groups.GetOrAdd(-1);
+        Ends(() => _ = group.Count, "a small value beside a new key");
+
+        // Also when C++ does it.
+        using var cpp = Peer.From(buffer.Address);
+        k.lines.Add("a");
+        k.lines.Add("b");
+        var line = k.lines[1];
+        cpp.Make(new[] { new Change { op = 35, i = 0 } }, default);
+        Ends(() => _ = line.Length, "an element that C++ has removed");
+        Test.Require(k.lines[0].ToString() == "b" && k.i32 == -5, "the other views");
+    }
+
+    // While nobody changes it, any number of threads read a message, C# through Root as well.
+    static void Readers() {
+        foreach (bool checks in new[] { false, true }) {
+            Test.Doing = "threads that read";
+            XChecks.Enabled = checks;
+            using var buffer = new XBuffer<Kitchen>();
+            for (int i = 0; i < 200; ++i) {
+                buffer.Root.lines.Add(Long + i);
+                buffer.Root.stats.Set("key" + i, i);
+            }
+            _ = buffer.Borrow();
+            ulong expected = Ops.Digest(buffer.Root);
+            _ = buffer.Borrow();
+            int wrong = 0;
+            var threads = new Thread[4];
+            for (int n = 0; n < threads.Length; ++n) {
+                (threads[n] = new Thread(() => {
+                    for (int i = 0; i < 200; ++i) {
+                        if (Ops.Digest(buffer.Root) != expected || buffer.Root.stats["key77"] != 77) Interlocked.Increment(ref wrong);
+                    }
+                })).Start();
+            }
+            foreach (var thread in threads) thread.Join();
+            Test.Require(wrong == 0, "what they read");
+        }
     }
 
     static void Receiving() {
         Test.Doing = "receiving";
         using var source = new XBuffer<Kitchen>();
-        source.Edit(k => {
-            k.title.Set("h\u00e9llo, \u4e16");
-            k.scores.Add(1);
-        });
+        source.Root.title.Set("h\u00e9llo, \u4e16");
+        source.Root.scores.Add(1);
         var trusted = new XReceiver(XLink.Trusted, 100000);
         var untrusted = new XReceiver(XLink.Untrusted, 100000);
         using var buffer = new XBuffer<Kitchen>();
@@ -344,72 +516,35 @@ internal static class Use {
         Test.Require(buffer.Root.scores.Count == 0, "the buffer is empty until the message is there");
         message.CopyTo(room);
         Test.Require(untrusted.Commit(buffer, message.Length) == XError.Ok && buffer.Root.scores.Count == 1, "a message in place");
-        Test.Require(untrusted.Commit(buffer, message.Length) == XError.WrongType, "a second Commit");
+        Test.Require(untrusted.Commit(buffer, message.Length) == XError.Damaged, "a second Commit");
         Test.Require(untrusted.Prepare(buffer, 1 << 20, out room) == XError.OverLimit && room.Length == 0, "the limit of the receiver");
 
-        Span<byte> small = stackalloc byte[10];
-        Test.Require(!source.TryPack(small, out int bytes) && bytes == message.Length, "too little room for TryPack");
-        var enough = new byte[source.PackRoom];
-        Test.Require(source.TryPack(enough, out bytes) && enough.AsSpan(0, bytes).SequenceEqual(message), "TryPack");
+        // A frame of the size that the sender said, of which less has come; and one that is refused goes nowhere.
+        using var target = new XBuffer<Kitchen>();
+        target.Root.i32 = 8;
+        Test.Require(untrusted.Prepare(buffer, message.Length + 100, out room) == XError.Ok, "room");
+        message.CopyTo(room);
+        room[32 + 48] = 7;
+        Test.Require(untrusted.Commit(buffer, target, message.Length) == XError.Damaged && target.Root.i32 == 8, "a damaged one");
+        room[32 + 48] = 0;
+        Test.Require(untrusted.Commit(buffer, target, message.Length) == XError.Ok && target.Root.scores.Count == 1, "the repaired one");
     }
 
-    static void Deltas() {
-        Test.Doing = "deltas";
-        const int Limit = 100000;
+    // Memory for calls that take no Span.
+    static void Asynchronous() {
+        Test.Doing = "memory";
         using var source = new XBuffer<Kitchen>();
-        using var sender = new XDeltaSender<Kitchen>();
-        using var target = new XBuffer<Kitchen>();
-        var receiver = new XDeltaReceiver<Kitchen>();
-        try {
-            sender.Whole();
-            Test.Require(false, "Whole before Next");
-        } catch (XBufferException e) {
-            Test.Require(e.Error == XError.NeedWhole, "Whole before Next");
-        }
-        source.Edit(k => k.title.Set(Long));
-        var frame = sender.Next(source);
-        Test.Require(frame.IsWhole && !frame.IsEmpty, "the first frame is whole");
-        Test.Require(receiver.Apply(target, frame.Bytes, 100) == XError.OverLimit && target.Root.title.Length == 0, "the limit");
-        Test.Require(receiver.Apply(target, frame.Bytes, Limit) == XError.Ok && target.Root.title.ToString() == Long, "a whole frame");
-
-        source.Edit(k => k.u32 = 77);
-        var title = target.Root.title;
-        frame = sender.Next(source);
-        Test.Require(!frame.IsWhole && !frame.IsEmpty && frame.Bytes.Length < 30, "a small change");
-        var bytes = frame.Bytes.ToArray();
-        Test.Require(receiver.Apply(target, bytes.AsSpan(0, bytes.Length - 1), Limit) == XError.Damaged && target.Root.u32 != 77, "a part");
-        Test.Require(title.ToString() == Long, "a refused frame ends no view");
-        Test.Require(receiver.Apply(target, bytes, Limit) == XError.Ok && target.Root.u32 == 77, "the change");
-        Test.Throws<InvalidOperationException>(() => title.ToString(), "a view from before the delta");
-        Test.Require(receiver.Apply(target, bytes, Limit) == XError.NeedWhole, "the same frame again");
-
-        // Nothing new; and a receiver that joins, whose frame the others do not notice.
-        Test.Require(sender.Next(source).IsEmpty, "no change");
-        using var joined = new XBuffer<Kitchen>();
-        var second = new XDeltaReceiver<Kitchen>();
-        frame = sender.Whole();
-        Test.Require(frame.IsWhole && second.Apply(joined, frame.Bytes, Limit) == XError.Ok && joined.Root.u32 == 77, "Whole");
-        source.Edit(k => k.scores.Add(5));
-        bytes = sender.Next(source).Bytes.ToArray();
-        Test.Require(receiver.Apply(target, bytes, Limit) == XError.Ok && second.Apply(joined, bytes, Limit) == XError.Ok, "two receivers");
-        Test.Require(target.Root.scores[0] == 5 && joined.Root.scores[0] == 5, "what two receivers have");
-
-        target.Edit(k => k.u32 = 1);
-        source.Edit(k => k.u32 = 2);
-        Test.Require(receiver.Apply(target, sender.Next(source).Bytes, Limit) == XError.NeedWhole, "a buffer that was changed in between");
-        sender.Restart();
-        frame = sender.Next(source);
-        Test.Require(frame.IsWhole && receiver.Apply(target, frame.Bytes, Limit) == XError.Ok && target.Root.u32 == 2, "after Restart");
-        source.Edit(k => {
-            try {
-                sender.Next(source);
-                Test.Require(false, "Next inside an Edit");
-            } catch (XBufferException e) {
-                Test.Require(e.Error == XError.Busy, "Next inside an Edit");
-            }
-        });
-        sender.Dispose();
-        Test.Throws<ObjectDisposedException>(() => sender.Next(source), "a sender that is disposed");
+        source.Root.lines.Add(Long);
+        ReadOnlyMemory<byte> sent = source.BorrowMemory();
+        var receiver = new XReceiver(XLink.Trusted, 100000);
+        using var buffer = new XBuffer<Kitchen>();
+        Test.Require(receiver.PrepareMemory(buffer, sent.Length, out Memory<byte> room) == XError.Ok, "room");
+        sent.CopyTo(room);
+        using (var pinned = room.Pin()) Test.Require(!pinned.Equals(default), "it can be pinned");
+        Test.Require(receiver.Commit(buffer, sent.Length) == XError.Ok && buffer.Root.lines[0].ToString() == Long, "a message");
+        Ends(() => _ = room.Span.Length, "after Commit");
+        _ = source.Borrow();
+        Ends(() => _ = sent.Span.Length, "after the next Borrow");
     }
 
     static void Handshake() {
@@ -428,7 +563,6 @@ internal static class Use {
 
     static void Leaks() {
         Test.Doing = "a buffer that was not disposed";
-        bool before = XChecks.Enabled;
         XChecks.Enabled = true;
         var report = XChecks.Report;
         string leaked = null;
@@ -439,7 +573,6 @@ internal static class Use {
             GC.WaitForPendingFinalizers();
         }
         XChecks.Report = report;
-        XChecks.Enabled = before;
         Test.Require(leaked != null && leaked.Contains("Tick"), "it is not reported");
     }
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -453,24 +586,21 @@ internal static class Use {
         for (int op = 0; op < changes.Length; ++op)
             changes[op] = new Change { op = op == 45 || op == 49 ? 0 : op, i = op * 7, j = op % 24, v = op * 31, length = op % 20 };
         using var source = new XBuffer<Kitchen>();
-        Ops.Edit(source, changes, changes.Length, texts);
+        Ops.Make(source, changes, texts);
         var message = source.Pack().ToArray();
         using var buffer = new XBuffer<Kitchen>();
         var receiver = new XReceiver(XLink.Untrusted, 1 << 20);
-        using var sender = new XDeltaSender<Kitchen>();
-        using var follower = new XBuffer<Kitchen>();
-        var deltas = new XDeltaReceiver<Kitchen>();
         long total = 0;
         for (int round = 0; round < 3; ++round) {   // the first ones make types and compile
             long start = GC.GetAllocatedBytesForCurrentThread();
             for (int n = 0; n < 20; ++n) {
-                Test.Require(receiver.Prepare(buffer, message.Length, out var room) == XError.Ok, "room");
+                Test.Require(receiver.PrepareMemory(buffer, message.Length, out var room) == XError.Ok, "room");
                 message.CopyTo(room);
                 Test.Require(receiver.Commit(buffer, message.Length) == XError.Ok, "a message");
                 Ops.Digest(buffer.Root);
-                Ops.Edit(buffer, changes, changes.Length, texts);
-                total += buffer.Borrow().Length + buffer.Pack().Length;
-                Test.Require(deltas.Apply(follower, sender.Next(buffer).Bytes, 1 << 20) == XError.Ok, "a delta");
+                Ops.Make(buffer, changes, texts);
+                Test.Require(buffer.Root.stats.ContainsKey("a key") || buffer.Root.stats.GetOrAdd("a key") == 0, "a C# string as key");
+                total += buffer.BorrowMemory().Length + buffer.Pack().Length;
             }
             total = GC.GetAllocatedBytesForCurrentThread() - start;
         }
@@ -487,6 +617,6 @@ internal static class Use {
             Test.Require(mine?.ToLowerInvariant() == cpp?.Replace("_", ""), number + " is " + cpp + " in C++ and " + mine + " in C#");
             if (cpp != null) ++named;
         }
-        Test.Require(named == Enum.GetValues(typeof(XError)).Length - 1, "the names");
+        Test.Require(named == Enum.GetValues(typeof(XError)).Length - 2, "the names");
     }
 }

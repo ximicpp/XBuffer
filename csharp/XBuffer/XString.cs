@@ -4,33 +4,33 @@ using System.Runtime.CompilerServices;
 using System.Text;
 
 namespace XBufferNet {
-    // XString: UTF-8 text in the buffer.
+    // XString: UTF-8 text in the message.
     public readonly unsafe struct XString : IXView<XString> {
         readonly XCtl* c;
         readonly byte* p;
         readonly uint v;
         [MethodImpl(XT.Inline)]
-        public XString(XCtl* c, byte* place, uint version) { this.c = c; p = place; v = version; }
+        public XString(XCtl* c, byte* place, uint number) { this.c = c; p = place; v = number; }
         [MethodImpl(XT.Inline)]
-        XString IXView<XString>.At(XCtl* c, byte* place, uint version) => new XString(c, place, version);
-        int IXView<XString>.Stride { [MethodImpl(XT.Inline)] get => sizeof(XHead); }
-        int IXView<XString>.Align { [MethodImpl(XT.Inline)] get => 4; }
-        XTypeRef IXView<XString>.Type => XT.String;
+        static XString IXView<XString>.At(XCtl* c, byte* place, uint number) => new XString(c, place, number);
+        static int IXView<XString>.Stride => sizeof(XHandle);
+        static int IXView<XString>.Align => 4;
+        static XTypeRef IXView<XString>.Type => XT.String;
 
-        // The bytes in the buffer: valid until the buffer changes. No allocation.
-        public ReadOnlySpan<byte> Utf8 { [MethodImpl(XT.Inline)] get => XHead.Text(XCtl.Read(c, p, v)); }
+        byte* Handle { [MethodImpl(XT.Inline)] get => XCtl.At(c, p, v, sizeof(XHandle)); }
+
+        // The bytes in the message: valid until the text changes, or the view ends. No allocation.
+        public ReadOnlySpan<byte> Utf8 { [MethodImpl(XT.Inline)] get => XCtl.Text(c, Handle); }
         public int Length => Utf8.Length;   // in bytes
         // Allocates the string.
         public override string ToString() => Encoding.UTF8.GetString(Utf8);
 
-        // The text can be a part of this buffer, also of this string.
+        // The text can be a part of this message, also of this string.
         public void Set(ReadOnlySpan<byte> utf8) {
-            byte* head = XCtl.Write(c, p, v);
-            fixed (byte* t = utf8) Native.xc_set_text(c, head, t, (uint)utf8.Length);
+            fixed (byte* t = utf8) Native.xc_set_text(c, Handle, t, (uint)utf8.Length);
         }
         public void Append(ReadOnlySpan<byte> utf8) {
-            byte* head = XCtl.Write(c, p, v);
-            fixed (byte* t = utf8) Native.xc_append_text(c, head, t, (uint)utf8.Length);
+            fixed (byte* t = utf8) Native.xc_append_text(c, Handle, t, (uint)utf8.Length);
         }
         public void Set(string text) {
             using var utf8 = new XUtf8(text, stackalloc byte[XUtf8.OnStack]);
@@ -40,7 +40,7 @@ namespace XBufferNet {
             using var utf8 = new XUtf8(text, stackalloc byte[XUtf8.OnStack]);
             Append(utf8.Bytes);
         }
-        public void Clear() => Native.xc_clear_text(c, XCtl.Write(c, p, v));
+        public void Clear() => Native.xc_clear_elements(c, XT.String.P, Handle);
     }
 
     // The key of a map: it can be read, not changed.
@@ -48,8 +48,9 @@ namespace XBufferNet {
         readonly XCtl* c;
         readonly byte* p;
         readonly uint v;
-        internal XKeyString(XCtl* c, byte* place, uint version) { this.c = c; p = place; v = version; }
-        public ReadOnlySpan<byte> Utf8 { [MethodImpl(XT.Inline)] get => XHead.Text(XCtl.Read(c, p, v)); }
+        [MethodImpl(XT.Inline)]
+        internal XKeyString(XCtl* c, byte* place, uint number) { this.c = c; p = place; v = number; }
+        public ReadOnlySpan<byte> Utf8 { [MethodImpl(XT.Inline)] get => XCtl.Text(c, XCtl.At(c, p, v, sizeof(XHandle))); }
         public int Length => Utf8.Length;
         public override string ToString() => Encoding.UTF8.GetString(Utf8);
     }
@@ -60,7 +61,7 @@ namespace XBufferNet {
         byte[] rented;
         internal ReadOnlySpan<byte> Bytes;
         internal XUtf8(string text, Span<byte> stack) {
-            if (text == null) throw new ArgumentNullException(nameof(text));
+            ArgumentNullException.ThrowIfNull(text);
             rented = null;
             if (text.Length > OnStack / 3) stack = rented = ArrayPool<byte>.Shared.Rent(Encoding.UTF8.GetMaxByteCount(text.Length));
             Bytes = stack.Slice(0, Encoding.UTF8.GetBytes(text.AsSpan(), stack));
