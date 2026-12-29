@@ -279,6 +279,7 @@ XBUFFER_INLINE bool provide(Space& space, std::uint32_t bytes) noexcept {
         if (space.pieces != nullptr) [[unlikely]] {
             give_back_pieces(space);
         }
+        open(space.windows.first, space.room);
         return true;
     }
     const std::uint32_t wanted = with_room(bytes);
@@ -457,7 +458,7 @@ XBUFFER_NOINLINE XErrc prepare_to_borrow(Space& space, For whom) noexcept {
 XBUFFER_INLINE XWire borrow(Space& space, For whom) noexcept {
     XErrc result = XErrc::ok;
     const std::uint32_t used = space.end;
-    if (space.pieces != nullptr || !has_memory(space) || used > space.limit || (space.careful & (IS_HELD | IS_TOLD | FOLLOWS)) != 0 ||
+    if (XBUFFER_POISON != 0 || space.pieces != nullptr || !has_memory(space) || used > space.limit || (space.careful & (IS_HELD | IS_TOLD | FOLLOWS)) != 0 ||
         is_untidy(used, space.dead) || drops_so_far(space) != space.drops_seen) [[unlikely]] {
         result = prepare_to_borrow(space, whom);
         if (result != XErrc::ok && result != XErrc::over_limit) {
@@ -551,7 +552,7 @@ XBUFFER_NOINLINE XErrc load(Space& space, XBytes message, std::size_t limit, Ins
     if (is_held(space)) {
         return XErrc::busy;
     }
-    if ((XBUFFER_DEBUG != 0 || space.ledger != nullptr) && address_of(message.data()) - address_of(space.windows.first) < space.room) {
+    if ((XBUFFER_DEBUG != 0 || space.ledger != nullptr) && is_inside(space, message.data(), 1)) {
         fail("load() gets bytes that lie in the buffer that it loads them into");
     }
     if (const XErrc error = inspect(message, limit); error != XErrc::ok) {

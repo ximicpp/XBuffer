@@ -148,7 +148,7 @@ XBUFFER_INLINE std::byte* pack_slot(const std::byte* from, std::byte* to, std::b
         return pack_text(source, to, out, target);
     } else if constexpr (CONTENTS.kind == Kind::vector) {
         constexpr bool BELOW = CONTENTS.element->slot_count + CONTENTS.element->flag_count != 0;
-        if constexpr (!BELOW && TABLE.message != nullptr) {   // the lists of a short message are mostly in its root: there a call counts
+        if constexpr (!BELOW && TABLE.fingerprint != 0) {   // a root: the lists of a short message are mostly in its root: there a call counts
             return pack_list(source, to, out, target, CONTENTS.stride);
         }
         std::byte* const end = pack_any_list(source, to, out, target, CONTENTS.stride);
