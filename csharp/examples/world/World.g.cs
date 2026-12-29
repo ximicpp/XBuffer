@@ -6,73 +6,67 @@ using XBufferNet;
 
 namespace Game {
     public readonly unsafe struct WorldView : IXView<WorldView>, IXMessage {
-        public ulong tick { [MethodImpl(XT.Inline)] get => *(ulong*)(__r + 0); [MethodImpl(XT.Inline)] set => *(ulong*)(__w + 0) = value; }
+        public ref ulong tick { [MethodImpl(XT.Inline)] get => ref *(ulong*)XCtl.At(__c, __p + 0, __v, 8); }
         public XVectorOf<Unit> units { [MethodImpl(XT.Inline)] get => new XVectorOf<Unit>(__c, __p + 8, __v); }
         readonly XCtl* __c;
         readonly byte* __p;
         readonly uint __v;
-        byte* __r { [MethodImpl(XT.Inline)] get => XCtl.Read(__c, __p, __v); }
-        byte* __w { [MethodImpl(XT.Inline)] get => XCtl.Write(__c, __p, __v); }
         [MethodImpl(XT.Inline)]
-        public WorldView(XCtl* c, byte* place, uint version) { __c = c; __p = place; __v = version; }
+        public WorldView(XCtl* c, byte* place, uint number) { __c = c; __p = place; __v = number; }
         [MethodImpl(XT.Inline)]
-        WorldView IXView<WorldView>.At(XCtl* c, byte* place, uint version) => new WorldView(c, place, version);
-        int IXView<WorldView>.Stride { [MethodImpl(XT.Inline)] get => 40; }
-        int IXView<WorldView>.Align { [MethodImpl(XT.Inline)] get => 8; }
-        XTypeRef IXView<WorldView>.Type => __Types.__WorldView;
-        string IXMessage.Name => "game.WorldView";
-        ulong IXMessage.Fingerprint => 0x77a2fd2ec50d12fc;
-        bool IXMessage.ToPlayers => true;
+        static WorldView IXView<WorldView>.At(XCtl* c, byte* place, uint number) => new WorldView(c, place, number);
+        static int IXView<WorldView>.Stride => 32;
+        static int IXView<WorldView>.Align => 8;
+        static XTypeRef IXView<WorldView>.Type => __Types.__WorldView;
+        static string IXMessage.Name => "game.WorldView";
+        static ulong IXMessage.Fingerprint => 0xb64acbccc0864e2b;
+        static bool IXMessage.ToPlayers => true;
     }
     public readonly unsafe struct Unit : IXView<Unit> {
-        public uint id { [MethodImpl(XT.Inline)] get => *(uint*)(__r + 0); [MethodImpl(XT.Inline)] set => *(uint*)(__w + 0) = value; }
-        public uint owner { [MethodImpl(XT.Inline)] get => *(uint*)(__r + 4); [MethodImpl(XT.Inline)] set => *(uint*)(__w + 4) = value; }
-        public int x { [MethodImpl(XT.Inline)] get => *(int*)(__r + 8); [MethodImpl(XT.Inline)] set => *(int*)(__w + 8) = value; }
-        public int y { [MethodImpl(XT.Inline)] get => *(int*)(__r + 12); [MethodImpl(XT.Inline)] set => *(int*)(__w + 12) = value; }
-        public int hp { [MethodImpl(XT.Inline)] get => *(int*)(__r + 16); [MethodImpl(XT.Inline)] set => *(int*)(__w + 16) = value; }
+        public ref uint id { [MethodImpl(XT.Inline)] get => ref *(uint*)XCtl.At(__c, __p + 0, __v, 4); }
+        public ref uint owner { [MethodImpl(XT.Inline)] get => ref *(uint*)XCtl.At(__c, __p + 4, __v, 4); }
+        public ref int x { [MethodImpl(XT.Inline)] get => ref *(int*)XCtl.At(__c, __p + 8, __v, 4); }
+        public ref int y { [MethodImpl(XT.Inline)] get => ref *(int*)XCtl.At(__c, __p + 12, __v, 4); }
+        public ref int hp { [MethodImpl(XT.Inline)] get => ref *(int*)XCtl.At(__c, __p + 16, __v, 4); }
         public XString name { [MethodImpl(XT.Inline)] get => new XString(__c, __p + 20, __v); }
         readonly XCtl* __c;
         readonly byte* __p;
         readonly uint __v;
-        byte* __r { [MethodImpl(XT.Inline)] get => XCtl.Read(__c, __p, __v); }
-        byte* __w { [MethodImpl(XT.Inline)] get => XCtl.Write(__c, __p, __v); }
         [MethodImpl(XT.Inline)]
-        public Unit(XCtl* c, byte* place, uint version) { __c = c; __p = place; __v = version; }
+        public Unit(XCtl* c, byte* place, uint number) { __c = c; __p = place; __v = number; }
         [MethodImpl(XT.Inline)]
-        Unit IXView<Unit>.At(XCtl* c, byte* place, uint version) => new Unit(c, place, version);
-        int IXView<Unit>.Stride { [MethodImpl(XT.Inline)] get => 40; }
-        int IXView<Unit>.Align { [MethodImpl(XT.Inline)] get => 4; }
-        XTypeRef IXView<Unit>.Type => __Types.__Unit;
+        static Unit IXView<Unit>.At(XCtl* c, byte* place, uint number) => new Unit(c, place, number);
+        static int IXView<Unit>.Stride => 36;
+        static int IXView<Unit>.Align => 4;
+        static XTypeRef IXView<Unit>.Type => __Types.__Unit;
     }
     public readonly unsafe struct MoveOrder : IXView<MoveOrder>, IXMessage {
-        public ulong player_id { [MethodImpl(XT.Inline)] get => *(ulong*)(__r + 0); [MethodImpl(XT.Inline)] set => *(ulong*)(__w + 0) = value; }
-        public uint unit_id { [MethodImpl(XT.Inline)] get => *(uint*)(__r + 8); [MethodImpl(XT.Inline)] set => *(uint*)(__w + 8) = value; }
+        public ref ulong player_id { [MethodImpl(XT.Inline)] get => ref *(ulong*)XCtl.At(__c, __p + 0, __v, 8); }
+        public ref uint unit_id { [MethodImpl(XT.Inline)] get => ref *(uint*)XCtl.At(__c, __p + 8, __v, 4); }
         public XVector<int> waypoints { [MethodImpl(XT.Inline)] get => new XVector<int>(__c, __p + 12, __v); }
         readonly XCtl* __c;
         readonly byte* __p;
         readonly uint __v;
-        byte* __r { [MethodImpl(XT.Inline)] get => XCtl.Read(__c, __p, __v); }
-        byte* __w { [MethodImpl(XT.Inline)] get => XCtl.Write(__c, __p, __v); }
         [MethodImpl(XT.Inline)]
-        public MoveOrder(XCtl* c, byte* place, uint version) { __c = c; __p = place; __v = version; }
+        public MoveOrder(XCtl* c, byte* place, uint number) { __c = c; __p = place; __v = number; }
         [MethodImpl(XT.Inline)]
-        MoveOrder IXView<MoveOrder>.At(XCtl* c, byte* place, uint version) => new MoveOrder(c, place, version);
-        int IXView<MoveOrder>.Stride { [MethodImpl(XT.Inline)] get => 40; }
-        int IXView<MoveOrder>.Align { [MethodImpl(XT.Inline)] get => 8; }
-        XTypeRef IXView<MoveOrder>.Type => __Types.__MoveOrder;
-        string IXMessage.Name => "game.MoveOrder";
-        ulong IXMessage.Fingerprint => 0x940c259bad528c25;
-        bool IXMessage.ToPlayers => true;
+        static MoveOrder IXView<MoveOrder>.At(XCtl* c, byte* place, uint number) => new MoveOrder(c, place, number);
+        static int IXView<MoveOrder>.Stride => 32;
+        static int IXView<MoveOrder>.Align => 8;
+        static XTypeRef IXView<MoveOrder>.Type => __Types.__MoveOrder;
+        static string IXMessage.Name => "game.MoveOrder";
+        static ulong IXMessage.Fingerprint => 0xdc334216f4a04718;
+        static bool IXMessage.ToPlayers => true;
     }
     // What the native library has to know of these types.
     static unsafe class __Types {
         static readonly (int, byte)[] __Unit_start = { (16, 100) };
-        internal static readonly XTypeRef __Unit = XT.Record(40, 4, __Unit_start, default, ("id", 0, XT.U32),
+        internal static readonly XTypeRef __Unit = XT.Record(36, 4, __Unit_start, default, ("id", 0, XT.U32),
             ("owner", 4, XT.U32), ("x", 8, XT.I32), ("y", 12, XT.I32), ("hp", 16, XT.I32), ("name", 20, XT.String),
-            ("spare", 32, XT.Spare(8)));
-        internal static readonly XTypeRef __WorldView = XT.Record(40, 8, null, default, ("tick", 0, XT.U64),
-            ("units", 8, XT.Vector(__Unit)), ("spare", 20, XT.Spare(20)));
-        internal static readonly XTypeRef __MoveOrder = XT.Record(40, 8, null, default, ("player_id", 0, XT.U64),
-            ("unit_id", 8, XT.U32), ("waypoints", 12, XT.Vector(XT.I32)), ("spare", 24, XT.Spare(16)));
+            ("spare", 28, XT.Spare(8)));
+        internal static readonly XTypeRef __WorldView = XT.Record(32, 8, null, default, ("tick", 0, XT.U64),
+            ("units", 8, XT.Vector(__Unit)), ("spare", 16, XT.Spare(16)));
+        internal static readonly XTypeRef __MoveOrder = XT.Record(32, 8, null, default, ("player_id", 0, XT.U64),
+            ("unit_id", 8, XT.U32), ("waypoints", 12, XT.Vector(XT.I32)), ("spare", 20, XT.Spare(12)));
     }
 }

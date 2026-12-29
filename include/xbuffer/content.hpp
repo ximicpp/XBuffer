@@ -274,7 +274,7 @@ XBUFFER_NOINLINE std::byte* grow_map(Space& space, Handle& map, const Contents& 
         const std::size_t size = map.size;
         const Parts before = parts_of(space.windows, map, shape);
         const Extent block = extent_of(space.windows, map, contents);
-        will_end(space, before.keys, static_cast<std::size_t>(bytes_for(contents, size, false)));
+        will_end(space, at(space.windows, block.offset), block.bytes);
         std::memcpy(content, before.keys, size * shape.key);
         std::byte* to = content + shape.values(wanted, true);
         if (before.places == nullptr) {

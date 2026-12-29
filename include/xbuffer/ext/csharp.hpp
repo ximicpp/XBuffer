@@ -150,9 +150,7 @@ struct Type {
 
     // For C#.
     bool in_use = false;                        // not only a version before
-    bool is_view = false;                       // read in place; the others are C# values
-    bool in_value = false;                      // an array in a value or in a list: a struct of its own
-    bool has_optional = false;                  // a C# value that needs a clean-up when it is stored
+    bool is_view = false;                       // else it is a C# value, which lies in memory as in C++
     bool has_table = false;
     std::string name;
 };
@@ -320,7 +318,7 @@ public:
             if (!type->in_use) {
                 continue;
             }
-            if (type->kind == Kind::array && type->in_value) {
+            if (type->kind == Kind::array && !type->is_view) {
                 write_array(*type);
             } else if (type->declared) {
                 type->kind != Kind::record ? write_enum(*type) : type->is_view ? write_view(*type) : write_value(*type);
@@ -373,20 +371,17 @@ private:
         for (Type* const inner : {type.element, type.value}) {
             if (inner != nullptr) {
                 use(*inner);
-                inner->in_value = true;
-                type.has_optional |= inner->has_optional;
             }
         }
+        // C# does not copy records with padding as values: the padding of a copy can hold anything.
+        std::uint32_t padding = type.size;
         type.is_view = type.message != nullptr;
-        type.has_optional |= type.kind == Kind::optional;
         for (const Field& field : type.fields) {
             use(*field.type);
             type.is_view |= field.type->is_view;
-            type.has_optional |= field.type->has_optional;
+            padding -= field.type->size;
         }
-        for (const Field& field : type.fields) {
-            field.type->in_value |= !type.is_view;
-        }
+        type.is_view |= type.kind == Kind::record && padding != 0;
         switch (type.kind) {
         case Kind::string:
             type.is_view = true;
@@ -404,8 +399,8 @@ private:
             break;
         }
         case Kind::optional:
-            type.is_view = type.element->is_view;
-            type.name = (type.is_view ? "XOptionalOf<" : "XOptional<") + type.element->name + ">";
+            type.is_view = true;
+            type.name = (type.element->is_view ? "XOptionalOf<" : "XOptional<") + type.element->name + ">";
             break;
         case Kind::array:
             type.is_view = type.element->is_view;
@@ -437,7 +432,7 @@ private:
         }
         if (type.declared && !is_identifier(joined(type.name))) {
             problem(type.cpp, "C# needs a name for this type: XBUFFER_CSHARP_NAME(type, \"Name\")");
-        } else if (type.declared || (type.kind == Kind::array && type.in_value)) {
+        } else if (type.declared || (type.kind == Kind::array && !type.is_view)) {
             const auto [first, added] = mNames.emplace(type.name, &type);
             if (!added) {
                 problem(type.cpp, "it would have the C# name of " + first->second->cpp + ", " + type.name +
@@ -446,15 +441,12 @@ private:
         }
     }
     void examine_use(const std::string& where, const Type& type) {
-        if (type.kind == Kind::map && type.element->kind == Kind::record) {
-            problem(where, "a key is an integer, an enum or an XString in C#, not a record (" + type.element->cpp + ")");
-        }
         for (const Type* const inner : {type.element, type.value}) {
             if (inner != nullptr) {
                 examine_use(where, *inner);
                 if (inner->kind == Kind::array && inner->is_view) {
-                    problem(where, "C# has no arrays of strings or containers inside another container; put the array into a "
-                                   "record");
+                    problem(where, "C# has no arrays of strings, containers or optionals inside another container; put the array "
+                                   "into a record");
                 }
             }
         }
@@ -491,7 +483,7 @@ private:
         line(1, "}");
     }
 
-    // A record without containers: a C# value that lies in memory as in C++.
+    // A record without containers, optionals and padding.
     void write_value(const Type& type) {
         line(1, "public unsafe struct " + type.name + " : IXValue {");
         bool has_default = false;
@@ -510,30 +502,17 @@ private:
         line(2, "XTypeRef IXValue.Type => __Types." + table_name(type) + ";");
         line(1, "}");
     }
+    // C# indexes it, loops over it and makes a Span of it like an array.
     void write_array(const Type& type) {
-        const std::string& element = type.element->name;
-        const bool numbers = !type.element->number.empty() && element != "XBool" && !type.element->declared;
-        line(1, "public unsafe struct " + type.name + " : IXValue {");
-        if (numbers) {
-            line(2, "fixed " + element + " __e[" + number(type.count) + "];");
-        } else {
-            std::vector<std::string> fields;
-            for (std::uint32_t i = 0; i != type.count; ++i) {
-                fields.push_back("__e" + number(i));
-            }
-            list(2, element, fields, ";");
-        }
-        const std::string pointer = "fixed (" + element + "* e = " + (numbers ? "__e" : "&__e0") + ") ";
-        line(2, "public int Length => " + number(type.count) + ";");
-        line(2, "public " + element + " this[int index] {");
-        line(3, "get { XT.CheckIndex(index, Length); " + pointer + "return e[index]; }");
-        line(3, "set { XT.CheckIndex(index, Length); " + pointer + "e[index] = value; }");
-        line(2, "}");
+        line(1, "[InlineArray(" + number(type.count) + ")]");
+        line(1, "public struct " + type.name + " : IXValue {");
+        line(2, type.element->name + " __e;");
+        line(2, "public readonly int Length => " + number(type.count) + ";");
         line(2, "XTypeRef IXValue.Type => __Types." + table_name(type) + ";");
         line(1, "}");
     }
 
-    // A message, or a record with containers: read and changed where it lies.
+    // A message, or a record that is no value.
     void write_view(const Type& type) {
         const std::string& name = type.name;
         const std::string view = "IXView<" + name + ">";
@@ -544,22 +523,20 @@ private:
         line(2, "readonly XCtl* __c;");
         line(2, "readonly byte* __p;");
         line(2, "readonly uint __v;");
-        line(2, "byte* __r { [MethodImpl(XT.Inline)] get => XCtl.Read(__c, __p, __v); }");
-        line(2, "byte* __w { [MethodImpl(XT.Inline)] get => XCtl.Write(__c, __p, __v); }");
         line(2, "[MethodImpl(XT.Inline)]");
-        line(2, "public " + name + "(XCtl* c, byte* place, uint version) { __c = c; __p = place; __v = version; }");
+        line(2, "public " + name + "(XCtl* c, byte* place, uint number) { __c = c; __p = place; __v = number; }");
         line(2, "[MethodImpl(XT.Inline)]");
-        line(2, name + " " + view + ".At(XCtl* c, byte* place, uint version) => new " + name + "(c, place, version);");
-        line(2, "int " + view + ".Stride { [MethodImpl(XT.Inline)] get => " + number(type.size) + "; }");
-        line(2, "int " + view + ".Align { [MethodImpl(XT.Inline)] get => " + number(type.align) + "; }");
-        line(2, "XTypeRef " + view + ".Type => __Types." + table_name(type) + ";");
+        line(2, "static " + name + " " + view + ".At(XCtl* c, byte* place, uint number) => new " + name + "(c, place, number);");
+        line(2, "static int " + view + ".Stride => " + number(type.size) + ";");
+        line(2, "static int " + view + ".Align => " + number(type.align) + ";");
+        line(2, "static XTypeRef " + view + ".Type => __Types." + table_name(type) + ";");
         if (type.message != nullptr) {
             char fingerprint[24];
             std::snprintf(fingerprint, sizeof fingerprint, "0x%016llx",
                           static_cast<unsigned long long>(image::fingerprint_of(*type.message)));
-            line(2, "string IXMessage.Name => \"" + in_quotes(type.message->name) + "\";");
-            line(2, std::string("ulong IXMessage.Fingerprint => ") + fingerprint + ";");
-            line(2, std::string("bool IXMessage.ToPlayers => ") + (type.message->to_players ? "true;" : "false;"));
+            line(2, "static string IXMessage.Name => \"" + in_quotes(type.message->name) + "\";");
+            line(2, std::string("static ulong IXMessage.Fingerprint => ") + fingerprint + ";");
+            line(2, std::string("static bool IXMessage.ToPlayers => ") + (type.message->to_players ? "true;" : "false;"));
         }
         line(1, "}");
     }
@@ -573,24 +550,19 @@ private:
     }
     void write_property(const Field& field) {
         const Type& type = *field.type;
-        const std::string at = number(field.offset);
-        const std::string get = " " + escaped(field.name) + " { [MethodImpl(XT.Inline)] get => ";
-        const std::string set = "; [MethodImpl(XT.Inline)] set => ";
         if (type.kind == Kind::spare) {
             return;
         }
-        if (type.kind == Kind::array) {
-            const std::string view = (type.is_view ? "XArrayOf<" : "XArray<") + type.element->name + ">";
-            line(2, "public " + view + get + "new " + view + "(__c, __p + " + at + ", __v, " + number(type.count) + "); }");
+        const std::string get = " " + escaped(field.name) + " { [MethodImpl(XT.Inline)] get => ";
+        const std::string place = "__p + " + number(field.offset);
+        if (type.kind == Kind::array && type.is_view) {
+            const std::string view = "XArrayOf<" + type.element->name + ">";
+            line(2, "public " + view + get + "new " + view + "(__c, " + place + ", __v, " + number(type.count) + "); }");
         } else if (type.is_view) {
-            line(2, "public " + type.name + get + "new " + type.name + "(__c, __p + " + at + ", __v); }");
-        } else if (type.kind == Kind::boolean) {
-            line(2, "public bool" + get + "__r[" + at + "] != 0" + set + "__w[" + at + "] = value ? (byte)1 : (byte)0; }");
+            line(2, "public " + type.name + get + "new " + type.name + "(__c, " + place + ", __v); }");
         } else {
-            const std::string pointer = "(" + type.name + "*)";
-            line(2, "public " + type.name + get + "*" + pointer + "(__r + " + at + ")" + set +
-                        (type.has_optional ? "XT.Put(__w + " + at + ", value); }"
-                                           : "*" + pointer + "(__w + " + at + ") = value; }"));
+            line(2, "public ref " + type.name + get + "ref *(" + type.name + "*)XCtl.At(__c, " + place + ", __v, " +
+                        number(type.size) + "); }");
         }
     }
 
@@ -638,7 +610,7 @@ private:
         return table_name(type);
     }
     static bool has_own_table(const Type& type) {
-        return type.kind == Kind::record || (type.kind == Kind::array && type.in_use && type.in_value && !type.is_view);
+        return type.kind == Kind::record || (type.kind == Kind::array && type.in_use && !type.is_view);
     }
 
     // A table comes behind those that it names.

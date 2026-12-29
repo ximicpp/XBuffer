@@ -3,8 +3,7 @@
   <!-- `dotnet pack` with NativeLibraries=DIRECTORY makes the package:
        DIRECTORY/<runtime>/native has the native library of each platform. -->
   <PropertyGroup>
-    <TargetFramework>netstandard2.1</TargetFramework>
-    <LangVersion>9</LangVersion>
+    <TargetFramework>net11.0</TargetFramework>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RootNamespace>XBufferNet</RootNamespace>
     <AssemblyName>XBuffer</AssemblyName>

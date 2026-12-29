@@ -1,7 +1,8 @@
 # XBuffer in C# (experimental)
 
 .NET programs read, change and send the messages of C++ programs in place: no serialization step, no objects for the
-content, no garbage. The bytes are the C++ ones, so the server needs no change.
+content, no garbage. The bytes are the C++ ones, so the server needs no change. C# and C++ in one process can also work on
+[one message](#7-one-message-with-c).
 
 ```csharp
 static readonly XReceiver FromServer = new XReceiver(XLink.Trusted, limit: 1 << 20);
@@ -9,22 +10,22 @@ static readonly XReceiver FromServer = new XReceiver(XLink.Trusted, limit: 1 << 
 using var buffer = new XBuffer<WorldView>();                    // keep it, use it for every message
 
 if (FromServer.Load(buffer, bytes) != XError.Ok) return;        // nothing is decoded
-foreach (Unit unit in buffer.Root.units) Show(unit);
+WorldView world = buffer.Root;
+foreach (Unit unit in world.units) Show(unit);
 
-buffer.Edit(world => {                                          // the only place where the content changes
-    world.tick += 1;
-    Unit mine = world.units.Add();
-    mine.name.Set("Archer");
-});
+world.tick += 1;                                                // fields are references into the message
+world.units[3].hp -= 5;
+Unit mine = world.units.Add();
+mine.name.Set("Archer");
 socket.Send(buffer.Borrow());                                   // the message as it lies there
 ```
 
 ## 1. Install
 
 `dotnet pack csharp/XBuffer` makes the package `XBuffer`; `.github/workflows/native.yml` makes one with the native library for
-Windows x64 and x86, macOS 12+, and Linux x64 and arm64 with glibc 2.28+. The project that uses it needs
-`<AllowUnsafeBlocks>true</AllowUnsafeBlocks>`. It is built for netstandard2.1 and tested on .NET 11. For another platform build
-[csharp/native](../csharp/native) with CMake; it is tested on Android and iOS, but no .NET app has been tried there.
+Windows x64 and x86, macOS 12+, and Linux x64 and arm64 with glibc 2.28+. It needs .NET 11, and the project that uses it
+`<AllowUnsafeBlocks>true</AllowUnsafeBlocks>`. For another platform build [csharp/native](../csharp/native) with CMake; it is
+tested on Android and iOS, but no .NET app has been tried there.
 
 ## 2. Generate the C# types
 
@@ -46,44 +47,56 @@ write it reports by name.
 | C++ | C# |
 | --- | --- |
 | Integers, `float`, `double`, enums | The C# type of the same size; `char` and `std::byte` are `byte` |
-| `bool` | `bool`, or `XBool` in structs and lists |
-| Record without strings and containers | A struct: read it, change the copy, assign it back. `Item.Default` has the values that a new one has in C++ |
-| Record with strings or containers, and every root | A view: its properties read and write the buffer |
-| `XString`, `XVector`, `XMap`, `XOptional` | The same names; `XVectorOf`, `XMapOf` and `XOptionalOf` hold views, `XStringMap` and `XStringMapOf` have string keys |
-| `std::array` | `XArray<T>` or `XArrayOf<V>`; a struct of its own inside a struct |
+| `bool` | `XBool`, which converts to and from `bool` |
+| Record without strings, containers, `XOptional` and padding | A struct. `Item.Default` has the values that a new one has in C++ |
+| Any other record, and every root | A view |
+| `XString`, `XVector`, `XMap`, `XOptional` | Views of the same names; `XVectorOf`, `XMapOf` and `XOptionalOf` hold views, `XStringMap` and `XStringMapOf` have string keys |
+| `std::array` | A struct `int_x4` with an index, `Length` and a conversion to `Span<int>`; `XArrayOf<V>` if its elements are views |
 | `XSpare<N>` | Nothing; the bytes are kept |
 
 `XBUFFER_CSHARP_NAME(game::Pair<int>, "IntPair")` renames a type, which templates need. `XBUFFER_CSHARP_ENUM(Region, east, west)`
-lists enum values that the generator does not find: those outside -128 to 127, or 0 to 255 without a sign. The keys of a map
-are integers, enums or strings.
+lists enum values that the generator does not find: those outside -128 to 127, or 0 to 255 without a sign.
 
-## 3. Read
+## 3. Read and change
 
-`buffer.Root` and every string, list, map and record with containers in it is a **view**: a small value that names a place in
-the buffer. **It is valid until the buffer changes: until the next `Edit`, message or delta.** After that it throws
-`InvalidOperationException`; take it from `Root` again.
+`buffer.Root` and every string, list, map, optional and record with one of them in it is a **view**: a small value that names a
+place in the message. Pass it by value; what it changes is in the message. A field of a plain type is a `ref` to that place:
 
-- `list[i]` and `map[key]` of plain values are copies. `list.Span` is the fastest loop.
-- A string has `Utf8`, which makes no garbage, and `ToString()`. The keys of string maps can be either.
-- A `foreach` over a map comes in the order of the keys.
-- `map[key]` throws if the key is not there; `TryGetValue` asks.
+```csharp
+hero.hp = 7;  hero.pos.x += 1;  world.units[3].hp -= 5;         // all of them change the message
+hero.name.Set("Ada");  hero.price.Set(5);  hero.price.Value += 1;  hero.price.Reset();
+world.scores[2] += 1;  foreach (ref int score in world.scores) score = 0;
+world.gold.GetOrAdd(id) += 10;                                  // a new entry if there is none
+```
 
-## 4. Change
-
-`buffer.Edit(root => ...)` is the only place where the content changes, as `edit()` in C++. Take views from the root that it
-passes: those from before the `Edit` are invalid, and those from inside end with it. Put changes that belong together into one
-`Edit`: the message is tidied up once, at its end.
-
-- **When a list or map gets or loses elements, the views of its elements end**; take them from it again. `Add`, `Insert`,
-  `GetOrAdd` and `Emplace` return the new element. In a development build a view that has ended throws. Otherwise it is not
-  noticed, and reads and writes what lies there now, as a reference in C++ does.
-- `world.units[3].hp = 7` does not compile (CS1612). Write `var unit = world.units[3]; unit.hp = 7;`.
-- Write plain values of a list with `list.Set(i, value)`, or many with `Assign`, `AddRange` and `EditSpan`.
-- New elements have the values that C++ gives them, also where these are not 0.
+- `list.Span` is the fastest loop, `AddRange`, `InsertRange` and `Assign` the fastest way to write many plain values.
+- `Add`, `Insert`, `GetOrAdd` and `Emplace` return the new element of a list, map or optional of views. New elements have the
+  values that C++ gives them, also where these are not 0.
+- `map[key]` throws `KeyNotFoundException` if there is no such key; `TryGetValue` asks. A `foreach` comes in the order of the
+  keys, which can be integers, enums, strings, or records of integers and enums.
+- A string has `Utf8`, which makes no garbage, and `ToString()`. Keys can be given either way.
 - `to.CopyFrom(from)` copies the content of a view, also from another buffer.
-- `Edit(state, static (root, state) => ...)` makes no garbage; a lambda that captures variables makes some.
-- `Edit` returns `XError.OverLimit` if the message is larger than the limit of the buffer. The change is done all the same. If
-  the function throws, what it has changed until then stays: C# has no transactions.
+
+## 4. When views and references end
+
+As in C++ ([docs/DESIGN.md](DESIGN.md#when-references-end)):
+
+1. **A call for the whole message ends all of them**: `Borrow`, `Tidy`, `Clear`, `Reserve`, `CopyFrom`, `Load`, `Prepare`,
+   `Commit` and `Dispose`. `Pack` and `SizeBytes` do not. Take the views from `Root` again.
+2. **An element ends when its own list or map takes it away or has to move it**: when elements in front of it come or go, or the
+   list has to grow. Views and references of everything else stay valid.
+
+A view that has ended by rule 1 always throws `InvalidOperationException`. One that has ended by rule 2 throws in a development
+build ([`XChecks`](#8-memory-errors-and-checks)); otherwise it reads and writes what lies there now.
+
+**A `ref` or a `Span` that you hold is not looked at again.** C# takes the left side of an assignment before it works out the
+right one:
+
+```csharp
+units[0].hp -= Spawn(world);                  // wrong if Spawn() adds a unit: hp is written to the old place
+int damage = Spawn(world);                    // right
+units[0].hp -= damage;
+```
 
 ## 5. Send and receive
 
@@ -92,17 +105,23 @@ passes: those from before the `Edit` are invalid, and those from inside end with
 | `buffer.Pack()`, `TryPack(span, out n)` | the compact form: the smallest, without anything that was removed | players, storage, everybody who does not trust the sender |
 | `buffer.Borrow()` | the message as it lies in memory, without a copy | receivers that trust the sender |
 
-Both spans are valid until the buffer changes, the first one also only until the next `Pack`.
+The first span is valid until the next `Pack`, the second until the next change. `BorrowMemory()` is for `Socket.SendAsync()`,
+which takes no span. A program that only packs calls `Tidy()` once after each round of changes: it takes out what was removed.
+
+`new XBuffer<R>(limit)` limits what is sent, not what is changed: a message above it throws `XBufferException`, and `TryBorrow`
+and `TryPack` return `XError.OverLimit` together with the bytes.
 
 An `XReceiver` says who sends and how large a message may be. `XLink.Untrusted` checks every byte and takes only the compact
 form; `XLink.Trusted` looks at the header, for your own servers. Read files as `Untrusted`. A message that is refused changes
-nothing. To save the copy, let the network write into a buffer:
+nothing. To save the copy, let the network write into a buffer; `PrepareMemory` is for `Socket.ReceiveAsync()`:
 
 ```csharp
 if (receiver.Prepare(buffer, length, out Span<byte> room) != XError.Ok) return;    // compares with the limit first
 ReadExactly(socket, room);
 if (receiver.Commit(buffer, length) != XError.Ok) return;
 ```
+
+## 6. Handshake
 
 `XHandshake` finds out at login whether both ends know the same messages, with the same bytes as `handshake_hello()` in C++:
 
@@ -113,29 +132,31 @@ socket.Send(Handshake.Hello());
 if (Handshake.Check(theirHello, out string[] different) != XError.Ok) return;
 ```
 
-## 6. Deltas
+## 7. One message with C++
 
-`XDeltaSender<R>` sends the bytes that changed since its last frame, `XDeltaReceiver<R>` applies them, in order. C++ and C# use
-the same frames, for links that trust the sender.
+C++ code in the same process can read and change the same message: no copy, and nothing to synchronize
+([example](../csharp/examples/shared)). The side that makes the message owns it:
 
-```csharp
-using var sender = new XDeltaSender<WorldView>();               // one per buffer and audience
-socket.Send(sender.Next(world).Bytes);                          // the first one is the whole message
+| Made by | The other side |
+| --- | --- |
+| C++: `xbuffer::XShared<WorldView> world;`, used like `XBuffer<WorldView>` with `(*world)->tick` | `XBuffer<WorldView>.Attach(address)` with `world.address()` |
+| C#: `new XBuffer<WorldView>()` | `xbuffer::XBuffer<WorldView>::from(address)` with `buffer.Address`; null if it is not that message |
 
-var receiver = new XDeltaReceiver<WorldView>();                 // one per buffer
-XError error = receiver.Apply(view, frame, limit);
-```
+- **One thread at a time changes it**, C# and C++ together. A lock, a queue, or a call from one side into the other hands it over.
+- **Section 4 is the only rule**, whichever side does it: C++ may add units in a function that C# calls, and the views of C# end
+  exactly when references of C++ would. After `borrow()` in C++ the views of C# throw.
+- When the owner gives the message back, everything on the other side throws. Dispose an attached buffer too; it ends only that
+  object.
+- Both sides need the same version of XBuffer. Their compilers and settings can differ, except AddressSanitizer: both or none.
+- A call into C++ costs more than a field. Let one call do the work for many units.
 
-`XError.NeedWhole`: a frame is missing, or something else has changed the buffer. The sender calls `Restart()`, and its next
-frame is whole. `sender.Whole()` is for a receiver that joins, and the others do not notice.
+## 8. Memory, errors and checks
 
-## 7. Memory and errors
-
-- `Dispose` buffers and senders; there is no finalizer. A buffer belongs to one thread at a time; while nobody changes it, any
-  number of threads may read it.
+- `Dispose` buffers; there is no finalizer. A buffer belongs to one thread at a time; while nobody changes it, any number of
+  threads may read it. A new buffer takes its memory with the first `Root`, which is a change.
 - Receiving returns an `XError`, with the names and numbers of `XErrc` in C++. A call that is not expected to fail, as for lack
   of memory, throws `XBufferException`, and wrong use throws `InvalidOperationException`.
-- `XChecks.Enabled`, on in debug builds, ends views inside an `Edit` as described above, looks through the messages of trusted
-  senders, and reports buffers that were not disposed. Set it before the first buffer. Do not measure with it.
+- `XChecks.Enabled`, on in debug builds, finds views that have ended by rule 2, also when C++ has ended them, and reports buffers
+  that were not disposed. Set it before the first buffer. Do not measure with it.
 
-C# has no transactions, no fixed messages, and no maps with records, `float` or `bool` as keys.
+C# has no fixed messages, and no arrays of strings or containers directly inside another container.

@@ -27,8 +27,8 @@ namespace XBufferNet {
         public void* before, start;
     }
     [StructLayout(LayoutKind.Sequential)]
-    internal struct XEntry {
-        public uint size, value, signpost;
+    internal struct XShape {
+        public uint key, value, stays;
     }
 
     // A type of a message, as the native core knows it. Used by generated code only.
@@ -37,13 +37,11 @@ namespace XBufferNet {
         internal readonly void* P;
         internal readonly byte* Start;      // the bytes of T{} in C++; null: all zero
         internal readonly int Size, Align;
-        internal readonly bool Optional;    // it has an XOptional inside, without strings and containers around that
-        internal XTypeRef(void* p, byte* start, int size, int align, bool optional) {
+        internal XTypeRef(void* p, byte* start, int size, int align) {
             P = p;
             Start = start;
             Size = size;
             Align = align;
-            Optional = optional;
         }
     }
 
@@ -57,14 +55,14 @@ namespace XBufferNet {
             U32 = Scalar(XKind.Unsigned, 4), I64 = Scalar(XKind.Signed, 8), U64 = Scalar(XKind.Unsigned, 8),
             F32 = Scalar(XKind.Floating, 4), F64 = Scalar(XKind.Floating, 8),
             Bool = Scalar(XKind.Boolean, 1), Char = Scalar(XKind.Character, 1),
-            String = Make(new XDescription { kind = XKind.String, size = (uint)sizeof(XHead), align = 4 });
+            String = Make(new XDescription { kind = XKind.String, size = (uint)sizeof(XHandle), align = 4 });
 
         static XTypeRef Scalar(XKind kind, int size) =>
             Make(new XDescription { kind = kind, size = (uint)size, align = (uint)size });
 
-        static XTypeRef Make(XDescription d, byte* start = null, bool optional = false) {
+        static XTypeRef Make(XDescription d, byte* start = null) {
             d.start = start;
-            return new XTypeRef(Native.xc_type(&d), start, (int)d.size, (int)d.align, optional);
+            return new XTypeRef(Native.xc_type(&d), start, (int)d.size, (int)d.align);
         }
 
         // Of the enums with these numbers.
@@ -75,15 +73,19 @@ namespace XBufferNet {
         public static XTypeRef Spare(int size) => Make(new XDescription { kind = XKind.Spare, size = (uint)size, align = 1 });
 
         public static XTypeRef Vector(XTypeRef element) =>
-            Make(new XDescription { kind = XKind.Vector, size = (uint)sizeof(XHead), align = 4, element = element.P });
+            Make(new XDescription { kind = XKind.Vector, size = (uint)sizeof(XHandle), align = 4, element = element.P });
         public static XTypeRef Map(XTypeRef key, XTypeRef value) =>
-            Make(new XDescription { kind = XKind.Map, size = (uint)sizeof(XHead), align = 4, element = key.P, value = value.P });
+            Make(new XDescription {
+                kind = XKind.Map, size = (uint)sizeof(XHandle), align = 4, element = key.P, value = value.P,
+            });
+        // An integer, an enum or a record of them.
+        internal static XTypeRef Key<K>() where K : unmanaged => XType<K>.Ref;
 
         // The value, one byte that says whether there is one, and zeros up to a multiple of its alignment.
         public static XTypeRef Optional(XTypeRef value) {
             var d = new XDescription { kind = XKind.Optional, align = (uint)value.Align, element = value.P };
             d.size = (uint)Up(value.Size + 1, value.Align);
-            return Make(d, null, true);
+            return Make(d);
         }
         public static XTypeRef Array(XTypeRef element, int count) {
             byte* start = null;
@@ -95,7 +97,7 @@ namespace XBufferNet {
             var d = new XDescription { kind = XKind.Array, align = (uint)element.Align, element = element.P };
             d.size = (uint)(count * element.Size);
             d.count = (uint)count;
-            return Make(d, start, element.Optional);
+            return Make(d, start);
         }
 
         // All fields in the order of their offsets. `start`: the bytes of T{} in C++ that are not 0. `before`: the version of
@@ -103,22 +105,20 @@ namespace XBufferNet {
         public static XTypeRef Record(int size, int align, (int offset, byte value)[] start, XTypeRef before,
                                       params (string name, int offset, XTypeRef type)[] fields) {
             var list = (XField*)Alloc(fields.Length * sizeof(XField));
-            bool optional = false;
             for (int i = 0; i < fields.Length; ++i) {
                 var (name, offset, type) = fields[i];
                 list[i].name = Copy(Encoding.ASCII.GetBytes(name));
                 list[i].nameLength = (uint)name.Length;
                 list[i].offset = (uint)offset;
                 list[i].type = type.P;
-                optional |= type.Optional;
             }
             var d = new XDescription { kind = XKind.Record, size = (uint)size, align = (uint)align, before = before.P };
             d.count = (uint)fields.Length;
             d.fields = list;
-            if (start == null) return Make(d, null, optional);
+            if (start == null) return Make(d);
             byte* bytes = Alloc(size);
             foreach (var (offset, value) in start) bytes[offset] = value;
-            return Make(d, bytes, optional);
+            return Make(d, bytes);
         }
 
         // The same for a C# value, whose layout must be the one that C++ has.
@@ -130,14 +130,14 @@ namespace XBufferNet {
         }
 
         // Sequential layout puts `value` where C++ would.
+#pragma warning disable CS0649  // nothing writes the fields
         struct Aligned<T> where T : unmanaged {
             public byte before;
             public T value;
         }
-        static int AlignOf<T>() where T : unmanaged {
-            Aligned<T> a;
-            return (int)((byte*)&a.value - (byte*)&a);
-        }
+#pragma warning restore CS0649
+        [MethodImpl(Inline)]
+        internal static int AlignOf<T>() where T : unmanaged => sizeof(Aligned<T>) - sizeof(T);
 
         // The type of a C# value.
         internal static XTypeRef Find<T>() where T : unmanaged {
@@ -159,21 +159,7 @@ namespace XBufferNet {
         // The value that C++ gives a new T.
         public static T Default<T>() where T : unmanaged => XType<T>.Start == null ? default : *(T*)XType<T>.Start;
 
-        // A copy of a C# struct can have anything in its padding, and an XOptional must not.
         [MethodImpl(Inline)]
-        public static void Put<T>(byte* place, T value) where T : unmanaged {
-            *(T*)place = value;
-            if (XType<T>.Optional) Clean<T>(place, 1);
-        }
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        internal static void Clean<T>(byte* place, int count) where T : unmanaged =>
-            Native.xc_clean(XType<T>.Ref.P, place, (uint)count);
-
-        [MethodImpl(Inline)]
-        public static void CheckIndex(int index, int length) {
-            if ((uint)index >= (uint)length) XThrow.Index();
-        }
-
         internal static int Up(int offset, int align) => (offset + align - 1) & -align;
         static Span<byte> Bytes(byte* p, int size) => new Span<byte>(p, size);
         static byte* Alloc(int bytes) {
@@ -191,20 +177,19 @@ namespace XBufferNet {
     internal static unsafe class XType<T> where T : unmanaged {
         internal static readonly XTypeRef Ref = XT.Find<T>();
         internal static readonly byte* Start = Ref.Start;
-        internal static readonly bool Optional = Ref.Optional;
     }
 
     // A message as the native core knows it. Throws if the C# code and the C++ types are not of the same version.
-    internal static unsafe class XMessage<R> where R : struct, IXView<R>, IXMessage {
+    internal static unsafe class XMessage<R> where R : unmanaged, IXView<R>, IXMessage {
         internal static readonly void* P = Make();
         static void* Make() {
             Native.CheckVersion();
-            byte[] name = Encoding.ASCII.GetBytes(default(R).Name);
+            byte[] name = Encoding.ASCII.GetBytes(R.Name);
             ulong fingerprint;
             void* message;
             fixed (byte* n = name)
-                message = Native.xc_message(n, (uint)name.Length, default(R).Type.P, default(R).ToPlayers ? 1u : 0u, &fingerprint);
-            if (fingerprint != default(R).Fingerprint)
+                message = Native.xc_message(n, (uint)name.Length, R.Type.P, R.ToPlayers ? 1u : 0u, &fingerprint);
+            if (fingerprint != R.Fingerprint)
                 throw new XBufferException("XBuffer: the generated code of " + typeof(R) +
                                            " does not describe its C++ type; generate it again");
             return message;

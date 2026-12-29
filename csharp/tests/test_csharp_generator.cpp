@@ -22,9 +22,6 @@ struct Same {
 };
 }  // namespace second
 namespace bad {
-struct Cell {
-    std::int32_t x, y;
-};
 template <class T>
 struct Pair {
     T a;
@@ -35,7 +32,6 @@ struct Speed {
 };
 struct Root {
     std::int32_t fine;
-    xbuffer::XMap<Cell, std::int32_t> cells;
     xbuffer::XVector<std::array<xbuffer::XString, 2>> names;
     Pair<std::int32_t> pair;
     first::Same same1;
@@ -46,10 +42,9 @@ struct Root {
 }  // namespace bad
 XBUFFER_RECORD(first::Same, x)
 XBUFFER_RECORD(second::Same, y)
-XBUFFER_RECORD(bad::Cell, x, y)
 XBUFFER_RECORD(bad::Pair<std::int32_t>, a, b)
 XBUFFER_RECORD(bad::Speed, Speed)
-XBUFFER_RECORD(bad::Root, fine, cells, names, pair, same1, same2, speed, XT)
+XBUFFER_RECORD(bad::Root, fine, names, pair, same1, same2, speed, XT)
 XBUFFER_MESSAGE(bad::Root, "bad.Root")
 
 namespace {
@@ -88,7 +83,6 @@ int check_reports() {
     types.add_message<bad::Root>();
     const xbuffer::csharp::writer::Writer writer(types.all());
     const char* const expected[][2] = {
-        {"bad::Root::cells: ", "a key is an integer, an enum or an XString"},
         {"bad::Root::names: ", "put the array into a record"},
         {"bad::Pair<int>: ", "XBUFFER_CSHARP_NAME"},
         {"second::Same: ", "the C# name of first::Same"},

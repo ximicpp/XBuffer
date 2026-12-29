@@ -4,55 +4,59 @@ using XBufferNet;
 
 // Changes of a Kitchen through the C# views, each the same as the one with its number in native/peer.cpp.
 internal static class Ops {
-    internal const int Count = 73;
+    internal const int Count = 80;
 
     static Mode ModeOf(int v) => v % 3 == 0 ? Mode.run : v % 3 == 1 ? Mode.attack : Mode.dead;
     static Level LevelOf(int v) => v % 3 == 0 ? Level.low : v % 3 == 1 ? Level.zero : Level.high;
     static Pos PosOf(int v) => new Pos { x = v * 0.5f, y = -v };
-    static Item ItemOf(int v) {
-        var item = Item.Default;
+    static Cell CellOf(int v) => new Cell { x = (short)(v % 5 - 2), y = (short)(v % 7 - 3) };
+    static Shot ShotOf(int v) {
+        var shot = Shot.Default;
+        shot.id = (uint)v;
+        shot.locked = v % 2 != 0;
+        shot.star = (byte)(v % 200);
+        shot.rolls[0] = v;
+        shot.rolls[1] = v + 1;
+        shot.rolls[2] = -v;
+        shot.path[1] = PosOf(v);
+        shot.table[1][2] = (short)v;
+        shot.mark.@is = (byte)(v % 99);
+        shot.seen[1] = v % 5 == 0;
+        shot.code[4] = (byte)('a' + v % 26);
+        return shot;
+    }
+    static void Fill(Item item, int v) {
         item.id = (uint)v;
         item.locked = v % 2 != 0;
         item.star = (byte)(v % 200);
-        item.rolls[0] = v;
-        item.rolls[1] = v + 1;
-        item.rolls[2] = -v;
-        item.path[1] = PosOf(v);
-        var row = item.table[1];
-        row[2] = (short)v;
-        item.table[1] = row;
-        if (v % 3 == 0) item.price = v;
-        if (v % 4 == 0) item.last = ModeOf(v);
+        item.price.Reset();
+        if (v % 3 == 0) item.price.Set(v);
+        item.last.Reset();
+        if (v % 4 == 0) item.last.Set(ModeOf(v));
         item.mark.@is = (byte)(v % 99);
-        item.seen[1] = v % 5 == 0;
-        item.code[4] = (byte)('a' + v % 26);
-        return item;
     }
     static void Fill(Hero hero, int v, ReadOnlySpan<byte> t) {
         hero.id = (uint)v;
         hero.alive = v % 2 != 0;
         hero.power = v * 0.25;
-        hero.marks.Set(v & 3, (ushort)v);
+        hero.marks[v & 3] = (ushort)v;
         hero.name.Set(t);
-        hero.bag.Add(ItemOf(v));
+        Fill(hero.bag.Add(), v);
     }
 
-    // All in one Edit. No garbage: the function captures nothing.
-    internal static XError Edit(XBuffer<Kitchen> buffer, Change[] changes, int count, byte[] texts) =>
-        buffer.Edit((changes, count, texts), (k, all) => {
-            ReadOnlySpan<byte> texts = all.texts;
-            for (int n = 0; n < all.count; ++n) {
-                ref readonly Change c = ref all.changes[n];
-                Apply(k, c.op, c.i, c.j, c.v, texts.Slice(0, c.length));
-                texts = texts.Slice(c.length);
-            }
-        });
+    internal static void Make(XBuffer<Kitchen> buffer, ReadOnlySpan<Change> changes, ReadOnlySpan<byte> texts) {
+        foreach (ref readonly Change c in changes) {
+            if (c.op == 78) buffer.Tidy();
+            else Make(buffer.Root, c.op, c.i, c.j, c.v, texts.Slice(0, c.length));
+            texts = texts.Slice(c.length);
+        }
+    }
 
     // In functions of their own: only they need an object for what the lambda captures.
     static void RemoveHeroes(Kitchen k, int v) => k.heroes.RemoveAll(hero => hero.id % 8 == (uint)v % 8);
     static void RemoveScores(Kitchen k, int v) => k.scores.RemoveAll(x => x % 4 == v % 4);
 
-    static void Apply(Kitchen k, int op, int i, int j, int v, ReadOnlySpan<byte> t) {
+    static void Make(Kitchen k, int op, int i, int j, int v, ReadOnlySpan<byte> t) {
         ulong wide = (ulong)j * 0x1555555555555555;     // over the whole range, signs too
         switch (op) {
             case 0:
@@ -77,23 +81,25 @@ internal static class Ops {
                 k.old = v % 2 != 0 ? Old.old_a : Old.old_b;
                 k.pos = PosOf(v);
                 break;
-            case 2: k.item = ItemOf(v); break;
-            case 3: {
-                var mark = k.mark;
-                mark.@is = (byte)v;
-                k.mark = mark;
+            case 2: Fill(k.item, v); break;
+            case 3:
+                k.shot = ShotOf(v);
+                k.mark.@is = (byte)v;
                 break;
-            }
             case 4: k.title.Set(t); break;
             case 5: k.tags[i % 2].Set(t); break;
             case 6:
-                k.quad.Set(i % 4, v);
-                k.path.Set(j % 2, PosOf(v));
-                k.switches.Set(j % 3, v % 2 != 0);
+                k.quad[i % 4] = v;
+                k.path[j % 2] = PosOf(v);
+                k.switches[j % 3] = v % 2 != 0;
                 break;
             case 7:
-                k.maybe = v % 2 != 0 ? v : default(XOptional<int>);
-                k.maybe_pos = v % 2 != 0 ? PosOf(v) : default(XOptional<Pos>);
+                k.maybe.Reset();
+                k.maybe_pos.Reset();
+                if (v % 2 != 0) {
+                    k.maybe.Set(v);
+                    k.maybe_pos.Set(PosOf(v));
+                }
                 break;
             case 8: k.maybe_name.Emplace().Set(t); break;
             case 9: k.maybe_name.Reset(); break;
@@ -111,18 +117,22 @@ internal static class Ops {
                 else k.scores.AddRange(values);
                 break;
             }
-            case 18: if (k.scores.Count != 0) k.scores.Set(i % k.scores.Count, v); break;
+            case 18: if (k.scores.Count != 0) k.scores[i % k.scores.Count] = v; break;
             case 19: k.scores.Reserve(k.scores.Count + j); break;
             case 20: k.doubles.Add(v * 0.75); break;
             case 21: k.letters.Add((byte)('a' + v % 26)); break;
             case 22: k.bits.Add(v % 2 != 0); break;
             case 23: k.modes.Add(ModeOf(v)); break;
-            case 24: k.items.Add(ItemOf(v)); break;
-            case 25: k.items.Insert(i % (k.items.Count + 1), ItemOf(v)); break;
+            case 24: Fill(k.items.Add(), v); break;
+            case 25: Fill(k.items.Insert(i % (k.items.Count + 1)), v); break;
             case 26: if (k.items.Count != 0) k.items.RemoveAt(i % k.items.Count); break;
-            case 27: if (k.items.Count != 0) k.items.Set(i % k.items.Count, ItemOf(v)); break;
+            case 27: if (k.items.Count != 0) Fill(k.items[i % k.items.Count], v); break;
             case 28: k.items.Resize(j); break;
-            case 29: k.maybes.Add(v % 2 != 0 ? v : default(XOptional<int>)); break;
+            case 29: {
+                var maybe = k.maybes.Add();
+                if (v % 2 != 0) maybe.Set(v);
+                break;
+            }
             case 30: {
                 var triple = new int_x3();
                 triple[0] = v;
@@ -132,9 +142,9 @@ internal static class Ops {
                 break;
             }
             case 31: if (k.maybes.Count != 0) k.maybes.RemoveAt(i % k.maybes.Count); break;
-            case 32: k.lines.Add().Set(t); break;
+            case 32: k.lines.Add(t); break;
             case 33: k.lines.Resize(j); break;
-            case 34: k.lines.Insert(i % (k.lines.Count + 1)).Set(t); break;
+            case 34: k.lines.Insert(i % (k.lines.Count + 1), t); break;
             case 35: if (k.lines.Count != 0) k.lines.RemoveAt(i % k.lines.Count); break;
             case 36: if (k.lines.Count != 0) k.lines[i % k.lines.Count].Set(t); break;
             case 37: k.grid.Add(); break;
@@ -145,7 +155,7 @@ internal static class Ops {
             case 44: if (k.heroes.Count != 0) k.heroes.RemoveAt(i % k.heroes.Count); break;
             case 45: RemoveHeroes(k, v); break;
             case 46: if (k.heroes.Count != 0) k.heroes[i % k.heroes.Count].name.Set(t); break;
-            case 47: if (k.heroes.Count != 0) k.heroes[i % k.heroes.Count].bag.Add(ItemOf(v)); break;
+            case 47: if (k.heroes.Count != 0) Fill(k.heroes[i % k.heroes.Count].bag.Add(), v); break;
             case 48:
                 if (k.heroes.Count != 0) {
                     var bag = k.heroes[i % k.heroes.Count].bag;
@@ -161,7 +171,7 @@ internal static class Ops {
             case 55: k.quests.Remove((uint)j); break;
             case 56: if (v % 4 != 0) k.weights.Set((byte)j, v * 0.5); else k.weights.Remove((byte)j); break;
             case 57: if (v % 4 != 0) k.guids.Set(wide, v % 3 == 0); else k.guids.Remove(wide); break;
-            case 58: if (v % 4 != 0) k.by_level.Set(LevelOf(j), ItemOf(v)); else k.by_level.Remove(LevelOf(j)); break;
+            case 58: if (v % 4 != 0) k.by_level.Set(LevelOf(j), ShotOf(v)); else k.by_level.Remove(LevelOf(j)); break;
             case 59: Fill(k.by_id.GetOrAdd((uint)j), v, t); break;
             case 60: k.by_id.Remove((uint)j); break;
             case 61: k.groups.GetOrAdd((short)(j - 8)).Add(v); break;
@@ -181,6 +191,12 @@ internal static class Ops {
                 k.by_id.Reserve(k.by_id.Count + j);
                 k.lines.Reserve(k.lines.Count + j);
                 break;
+            case 72: k.shots.Add(ShotOf(v)); break;
+            case 73: k.shots.Insert(i % (k.shots.Count + 1), ShotOf(v)); break;
+            case 74: if (k.shots.Count != 0) k.shots.RemoveAt(i % k.shots.Count); break;
+            case 75: if (v % 4 != 0) k.cells.GetOrAdd(CellOf(j)) += v; else k.cells.Remove(CellOf(j)); break;
+            case 76: Fill(k.areas.GetOrAdd(CellOf(j)), v, t); break;
+            case 77: k.areas.Remove(CellOf(j)); break;
             default:
                 switch (v % 16) {
                     case 0: k.scores.Clear(); break;
@@ -192,6 +208,8 @@ internal static class Ops {
                     case 6: k.stats.Clear(); break;
                     case 7: k.title.Clear(); break;
                     case 8: k.grid.Clear(); break;
+                    case 9: k.areas.Clear(); break;
+                    case 10: k.shots.Clear(); break;
                     default: k.items.Clear(); break;
                 }
                 break;
@@ -206,6 +224,7 @@ internal static class Ops {
         d.U((uint)k.region).D(k.f64).U(k.flag).U(k.letter).U(k.raw).U((byte)k.mode).U((int)k.level);
         Add(ref d, k.pos);
         Add(ref d, k.item);
+        Add(ref d, k.shot);
         Add(ref d, k.mark);
         for (int i = 0; i < k.switches.Length; ++i) d.U(k.switches[i]);
         Add(ref d, k.hero);
@@ -231,6 +250,8 @@ internal static class Ops {
         foreach (bool x in k.bits) d.U(x);
         d.U(k.modes.Count);
         for (int i = 0; i < k.modes.Count; ++i) d.U((byte)k.modes[i]);
+        d.U(k.shots.Count);
+        foreach (ref Shot x in k.shots) Add(ref d, x);
         d.U(k.items.Count);
         foreach (Item x in k.items) Add(ref d, x);
         d.U(k.maybes.Count);
@@ -274,6 +295,10 @@ internal static class Ops {
         foreach (var (key, value) in k.by_name) Add(ref d.S(key.Utf8), value);
         d.U(k.aliases.Count);
         foreach (var (key, value) in k.aliases) d.S(key.Utf8).S(value.Utf8);
+        d.U(k.cells.Count);
+        foreach (var (key, value) in k.cells) d.U(key.x).U(key.y).U(value);
+        d.U(k.areas.Count);
+        foreach (var (key, value) in k.areas) Add(ref d.U(key.x).U(key.y), value);
         return d.Hash;
     }
 
@@ -285,16 +310,20 @@ internal static class Ops {
     }
     static void Add(ref Fnv d, Item x) {
         d.U(x.id).U(x.count).U(x.locked).U(x.star);
-        for (int i = 0; i < x.rolls.Length; ++i) d.U(x.rolls[i]);
-        for (int i = 0; i < x.path.Length; ++i) Add(ref d, x.path[i]);
-        for (int i = 0; i < x.table.Length; ++i)
-            for (int n = 0; n < x.table[i].Length; ++n) d.U(x.table[i][n]);
         Add(ref d, x.price);
         d.U(x.last.HasValue);
         if (x.last.HasValue) d.U((byte)x.last.Value);
         Add(ref d, x.mark);
+    }
+    static void Add(ref Fnv d, in Shot x) {
+        d.U(x.id).U(x.count).U(x.locked).U(x.star);
+        foreach (int roll in x.rolls) d.U(roll);
+        for (int i = 0; i < x.path.Length; ++i) Add(ref d, x.path[i]);
+        foreach (short_x3 row in x.table)
+            foreach (short number in row) d.U(number);
+        Add(ref d, x.mark);
         d.U(x.seen[0]).U(x.seen[1]);
-        for (int i = 0; i < x.code.Length; ++i) d.U(x.code[i]);
+        foreach (byte letter in x.code) d.U(letter);
     }
     static void Add(ref Fnv d, Hero h) {
         d.U(h.id).U(h.alive);

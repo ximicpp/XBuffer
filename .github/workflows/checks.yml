@@ -1,9 +1,9 @@
 name: Checks
 
-# The library and its tests with the compilers of GitHub's hosted runners: on every pull request into main and every push to
-# main, unless only Markdown files changed; on other branches by hand (workflow_dispatch). CONTRIBUTING.md has the platforms
-# that these runners do not have. On this branch the job for C# and the flags for the demo and the tests on 2.x are missing until
-# their parts of the plan in docs/DESIGN.md bring them back.
+# The library, its tests and the C# version with the compilers of GitHub's hosted runners: on every pull request into main and
+# every push to main, unless only Markdown files changed; on other branches by hand (workflow_dispatch). CONTRIBUTING.md has the
+# platforms that these runners do not have. On this branch the flags for the demo and the tests on 2.x are missing until their
+# parts of the plan in docs/DESIGN.md bring them back.
 #
 # Runner images are named by version, not `-latest`. GitHub still updates the compilers inside an image; the Configure
 # step of each job prints the one that it used.
@@ -98,3 +98,50 @@ jobs:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: ctest --test-dir build --output-on-failure --no-tests=error --parallel ${{ matrix.jobs }} --timeout ${{ matrix.type == 'Debug' && 1800 || 900 }}
+
+  csharp:
+    name: C#, ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-24.04, windows-2025 ]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Load the MSVC x64 environment
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw "no Visual Studio installation with the x64 C++ tools" }
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul 2>&1 && set" |
+            Where-Object { $_ -match '^(PATH|INCLUDE|LIB|LIBPATH)=' } |
+            Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Build the native library and the C++ side of the tests
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=${{ runner.os == 'Windows' && 'cl' || 'g++-13' }}
+          cmake --build build --target xbuffer_peer
+
+      - name: Build and test
+        run: |
+          dotnet --version
+          dotnet run --project csharp/tests/Tests.csproj -c Release
+
+      - name: One world that C++ and C# change
+        run: |
+          cmake --build build --target xbuffer_example_game
+          dotnet run --project csharp/examples/shared
+
+      # As a program does while it is developed: its own C++ code is a debug build, the native library is the released one.
+      - name: Test with C++ code from a debug build
+        shell: bash
+        run: |
+          cmake -S . -B debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=${{ runner.os == 'Windows' && 'cl' || 'g++-13' }}
+          cmake --build debug --target xbuffer_peer
+          cp build/csharp/tests/lib/*xbuffer_core.* debug/csharp/tests/lib/
+          dotnet run --project csharp/tests/Tests.csproj -c Release "-p:NativeDirectory=$PWD/debug/csharp/tests/lib" -- 40 20000

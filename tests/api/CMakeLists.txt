@@ -13,8 +13,8 @@ endfunction()
 
 set(alone "")
 file(GLOB headers RELATIVE ${PROJECT_SOURCE_DIR}/include CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/include/xbuffer/*.hpp)
-list(APPEND headers xbuffer/ext/evolution.hpp xbuffer/ext/fixed.hpp xbuffer/ext/handshake.hpp xbuffer/ext/share.hpp
-    xbuffer/ext/untyped.hpp)
+list(APPEND headers xbuffer/ext/csharp.hpp xbuffer/ext/evolution.hpp xbuffer/ext/fixed.hpp xbuffer/ext/handshake.hpp
+    xbuffer/ext/share.hpp xbuffer/ext/untyped.hpp)
 foreach(header IN LISTS headers)
     string(MAKE_C_IDENTIFIER ${header} name)
     file(CONFIGURE OUTPUT ${name}.cpp CONTENT "#include <${header}>\n#include <${header}>\n")
