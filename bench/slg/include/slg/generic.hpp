@@ -7,6 +7,7 @@
 #pragma once
 #include <algorithm>
 #include <cstdint>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -44,6 +45,9 @@ template <class Held, class F> void change(Held& held, F&& f) {
     if constexpr (requires { held.edit(f); }) held.edit(f);
     else if constexpr (requires { *held; }) f(held, *held);
     else f(direct, held);
+    // What is only changed and read, such as the view of a client, never comes to borrow(), which tidies.
+    if constexpr (requires { bool(held.tidy()); })
+        if (!held.tidy()) throw std::runtime_error("no memory");
 }
 
 // splitmix64: small, fast and identical on every platform.

@@ -147,7 +147,7 @@ public:
     // New elements are T{}.
     void resize(std::size_t count) const { image::resize(mSpace, *mHandle, contents(), count); }
     void reserve(std::size_t count) const;
-    void clear() const noexcept { image::clear(mSpace, *mHandle, contents()); }
+    void clear() const noexcept { mHandle->at != 0 ? image::clear(mSpace, *mHandle, contents()) : void(); }   // often new
     // For a count that came from outside. False, and nothing done, if it cannot fit under the limit of the buffer or there is no
     // memory.
     [[nodiscard]] inline bool try_resize(std::size_t count) const {

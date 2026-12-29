@@ -218,7 +218,7 @@ public:
     XBUFFER_INLINE std::uint32_t size() const noexcept { return mHandle->size; }
     XBUFFER_INLINE bool empty() const noexcept { return mHandle->size == 0; }
     void reserve(std::size_t count) const { image::reserve(mSpace, *mHandle, contents(), count); }
-    void clear() const noexcept { image::clear(mSpace, *mHandle, contents()); }
+    void clear() const noexcept { mHandle->at != 0 ? image::clear(mSpace, *mHandle, contents()) : void(); }
 
 private:
     friend class XSpace;
