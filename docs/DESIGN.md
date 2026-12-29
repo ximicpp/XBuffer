@@ -589,16 +589,16 @@ The [game server](../demo/gameserver), which gets commands and sends deltas, two
 
 The strategy game server of [bench/slg](../bench/slg), whose 15 cells may take 1.05 of 2.x (1.10 what a client receives for a
 view) and 0.95 of the faster of zpp::bits and cista. Medians of 7 batches, GCC / Clang; another run can be off by a tenth. All
-cells are within both limits but these, **about which the owner has not decided yet**:
+cells are within both limits but these, for which the owner has raised the limit to 2.x on 2026-12-29:
 
-| | to 2.x | to `v3/native` | to the faster rival | Why |
-| --- | --- | --- | --- | --- |
-| `A`, a battle on another server | 1.19 / 1.17 | 1.27 / 1.32 | 0.56 / 0.51 | `borrow()` tidies what the battle has left. The others tidy at the end of the `edit()` in which the armies fight, and no clock runs there. With the fight in the time: 1.08 / 0.85 of 2.x |
-| `B`, a player moves to another server | 1.14 / 1.11 | 1.40 / 1.29 | 0.25 / 0.26 | the same. With the changes that are made there in the time: 0.89 / 0.83 |
-| `S`, a player is saved and loaded | 1.06 / 1.07 | 1.21 / 1.16 | 0.24 / 0.23 | the same |
-| `SD`, the changed parts of a player are saved | 0.97 / 1.13 | 1.14 / 1.20 | 0.28 / 0.25 | `buffer.copy` out of a message that has grown, one small block after another |
-| `LD.send`, `UP.send`, changes for players | 1.02, 0.98 / 1.07, 1.07 | 1.22, 1.10 / 1.06, 0.97 | 0.60, 0.81 / 0.48, 0.78 | many short texts and lists, each a call that looks at the bounds of the memory: 14% more instructions for a unit |
-| `UL.recv`, the order of a player is checked and read | 1.12 / 1.15 | 1.22 / 1.14 | 1.16 / 0.92 | some 5 ns of 40, for a message with one list |
+| | to 2.x | Limit | to `v3/native` | to the faster rival | Why |
+| --- | --- | --- | --- | --- | --- |
+| `A`, a battle on another server | 1.19 / 1.17 | 1.25 | 1.27 / 1.32 | 0.56 / 0.51 | `borrow()` tidies what the battle has left. The others tidy at the end of the `edit()` in which the armies fight, and no clock runs there. With the fight in the time: 1.08 / 0.85 of 2.x |
+| `B`, a player moves to another server | 1.14 / 1.11 | 1.25 | 1.40 / 1.29 | 0.25 / 0.26 | the same. With the changes that are made there in the time: 0.89 / 0.83 |
+| `S`, a player is saved and loaded | 1.06 / 1.07 | 1.15 | 1.21 / 1.16 | 0.24 / 0.23 | the same |
+| `SD`, the changed parts of a player are saved | 0.97 / 1.13 | 1.15 | 1.14 / 1.20 | 0.28 / 0.25 | `buffer.copy` out of a message that has grown, one small block after another |
+| `LD.send`, `UP.send`, changes for players | 1.02, 0.98 / 1.07, 1.07 | 1.15 | 1.22, 1.10 / 1.06, 0.97 | 0.60, 0.81 / 0.48, 0.78 | many short texts and lists, each a call that looks at the bounds of the memory: 14% more instructions for a unit |
+| `UL.recv`, the order of a player is checked and read | 1.12 / 1.15 | 1.20 | 1.22 / 1.14 | 1.16 / 0.92 | some 5 ns of 40, for a message with one list. It does not have to win against the rivals |
 
 The whole server as one process takes 1.05 of 2.x with glibc and 1.14 with jemalloc, 0.98 and 0.96 of `v3/native`, and 0.91
 and 1.00 of the most frugal rival, which may be 1.10. It holds 4,500 views of clients, which only change and never send:

@@ -48,7 +48,8 @@ source: `m[unit.name]` is the field itself with 2.x. A container has 12 bytes th
   in a process that holds nothing else, with glibc and with jemalloc. `code` compiles files with one and with six message
   types: the difference is what one more type adds. `shared` runs two cells in a shared library and in a program.
 - `server.py` builds and runs `slg`, that of 2.x too, and fetches zpp::bits and cista into `--deps`. `score`
-  wants a win in all 15 cells, a ratio below 0.95 to the faster of zpp::bits and unchecked cista, and at most 1.05 of 2.x.
+  wants a win in the 15 cells but `UL.recv`, a ratio below 0.95 to the faster of zpp::bits and unchecked cista, and at most 1.05 of
+  2.x, in seven of them 1.15 to 1.25.
   That is built with `XBUFFER_SCRUB=1`, as a server that sends players its buffers needs it, except for the cells A and B,
   whose messages stay between servers. One batch can be off by a half, so the medians of nine count; that takes three
   minutes. macOS cannot pin a process to a core: use `--cores 1 --cxx clang++` there. Players get marked messages as they lie in their buffer; the format `xbuffer_packed` packs them. `memory`
