@@ -31,7 +31,7 @@ struct Check {
 
 // The bytes behind the end of a content, up to the next multiple of 8.
 XBUFFER_INLINE std::uint64_t behind(const std::byte* content, std::uint64_t bytes) noexcept {
-    const std::uint64_t rest = -bytes & 7;
+    const std::uint64_t rest = (0 - bytes) & 7;
     return rest != 0 ? load<std::uint64_t>(content + bytes + rest - 8) >> (64 - 8 * rest) : 0;
 }
 XBUFFER_INLINE std::uint64_t check_flag(const std::byte* element, const Flag& flag) noexcept {

@@ -48,7 +48,7 @@ inline constexpr std::uint32_t MESSAGE_ALIGN = 64;
 inline constexpr std::uint32_t MESSAGE_EXTRA = MESSAGE_ALIGN + sizeof(Room) + COPY_SLACK;
 XBUFFER_INLINE std::byte* message_in(void* memory) noexcept {
     std::byte* const place = bytes_at(memory) + sizeof(Room);
-    std::byte* const message = place + (-address_of(place) & (MESSAGE_ALIGN - 1));
+    std::byte* const message = place + ((std::uintptr_t{0} - address_of(place)) & (MESSAGE_ALIGN - 1));
     ::new (message - sizeof(Room)) Room{};
     return message;
 }
