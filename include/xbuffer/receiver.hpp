@@ -11,9 +11,12 @@
 //     3  mark, format version and fingerprint are those of the type                           wrong_type
 //     4  `used` is the number of bytes, a multiple of 8, and has room for the root            damaged
 //     5  `used` is within the limit of the receiver                                           over_limit
-//     6  untrusted: CLEAN is the only flag, and `dead` is 0                                   not_compact
+//     6  untrusted: the flag CLEAN is set, and `dead` is 0                                    not_compact
 //     7  untrusted: the content, by walking through it                                        damaged, or not_compact
 //     8  there is memory for the content                                                      no_memory
+//
+// In a debug build a message from a trusted link whose blocks, flags or keys are wrong is damaged too: otherwise nobody looks at
+// that.
 #pragma once
 
 #include <xbuffer/buffer.hpp>
@@ -81,8 +84,15 @@ namespace image {
 template <XLink L, class T, bool ONLY_READ = false>
 XErrc inspect(XBytes message, std::size_t limit) noexcept {
     constexpr const Table& TABLE = MessageLayout<T>::TABLE;
-    if (const XErrc error = inspect_header(message, TABLE, limit); error != XErrc::ok || L == XLink::trusted) {
+    if (const XErrc error = inspect_header(message, TABLE, limit); error != XErrc::ok) {
         return error;
+    }
+    if constexpr (L == XLink::trusted) {
+#if XBUFFER_DEBUG
+        return is_sound(message, TABLE) ? XErrc::ok : XErrc::damaged;
+#else
+        return XErrc::ok;
+#endif
     }
     return ONLY_READ ? inspect_reach(message, TABLE) : inspect_content(message, TABLE);
 }
@@ -123,6 +133,7 @@ public:
         if (actual > mSize) {
             return XErrc::damaged;
         }
+        image::start_checks(image::space_of(target));
         return image::commit(image::space_of(mMemory), image::space_of(target), actual, mMemory.limit(), mInspect);
     }
 
@@ -167,6 +178,7 @@ private:
 template <XLink L>
 template <class T>
 XStatus XReceiver<L>::load(XBuffer<T>& target, XBytes message) const noexcept {
+    image::start_checks(image::space_of(target));
     return image::load(image::space_of(target), message, mLimit, &image::inspect<L, T>);
 }
 template <XLink L>
