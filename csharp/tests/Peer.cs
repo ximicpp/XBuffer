@@ -9,6 +9,7 @@ internal sealed unsafe class Peer : IDisposable {
     const CallingConvention Call = CallingConvention.Winapi;  // PEER_CALL
     [DllImport(Library, CallingConvention = Call)] static extern void* peer_new(uint limit);
     [DllImport(Library, CallingConvention = Call)] static extern void* peer_from(nint address);
+    [DllImport(Library, CallingConvention = Call)] static extern void peer_start_ledger(nint address, int isChecked);
     [DllImport(Library, CallingConvention = Call)] static extern void peer_free(void* p);
     [DllImport(Library, CallingConvention = Call)] static extern nint peer_address(void* p);
     [DllImport(Library, CallingConvention = Call)] static extern void peer_change(void* p, Change* changes, int count, byte* texts);
@@ -31,6 +32,10 @@ internal sealed unsafe class Peer : IDisposable {
     public void Dispose() => peer_free(p);
     // For XBuffer<Kitchen>.Attach.
     internal nint Address => peer_address(p);
+    // For buffers whose images are compared.
+    internal static void SameLedgers(params nint[] addresses) {
+        foreach (nint address in addresses) peer_start_ledger(address, XChecks.Enabled ? 1 : 0);
+    }
 
     internal void Make(ReadOnlySpan<Change> changes, ReadOnlySpan<byte> texts) {
         fixed (Change* c = changes)
@@ -61,7 +66,7 @@ internal sealed unsafe class Peer : IDisposable {
     internal static string ErrorName(int number) => Marshal.PtrToStringAnsi((IntPtr)peer_error_name(number));
 }
 
-// One change, as peer_edit takes it.
+// One change, as peer_change takes it.
 [StructLayout(LayoutKind.Sequential)]
 internal struct Change {
     internal int op, i, j, v, length;

@@ -184,9 +184,10 @@ XBUFFER_INLINE std::uint32_t take_from_chain(Space& space, std::uint32_t chain, 
     return found;
 }
 // A block of this many bytes, a multiple of 8: its offset. From the chain of its size, or from the end; adds a piece if need be.
-// In a message for players it is all zeros.
-XBUFFER_INLINE std::uint32_t take(Space& space, std::uint32_t bytes) {
-    if (!XBUFFER_POISON && space.careful == 0 && bytes <= MAX_SMALL_BLOCK) [[likely]] {
+// In a message for players it is all zeros, unless the caller says that it is going to write all of it.
+enum class Fill : std::uint32_t { some = 0, all = IS_CLEAN };
+XBUFFER_INLINE std::uint32_t take(Space& space, std::uint32_t bytes, Fill fill = Fill::some) {
+    if (!XBUFFER_POISON && (space.careful & ~static_cast<std::uint32_t>(fill)) == 0 && bytes <= MAX_SMALL_BLOCK) [[likely]] {
         const std::uint32_t chain = bytes / BLOCK_ALIGN - 1;
         if ((static_cast<std::uint64_t>(space.chains) >> chain & 1) != 0) {
             return take_from_chain(space, chain, bytes);

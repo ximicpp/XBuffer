@@ -3,6 +3,7 @@
 #include "xbuffer_core.h"
 
 #include <xbuffer/content.hpp>
+#include <xbuffer/debug.hpp>
 #include <xbuffer/entries.hpp>
 #include <xbuffer/ext/handshake.hpp>
 #include <xbuffer/ext/share.hpp>
@@ -261,6 +262,9 @@ uint32_t XC_CALL xc_start_checks(XCtl* c) {
     }
     shared_of(c).checks = checks;
     Space& space = space_of(c);
+    if (space.ledger == nullptr) {   // it finds what a `ref` writes after its end, and stays with the buffer
+        start_ledger(space);
+    }
     if (space.watchers == nullptr) {
         watch(space, *checks);
     } else {   // a transaction is open and has to be the one that came last
