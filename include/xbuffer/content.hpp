@@ -67,7 +67,7 @@ std::byte* value_at(const Windows& windows, const Handle& map, const Contents& c
 std::byte* emplace(Space& space, std::byte* optional, const Table& value) noexcept;
 void reset(Space& space, std::byte* optional, const Table& value) noexcept;
 
-// XSpace::copy() for a value of this type.
-void copy(Space& space, std::byte* to, const Space& source, const std::byte* from, const Table& table);
+// XSpace::copy() for a value of this type. `source` can be the windows of `space`.
+void copy(Space& space, std::byte* to, const Windows& source, const std::byte* from, const Table& table);
 
 }  // namespace xbuffer::image

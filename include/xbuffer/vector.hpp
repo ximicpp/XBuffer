@@ -40,7 +40,7 @@ private:
 
 // A record with containers that was taken out of a list and belongs to the same message as before. It goes into any list of that
 // message without a copy, and into one of another message with a copy of its content. If it goes nowhere, its content is given
-// back. It ends as references do, see buffer.hpp: after a call of rule 1 it can only be dropped.
+// back. It ends as references do, see buffer.hpp: after a call of rule 1 it can only be dropped. It must be gone before its buffer.
 template <class T>
 class [[nodiscard]] XTaken {
 public:

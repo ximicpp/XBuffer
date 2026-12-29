@@ -67,7 +67,8 @@ world.pack(message);                          // the compact form, for players a
 ```
 
 There is no `edit()` and no `read()`. `const XBuffer<World>&` gives constant content. A function that works on a record of any
-message takes the message as `XSpace&`, the base class of every buffer: `void rename(XSpace& in, Unit& unit)`.
+message takes the message as `XSpace&`, the base class of every buffer: `void rename(XSpace& in, Unit& unit)`. One that only reads
+takes an `XConstSpace` by value, to which buffers and views convert: `int count(XConstSpace in, const Unit& unit)`.
 
 **C#** (.NET 11). The generator writes a view for each type:
 
@@ -188,7 +189,7 @@ read, so its first fields are fixed, in this order (offsets for 64-bit hosts):
 
 A 32-bit host has the same fields, with 4 bytes for each address.
 
-`XBuffer<T>` adds no member to `XSpace`, which a `static_assert` checks, and the object has the same layout with every setting
+`XBuffer<T>` adds no member to `XSpace`, which `tests/api` checks, and the object has the same layout with every setting
 of a build: `version` stands for all of it, for both sides change the ends, chains and limits behind the fields above as well.
 
 **Pieces.** The first piece holds the message. When it is full, a new piece continues the offsets; no block is moved and no
@@ -280,7 +281,7 @@ given back after the last read. `buffer[text]` of a constant one is a `std::stri
 | `buffer.edit(f)`, `buffer.read(f)` | nothing: write `buffer->...` and `buffer[...]` |
 | what the end of `edit()` did | `borrow()` and `next()` do it; a program that only calls `pack()` calls `tidy()` at the end of a round |
 | `over_limit` of `edit()` | `borrow()`, `pack()` and `next()` return it, after tidying, and the bytes are there all the same: whoever stores an object can store one that is over its limit |
-| `to = from` for records with containers | `buffer.copy(to, source, from)`; the same buffer or another one |
+| `to = from` for records with containers | `buffer.copy(to, source, from)`; the same buffer, another one or a view |
 | `XString` with methods in a record | a handle, 8 bytes, that can only be moved |
 | `text.c_str()` | `std::string(buffer[text])`: no zero stands behind a text |
 

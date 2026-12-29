@@ -42,7 +42,8 @@ enum class XLink : std::uint8_t {
 template <XLink L>
 class XReceiver;
 
-// A message read where it lies, like a constant buffer: view->gold, view[view->name]. Valid as long as its bytes are.
+// A message read where it lies, like a constant buffer: view->gold, view[view->name]. Valid as long as its bytes are. A unit of
+// it goes into a buffer with buffer.copy(to, view, view[view->units][0]).
 template <class T>
 class [[nodiscard]] XView {
 public:
@@ -53,11 +54,16 @@ public:
     // Only with a message:
     const T* operator->() const noexcept;
     const T& operator*() const noexcept;
-    const std::string_view operator[](const XString& text) const noexcept;
+    operator XConstSpace() const noexcept { return XConstSpace(mWindows); }
+    const std::string_view operator[](const XString& text) const noexcept { return XConstSpace(*this)[text]; }
     template <class E>
-    const std::span<const E> operator[](const XVector<E>& list) const noexcept;
+    const std::span<const E> operator[](const XVector<E>& list) const noexcept {
+        return XConstSpace(*this)[list];
+    }
     template <class K, class V>
-    XMapView<K, V> operator[](const XMap<K, V>& map) const noexcept;
+    XMapView<K, V> operator[](const XMap<K, V>& map) const noexcept {
+        return XConstSpace(*this)[map];
+    }
 
 private:
     template <XLink L>

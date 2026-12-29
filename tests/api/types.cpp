@@ -69,7 +69,8 @@ static_assert(std::is_aggregate_v<Rich> && std::is_aggregate_v<Everything>);
 static_assert(std::is_trivially_copyable_v<Plain> && std::is_trivially_copyable_v<XOptional<Plain>>);
 
 // What C# and Python find at the address of a buffer.
-static_assert(std::is_standard_layout_v<XBuffer<Rich>> && sizeof(XBuffer<Rich>) == sizeof(image::Space));
+static_assert(std::is_standard_layout_v<XBuffer<Rich>> && sizeof(XSpace) == sizeof(image::Space));
+static_assert(sizeof(XBuffer<Rich>) == sizeof(XSpace) && sizeof(XBuffer<Everything>) == sizeof(XSpace));
 
 // The objects of a program.
 static_assert(!std::is_copy_constructible_v<XBuffer<Rich>> && !std::is_copy_assignable_v<XBuffer<Rich>>);
@@ -120,6 +121,15 @@ static_assert(std::is_same_v<Gives<const XSpace, XString>, std::string_view>);
 static_assert(std::is_same_v<Gives<const XBuffer<Rich>, XVector<int>>, std::span<const int>>);
 static_assert(std::is_same_v<Gives<XSpace, const XMap<int, Rich>>, XMapView<int, Rich>>);
 static_assert(std::is_same_v<Gives<const XView<Rich>, const XVector<int>>, std::span<const int>>);
+static_assert(std::is_same_v<Gives<const XConstSpace, const XVector<int>>, std::span<const int>>);
+static_assert(std::is_same_v<Gives<const XConstSpace, XString>, std::string_view>);
+static_assert(std::is_same_v<Gives<const XConstSpace, XMap<int, Rich>>, XMapView<int, Rich>>);
+
+// Everything that can be read is an argument for a function that reads; what can only be read is none for one that changes.
+static_assert(std::is_convertible_v<XBuffer<Rich>&, XConstSpace> && std::is_convertible_v<const XBuffer<Rich>&, XConstSpace>);
+static_assert(std::is_convertible_v<const XSpace&, XConstSpace> && std::is_convertible_v<const XView<Rich>&, XConstSpace>);
+static_assert(!std::is_convertible_v<XConstSpace, XSpace&> && !std::is_convertible_v<const XBuffer<Rich>&, XSpace&>);
+static_assert(std::is_trivially_copyable_v<XConstSpace> && sizeof(XConstSpace) == 2 * sizeof(void*));
 
 // Lists and maps are ranges, and positions stay valid without the access.
 static_assert(std::ranges::contiguous_range<XVectorAccess<Rich>> && std::ranges::borrowed_range<XVectorAccess<Rich>>);

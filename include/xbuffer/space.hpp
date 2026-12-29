@@ -1,4 +1,5 @@
-// The memory of one message, and XSpace, the way to it. The first part of it is the control block that C++, C# and Python share.
+// The memory of one message, and the two ways to it: XSpace, and XConstSpace for reading. The first part of the memory is the
+// control block that C++, C# and Python share.
 #pragma once
 
 #include <xbuffer/config.hpp>
@@ -16,6 +17,7 @@
 
 namespace xbuffer {
 
+class XSpace;
 class XStringAccess;
 template <class T>
 class XVectorAccess;
@@ -25,6 +27,8 @@ template <class K, class V>
 class XMapView;
 template <class T>
 class XOptionalAccess;
+template <class T>
+class XView;
 
 namespace image {
 
@@ -64,7 +68,8 @@ struct Space {
     Stamp stamp;                   // what a view of C# compares with its own at each access: `current`, or 0 while somebody
                                    // watches. No view has the stamp 0, so each access then goes its slow way
     Stamp current;                 // the stamp of the views that are valid. Another one whenever all references end
-    Enter enter;                   // 0, or why somebody who wants to change something has to come in first
+    Enter enter;                   // 0, or why somebody who wants to change something has to come in first. Threads that only
+                                   // read may all store 0 here: enter_of() and set_enter()
     std::uint64_t version;         // SHARED_VERSION
 
     Own end;                       // of the message so far: a new block goes here
@@ -72,10 +77,12 @@ struct Space {
     Own dead;                      // the bytes in blocks that are known to be no longer in use
     Own lowest;                    // the end comes back only to here: blocks in front of it die where they are
     Own limit;
-    Own held;                      // 1 inside a transaction, see hold() in message.hpp
+    Own careful;                   // 0, or what to look at when a block is taken or given back: IS_HELD, IS_TOLD, IS_CLEAN
     Own drops_seen;                // `*drops` when what is in use was counted the last time
+    Own counted;                   // how much that was. Or how much arrived, or was there after tidying
     Chains chains;                 // which chains of dead blocks are not empty
-    Change change;                 // see change_of() in message.hpp
+    Change change;                 // for who sends deltas, see change_of() in message.hpp
+    Change base;                   // for who receives them, see base_of() there
     const Table* table;            // of the root
     const MemoryFunctions* memory;
     Watcher* watchers;             // the one that came last
@@ -93,6 +100,11 @@ static_assert(offsetof(Windows, last_units) == 2 * sizeof(void*) + 8 && offsetof
 static_assert(offsetof(Space, windows) == 0 && offsetof(Space, room_last) == 2 * sizeof(void*) + 16);
 static_assert(offsetof(Space, stamp) == 2 * sizeof(void*) + 20 && offsetof(Space, current) == 2 * sizeof(void*) + 24);
 static_assert(offsetof(Space, enter) == 2 * sizeof(void*) + 28 && offsetof(Space, version) == 2 * sizeof(void*) + 32);
+
+// Space::careful
+inline constexpr std::uint32_t IS_HELD = 1;    // inside a transaction, see hold() in message.hpp
+inline constexpr std::uint32_t IS_TOLD = 2;    // there is a watcher or a ledger, which hears of every block
+inline constexpr std::uint32_t IS_CLEAN = 4;   // a message for players: blocks that are not in use are 0
 
 // Two libraries can change one message only if they have this number in common. The lowest byte is raised with every change of
 // Space, of a class that it points to, or of the bytes of a message. With AddressSanitizer the number is another one: code
@@ -124,14 +136,32 @@ void end_references(Space& space) noexcept;
 inline constexpr Enter FREE_TO_CHANGE{0};
 // There is no memory yet, and `first` leads to the constant message T{}. Takes memory.
 inline constexpr Enter EMPTY_BUFFER{1};
-// Nobody has come in since the content got its change number. Stores 0 and no more, so threads of C# that only read may all do it.
+// Nobody has come in since next() or apply(). Stores 0 and no more, so threads of C# that only read may all do it.
 inline constexpr Enter UNTOUCHED{2};
 // A transaction is open. Tells its watcher that every byte may change, because nobody sees what C++ writes after this.
 inline constexpr Enter HELD{3};
 
+// As an atomic with relaxed order. A std::atomic_ref would do it too, but not every C++20 library has one.
+XBUFFER_INLINE Enter enter_of(const Space& space) noexcept {
+#if defined(_MSC_VER) && !defined(__clang__)
+    return static_cast<const volatile Enter&>(space.enter);
+#else
+    Enter result;
+    __atomic_load(&space.enter, &result, __ATOMIC_RELAXED);
+    return result;
+#endif
+}
+XBUFFER_INLINE void set_enter(Space& space, Enter reason) noexcept {
+#if defined(_MSC_VER) && !defined(__clang__)
+    static_cast<volatile Enter&>(space.enter) = reason;
+#else
+    __atomic_store(&space.enter, &reason, __ATOMIC_RELAXED);
+#endif
+}
+
 void enter_slowly(Space& space);
 XBUFFER_INLINE void enter(Space& space) {
-    if (space.enter != FREE_TO_CHANGE) [[unlikely]] {
+    if (enter_of(space) != FREE_TO_CHANGE) [[unlikely]] {
         enter_slowly(space);
     }
 }
@@ -140,7 +170,8 @@ XBUFFER_INLINE void enter(Space& space) {
 
 // `unit = Unit{}` leaves blocks that nobody uses and nobody has counted. The destructor of a container that still has a block
 // notes it here, for all messages of the program. borrow(), next() and tidy() of a buffer that somebody has changed since then
-// walk through the content once and count what is in use.
+// walk through the content once and count what is in use, but only one that has grown since the last time, is over its limit or
+// is for players: else one dropped record would make every message of the program count.
 inline constinit std::atomic<std::uint32_t> dropped{0};
 XBUFFER_COLD void note_drop() noexcept { dropped.fetch_add(1, std::memory_order_relaxed); }
 XBUFFER_INLINE constexpr void let_go(const Handle& container) noexcept {
@@ -196,7 +227,31 @@ struct HandleOf;
 
 // ---------------------------------------------------------------- the interface
 
-// The message that a record belongs to: the base class of every XBuffer. A function that works on a part of any message takes
+// A message that is only read, whatever it lies in: an XBuffer, an XSpace and an XView convert to it by themselves. A function
+// that reads a part of any message takes this and the part: std::string_view name_of(XConstSpace in, const Unit& unit). It is two
+// addresses and meant for arguments: it leads to that object, not to a copy.
+class XConstSpace {
+public:
+    XConstSpace(const XSpace& space) noexcept;
+
+    // The results are const so that `constant[name] = "Ada"` does not compile: it would change nothing but the result.
+    const std::string_view operator[](const XString& text) const noexcept;
+    template <class T>
+    const std::span<const T> operator[](const XVector<T>& list) const noexcept;
+    template <class K, class V>
+    XMapView<K, V> operator[](const XMap<K, V>& map) const noexcept;
+
+private:
+    template <class>
+    friend class XView;
+    friend struct image::Inside;
+    explicit XConstSpace(const image::Windows& view) noexcept : mWindows(&view) {}
+
+    const image::Windows* mWindows;
+    const image::Space* mSpace = nullptr;   // null for an XView. Only the checks of a debug build look at it
+};
+
+// The message that a record belongs to: the base class of every XBuffer. A function that changes a part of any message takes
 // this and the part: void rename(XSpace& in, Unit& unit).
 //
 // in[field] is the way to everything that is not a number. For a field that can be changed it gives an access: two addresses, of
@@ -215,17 +270,20 @@ public:
     template <class T>
     XOptionalAccess<T> operator[](XOptional<T>& optional) noexcept;
 
-    // The results are const so that `constant[name] = "Ada"` does not compile: it would change nothing but the result.
-    const std::string_view operator[](const XString& text) const noexcept;
+    const std::string_view operator[](const XString& text) const noexcept { return XConstSpace(*this)[text]; }
     template <class T>
-    const std::span<const T> operator[](const XVector<T>& list) const noexcept;
+    const std::span<const T> operator[](const XVector<T>& list) const noexcept {
+        return XConstSpace(*this)[list];
+    }
     template <class K, class V>
-    XMapView<K, V> operator[](const XMap<K, V>& map) const noexcept;
+    XMapView<K, V> operator[](const XMap<K, V>& map) const noexcept {
+        return XConstSpace(*this)[map];
+    }
 
-    // Gives `to` the content of `from`: a record, or a field of any type. `from` belongs to `source`, which can be this message
-    // or another one, and can be a part of what `to` has now.
+    // Gives `to` the content of `from`: a record, or a field of any type. `from` belongs to `source`, which can be this message,
+    // another buffer or a view, and can be a part of what `to` has now.
     template <class T>
-    void copy(T& to, const XSpace& source, const T& from);
+    void copy(T& to, XConstSpace source, const T& from);
 
 protected:
     XSpace(const image::Table& table, std::size_t limit) noexcept;
@@ -245,9 +303,14 @@ namespace image {
 struct Inside {
     static Space& of(XSpace& space) noexcept { return space.mSpace; }
     static const Space& of(const XSpace& space) noexcept { return space.mSpace; }
+    static const Windows& windows_of(XConstSpace space) noexcept { return *space.mWindows; }
 };
 inline Space& space_of(XSpace& space) noexcept { return Inside::of(space); }
 inline const Space& space_of(const XSpace& space) noexcept { return Inside::of(space); }
 
 }  // namespace image
+
+inline XConstSpace::XConstSpace(const XSpace& space) noexcept
+    : mWindows(&image::space_of(space).windows), mSpace(&image::space_of(space)) {}
+
 }  // namespace xbuffer

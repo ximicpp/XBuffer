@@ -68,7 +68,7 @@ using namespace game;
 void rename(XSpace& in, Hero& hero, std::string_view name) {
     in[hero.name] = name;
 }
-std::size_t length(const XSpace& in, const Hero& hero) {
+std::size_t length(XConstSpace in, const Hero& hero) {
     return in[hero.name].size();
 }
 
@@ -298,6 +298,11 @@ std::uint64_t receive(Server& server, const std::string& message) {
         for (const auto [slot, item] : view[unit.reserve[0].gear]) {
             sum += slot == Slot::head ? item : 0;
         }
+    }
+    if (!view[view->units].empty()) {
+        const Unit& first = view[view->units][0];
+        server.world.copy(server.world[server.world->units].emplace_back(), view, first);
+        sum += length(view, first.reserve[0]);
     }
     return sum;
 }

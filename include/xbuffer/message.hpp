@@ -27,8 +27,12 @@ bool take_first_memory(Space& space) noexcept;
 
 // Two images with the same number, unique in the process, have the same bytes; 0 is that of a buffer that nobody has changed. The
 // number stands for the content only as long as `enter` is UNTOUCHED. So this gives a new one if somebody has come in, and ends
-// all references: only next() and apply() of a delta can call it. copy_message() copies both.
+// all references: only next() can call it. copy_message() copies both.
 std::uint64_t change_of(Space& space) noexcept;
+// The same for who receives deltas: a new number whenever a call writes the content or lays it out anew, but not when somebody
+// comes in: a program may read through a buffer that is not constant between two frames. If it writes there, that is a mistake,
+// which debug builds find.
+XBUFFER_INLINE std::uint64_t base_of(const Space& space) noexcept { return static_cast<std::uint64_t>(space.base); }
 
 XErrc clear(Space& space) noexcept;                            // the content is T{}; the memory stays
 XErrc reserve(Space& space, std::size_t bytes) noexcept;       // for a message of this size
@@ -81,14 +85,16 @@ struct Held {
     Own lowest;
     Chains chains;
     Change change;
+    Change base;
     Enter enter;
     Piece* pieces;
 };
 // Then `enter` is HELD, and every call of rule 1 in buffer.hpp returns busy.
 XErrc hold(Space& space, Held& held) noexcept;   // busy, or no_memory if the message is in pieces and cannot be joined
-// What has changed stays. The watcher gives back the blocks after this.
+// What has changed stays, with new numbers. The watcher gives back the blocks after this. `enter` is UNTOUCHED again only if it
+// was so before and nobody has come in.
 void keep(Space& space, const Held& held) noexcept;
-// Everything new is dropped, after the watcher has put back the old bytes.
+// Everything new is dropped, after the watcher has put back the old bytes, and the numbers and `enter` are the old ones.
 void go_back(Space& space, const Held& held) noexcept;
 
 }  // namespace xbuffer::image

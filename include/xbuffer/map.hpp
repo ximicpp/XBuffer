@@ -129,9 +129,7 @@ public:
     bool empty() const noexcept;
 
 private:
-    friend class XSpace;
-    template <class>
-    friend class XView;
+    friend class XConstSpace;
     XMapView(const image::Windows& windows, const image::Handle& map) noexcept : mWindows(&windows), mMap(&map) {}
 
     const image::Windows* mWindows;
