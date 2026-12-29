@@ -278,7 +278,7 @@ XBUFFER_NOINLINE std::byte* grow(Space& space, Handle& list, const Contents& con
                                  const void* from, Outgrown& old) {
     const std::uint32_t stride = contents.stride;
     const std::uint32_t bytes = block_for(contents, needed, wanted);
-    const std::uint32_t capacity = stride == 1 ? bytes - std::uint32_t{sizeof(Room)} : static_cast<std::uint32_t>(wanted);
+    const std::uint32_t capacity = contents.kind == Kind::string ? bytes - std::uint32_t{sizeof(Room)} : static_cast<std::uint32_t>(wanted);
     const bool had = list.in_block();
     if (list.has_room()) {
         const Extent before = extent_of(space.windows, list, contents);
