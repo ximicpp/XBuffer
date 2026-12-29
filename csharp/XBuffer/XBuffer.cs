@@ -119,16 +119,19 @@ namespace XBufferNet {
         // buffer. It does not change the content.
         public ReadOnlySpan<byte> Pack() {
             XCtl* c = Live;
-            int room = PackRoom;
-            if (room > packedRoom) {
+            uint bytes = (uint)packedRoom;
+            XError error = Native.xc_pack_into(c, packed, &bytes);
+            if (error == XError.NoSpace) {
                 NativeMemory.Free(packed);
+                packed = null;
                 packedRoom = 0;
-                room = (int)Math.Min(room + (long)room / 4, int.MaxValue);
+                int room = (int)Math.Min(PackRoom * 5L / 4, int.MaxValue);
                 packed = (byte*)NativeMemory.Alloc((nuint)room);
                 packedRoom = room;
+                bytes = (uint)room;
+                error = Native.xc_pack_into(c, packed, &bytes);
             }
-            uint bytes = (uint)packedRoom;
-            Done(Native.xc_pack_into(c, packed, &bytes));
+            Done(error);
             return new ReadOnlySpan<byte>(packed, (int)bytes);
         }
         // Into memory of the program. NoSpace: `bytes` says how much is needed; PackRoom is always enough. OverLimit: the message

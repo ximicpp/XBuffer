@@ -29,23 +29,24 @@ struct Check {
     bool room = false;       // the check has ended at a block with room: the sender has sent an image
 };
 
-// The bytes behind the end of a content, up to the next multiple of 8.
+// The bytes behind the end of a content, up to the next multiple of 8. There is at least one byte of content.
 XBUFFER_INLINE std::uint64_t behind(const std::byte* content, std::uint64_t bytes) noexcept {
-    const std::uint64_t rest = (0 - bytes) & 7;
-    return rest != 0 ? load<std::uint64_t>(content + bytes + rest - 8) >> (64 - 8 * rest) : 0;
+    return load<std::uint64_t>(content + round_up(bytes) - 8) & ~(~std::uint64_t{0} >> 8 * ((0 - bytes) & 7));
 }
-XBUFFER_INLINE std::uint64_t check_flag(const std::byte* element, const Flag& flag) noexcept {
+XBUFFER_NOINLINE std::uint64_t check_flags(const std::byte* value, const Table& table) noexcept {
     std::uint64_t bad = 0;
-    const std::byte* const at = element + flag.offset;
-    for (std::uint32_t i = 0; i != flag.count; ++i) {
-        bad |= load<std::uint8_t>(at + i) & 0xfeu;
-    }
-    for (std::uint32_t i = 0; i != flag.rest; ++i) {
-        bad |= load<std::uint8_t>(at + 1 + i);
-    }
-    if (flag.value != 0 && load<std::uint8_t>(at) == 0) {
-        for (std::uint32_t i = 0; i != flag.value; ++i) {
-            bad |= load<std::uint8_t>(at - flag.value + i);
+    for (const Flag *flag = table.flags, *const end = flag + table.flag_count; flag != end; ++flag) {
+        const std::byte* const at = value + flag->offset;
+        for (std::uint32_t i = 0; i != flag->count; ++i) {
+            bad |= load<std::uint8_t>(at + i) & 0xfeu;
+        }
+        for (std::uint32_t i = 0; i != flag->rest; ++i) {
+            bad |= load<std::uint8_t>(at + 1 + i);
+        }
+        if (flag->value != 0 && load<std::uint8_t>(at) == 0) {
+            for (std::uint32_t i = 0; i != flag->value; ++i) {
+                bad |= load<std::uint8_t>(at - flag->value + i);
+            }
         }
     }
     return bad;
@@ -74,68 +75,125 @@ XBUFFER_NOINLINE bool texts_ascend(const std::byte* message, const std::byte* fi
     return true;
 }
 
-// `count` values, and all that is below them. False: a block is not where it has to be.
+// The text whose handle says that its block is the next one. `at` and `bad` are those of the check, in registers: a walk over short
+// texts changes them all the time.
+XBUFFER_INLINE bool check_text(const Check& check, std::uint32_t size, std::uint64_t& at, std::uint64_t& bad) noexcept {
+    const std::uint64_t bytes = round_up(size);
+    if (bytes - 1 >= check.end - at) {   // more than there are, or none
+        return false;
+    }
+    bad |= behind(check.message + at, size) | (size <= LENGTH_IN_PLACE);
+    at += bytes;
+    return true;
+}
+// A handle that is not what it has to be.
+XBUFFER_NOINLINE bool refuse(Check& check, std::uint64_t word, std::uint64_t bad) noexcept {
+    const std::uint64_t place = (word & 0xffff'ffff) - sizeof(Room);
+    check.room = (word & 7) == 0 && place - check.blocks < check.end - check.blocks;
+    check.bad = bad;
+    return false;
+}
+
+// Everything goes through these two: the containers in `count` values, and the block of a list or a map, which stands where it has
+// to, with all that is below it. False: a block is not where it has to be. The second is on its own because most containers in a
+// message are texts, and a loop over them needs few registers.
+bool check_values(Check& check, const std::byte* value, std::uint32_t count, const Table& table) noexcept;
+
+// Values with one text and nothing else to look at: texts, and records with a name.
+XBUFFER_NOINLINE bool check_texts(Check& check, const std::byte* handle, std::uint32_t count, std::uint32_t stride) noexcept {
+    std::uint64_t at = check.at;
+    std::uint64_t bad = check.bad;
+    for (; count != 0; --count, handle += stride) {
+        const std::uint64_t word = load<std::uint64_t>(handle);
+        if ((word & 3) == 2) {
+            bad |= check_text_in_place(word);
+        } else if (static_cast<std::uint32_t>(word) == (at | EXACT)) {
+            if (!check_text(check, static_cast<std::uint32_t>(word >> 32), at, bad)) {
+                return false;
+            }
+        } else if (word != 0) {
+            return refuse(check, word, bad);
+        }
+    }
+    check.at = at;
+    check.bad = bad;
+    return true;
+}
+XBUFFER_INLINE bool check_below(Check& check, const std::byte* values, std::uint32_t count, const Table& table) noexcept {
+    if (table.slot_count == 1 && table.flag_count == 0 && table.slots->contents.kind == Kind::string) {
+        return check_texts(check, values + table.slots->offset, count, table.size);
+    }
+    return table.slot_count + table.flag_count == 0 || check_values(check, values, count, table);
+}
+XBUFFER_NOINLINE bool check_block(Check& check, const Contents& contents, std::uint32_t size) noexcept {
+    const std::byte* const content = check.message + check.at;
+    const std::uint64_t left = check.end - check.at;
+    if (contents.kind != Kind::map) {
+        const std::uint64_t used = std::uint64_t{size} * contents.stride;
+        const std::uint64_t bytes = round_up(used);
+        if (bytes - 1 >= left) {   // more than there are, or none
+            return false;
+        }
+        check.at += bytes;
+        check.bad |= behind(content, used);
+        return check_below(check, content, size, *contents.element);
+    }
+    const MapShape& shape = contents.map;
+    const std::uint64_t bytes = shape.bytes(size, false);
+    if (bytes - 1 >= left) {
+        return false;
+    }
+    check.at += bytes;
+    const std::byte* const values = content + shape.places(size);
+    check.bad |= behind(content, std::uint64_t{size} * shape.key) | behind(values, std::uint64_t{size} * shape.value);
+    if (contents.key->kind == Kind::string) {
+        if (!check_below(check, content, size, *contents.element)) {
+            return false;
+        }
+        if (check.bad == 0) {   // or a text can lie anywhere
+            check.bad = !texts_ascend(check.message, content, size);
+        }
+    } else {
+        check.bad |= !keys_ascend(*contents.key, content, size);
+    }
+    return check_below(check, values, size, *contents.value);
+}
 XBUFFER_NOINLINE bool check_values(Check& check, const std::byte* value, std::uint32_t count, const Table& table) noexcept {
     const Slot* const slots_end = table.slots + table.slot_count;
+    std::uint64_t at = check.at;
+    std::uint64_t bad = check.bad;
     for (; count != 0; --count, value += table.size) {
-        for (std::uint32_t i = 0; i != table.flag_count; ++i) {
-            check.bad |= check_flag(value, table.flags[i]);
+        if (table.flag_count != 0) {
+            bad |= check_flags(value, table);
         }
         for (const Slot* slot = table.slots; slot != slots_end; ++slot) {
             const Contents& contents = slot->contents;
             const std::uint64_t word = load<std::uint64_t>(value + slot->offset);
             const std::uint32_t size = static_cast<std::uint32_t>(word >> 32);
-            if (static_cast<std::uint32_t>(word) != (check.at | EXACT)) {
-                if (word == 0) {
+            if (static_cast<std::uint32_t>(word) == (at | EXACT)) {
+                if (contents.kind == Kind::string) [[likely]] {
+                    if (!check_text(check, size, at, bad)) {
+                        return false;
+                    }
                     continue;
                 }
-                if (contents.kind == Kind::string && (word & 3) == 2) {
-                    check.bad |= check_text_in_place(word);
-                    continue;
-                }
-                const std::uint64_t place = (word & 0xffff'ffff) - sizeof(Room);
-                check.room = (word & 7) == 0 && place - check.blocks < check.end - check.blocks;
-                return false;
-            }
-            const std::byte* const content = check.message + check.at;
-            const std::uint64_t left = check.end - check.at;
-            if (contents.kind != Kind::map) {
-                const std::uint64_t used = std::uint64_t{size} * contents.stride;
-                const std::uint64_t bytes = round_up(used);
-                if (bytes - 1 >= left) {   // more than there are, or none
+                check.at = at;
+                check.bad = bad;
+                if (!check_block(check, contents, size)) {
                     return false;
                 }
-                check.at += bytes;
-                check.bad |= behind(content, used) | (contents.kind == Kind::string && size <= LENGTH_IN_PLACE);
-                if (contents.element->slot_count + contents.element->flag_count != 0 &&
-                    !check_values(check, content, size, *contents.element)) {
-                    return false;
+                at = check.at;
+                bad = check.bad;
+            } else if (word != 0) {
+                if (contents.kind != Kind::string || (word & 3) != 2) {
+                    return refuse(check, word, bad);
                 }
-                continue;
-            }
-            const MapShape& shape = contents.map;
-            const std::uint64_t bytes = shape.bytes(size, false);
-            if (bytes - 1 >= left) {
-                return false;
-            }
-            check.at += bytes;
-            const std::byte* const values = content + shape.places(size);
-            check.bad |= behind(content, std::uint64_t{size} * shape.key) | behind(values, std::uint64_t{size} * shape.value);
-            if (contents.key->kind == Kind::string) {
-                if (!check_values(check, content, size, *contents.element)) {
-                    return false;
-                }
-                if (check.bad == 0) {   // or a text can lie anywhere
-                    check.bad = !texts_ascend(check.message, content, size);
-                }
-            } else {
-                check.bad |= !keys_ascend(*contents.key, content, size);
-            }
-            if (contents.value->slot_count + contents.value->flag_count != 0 && !check_values(check, values, size, *contents.value)) {
-                return false;
+                bad |= check_text_in_place(word);
             }
         }
     }
+    check.at = at;
+    check.bad = bad;
     return true;
 }
 

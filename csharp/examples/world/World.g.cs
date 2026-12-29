@@ -6,7 +6,7 @@ using XBufferNet;
 
 namespace Game {
     public readonly unsafe struct WorldView : IXView<WorldView>, IXMessage {
-        public ref ulong tick { [MethodImpl(XT.Inline)] get => ref *(ulong*)XCtl.At(__c, __p + 0, __v, 8); }
+        public ref ulong tick { [MethodImpl(XT.Inline)] get => ref *(ulong*)XCtl.At(__c, __p, 0, __v, 8); }
         public XVectorOf<Unit> units { [MethodImpl(XT.Inline)] get => new XVectorOf<Unit>(__c, __p + 8, __v); }
         readonly XCtl* __c;
         readonly byte* __p;
@@ -23,11 +23,11 @@ namespace Game {
         static bool IXMessage.ToPlayers => true;
     }
     public readonly unsafe struct Unit : IXView<Unit> {
-        public ref uint id { [MethodImpl(XT.Inline)] get => ref *(uint*)XCtl.At(__c, __p + 0, __v, 4); }
-        public ref uint owner { [MethodImpl(XT.Inline)] get => ref *(uint*)XCtl.At(__c, __p + 4, __v, 4); }
-        public ref int x { [MethodImpl(XT.Inline)] get => ref *(int*)XCtl.At(__c, __p + 8, __v, 4); }
-        public ref int y { [MethodImpl(XT.Inline)] get => ref *(int*)XCtl.At(__c, __p + 12, __v, 4); }
-        public ref int hp { [MethodImpl(XT.Inline)] get => ref *(int*)XCtl.At(__c, __p + 16, __v, 4); }
+        public ref uint id { [MethodImpl(XT.Inline)] get => ref *(uint*)XCtl.At(__c, __p, 0, __v, 4); }
+        public ref uint owner { [MethodImpl(XT.Inline)] get => ref *(uint*)XCtl.At(__c, __p, 4, __v, 4); }
+        public ref int x { [MethodImpl(XT.Inline)] get => ref *(int*)XCtl.At(__c, __p, 8, __v, 4); }
+        public ref int y { [MethodImpl(XT.Inline)] get => ref *(int*)XCtl.At(__c, __p, 12, __v, 4); }
+        public ref int hp { [MethodImpl(XT.Inline)] get => ref *(int*)XCtl.At(__c, __p, 16, __v, 4); }
         public XString name { [MethodImpl(XT.Inline)] get => new XString(__c, __p + 20, __v); }
         readonly XCtl* __c;
         readonly byte* __p;
@@ -41,8 +41,8 @@ namespace Game {
         static XTypeRef IXView<Unit>.Type => __Types.__Unit;
     }
     public readonly unsafe struct MoveOrder : IXView<MoveOrder>, IXMessage {
-        public ref ulong player_id { [MethodImpl(XT.Inline)] get => ref *(ulong*)XCtl.At(__c, __p + 0, __v, 8); }
-        public ref uint unit_id { [MethodImpl(XT.Inline)] get => ref *(uint*)XCtl.At(__c, __p + 8, __v, 4); }
+        public ref ulong player_id { [MethodImpl(XT.Inline)] get => ref *(ulong*)XCtl.At(__c, __p, 0, __v, 8); }
+        public ref uint unit_id { [MethodImpl(XT.Inline)] get => ref *(uint*)XCtl.At(__c, __p, 8, __v, 4); }
         public XVector<int> waypoints { [MethodImpl(XT.Inline)] get => new XVector<int>(__c, __p + 12, __v); }
         readonly XCtl* __c;
         readonly byte* __p;

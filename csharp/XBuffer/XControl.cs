@@ -30,9 +30,15 @@ namespace XBufferNet {
         internal const uint Empty = 1, Untouched = 2, Held = 3, Gone = 4;       // `enter`
         internal const int Header = 32;     // the bytes in front of the root
 
-        // The place of a field, which the program is going to read or change.
+        // The place of a field, which the program is going to read or change. The offset comes on its own, so that the address is
+        // made by the load itself.
         [MethodImpl(XT.Inline)]
-        public static byte* At(XCtl* c, byte* place, uint number, int bytes) {
+        public static byte* At(XCtl* c, byte* record, int offset, uint number, int bytes) {
+            if (c->stamp != number) Look(c, record + offset, number, bytes);
+            return record + offset;
+        }
+        [MethodImpl(XT.Inline)]
+        internal static byte* At(XCtl* c, byte* place, uint number, int bytes) {
             if (c->stamp != number) Look(c, place, number, bytes);
             return place;
         }
@@ -62,22 +68,23 @@ namespace XBufferNet {
             uint unit = at >> 3;
             if (unit < c->firstUnits) return c->first + (nuint)unit * 8;
             uint there = unit - c->lastFrom;
-            return there < c->lastUnits ? c->last + (nuint)there * 8 : Native.xc_at(c, at & ~7u);
+            return there < c->lastUnits ? c->last + (nuint)there * 8 : Far(c, at);
         }
-        // The content of a list that has room for one more, else null. An exact block becomes a very large number here.
+        // On its own: a method with a native call in it is slower everywhere.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static byte* Far(XCtl* c, uint at) => Native.xc_at(c, at & ~7u);
+        // The content of a list whose block has a Room, in the first or the last piece. For all others one whose Room says 0, so
+        // that `size < Capacity(content)` is the only question. An exact block becomes a very large number here.
         [MethodImpl(XT.Inline)]
-        internal static byte* ContentWithRoom(XCtl* c, XHandle* list) {
-            uint unit = BitOperations.RotateRight(list->at, 3);
-            byte* content;
-            if (unit < c->roomFirst) {
-                content = c->first + (nuint)unit * 8;
-            } else {
-                uint there = unit - c->lastFrom;
-                if (there >= c->roomLast) return null;
-                content = c->last + (nuint)there * 8;
-            }
-            return list->size < *(uint*)(content - 8) ? content : null;
+        internal static byte* ContentWithRoom(XCtl* c, uint at) {
+            uint unit = BitOperations.RotateRight(at, 3);
+            if (unit < c->roomFirst) return c->first + (nuint)unit * 8;
+            uint there = unit - c->lastFrom;
+            return there < c->roomLast ? c->last + (nuint)there * 8 : NoRoom;
         }
+        [MethodImpl(XT.Inline)]
+        internal static uint Capacity(byte* content) => *(uint*)(content - 8);
+        static readonly byte* NoRoom = (byte*)NativeMemory.AllocZeroed(8) + 8;
         [MethodImpl(XT.Inline)]
         internal static ReadOnlySpan<byte> Text(XCtl* c, byte* handle) {
             uint at = ((XHandle*)handle)->at;

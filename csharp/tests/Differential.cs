@@ -94,6 +94,7 @@ internal static class Differential {
         using var cppShared = owner != null ? Peer.From(owner.Address) : new Peer(limit);
         using var attached = owner == null ? XBuffer<Kitchen>.Attach(cppShared.Address) : null;
         var shared = owner ?? attached;
+        Peer.SameLedgers(mine.Address, cpp.Address, cppShared.Address);
         var batch = new Batch(r);
         for (int step = 0; step < steps; ++step) {
             batch.Next();

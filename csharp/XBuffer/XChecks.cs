@@ -6,6 +6,7 @@ namespace XBufferNet {
     // The checks of development builds. While Enabled is true:
     //   - a view whose element was removed, or moved by its container, throws; else such a view reads and writes what lies there
     //     now, as a reference in C++ does;
+    //   - what was written through a `ref` that had ended is found by the next call that ends all views, and ends the program;
     //   - a buffer that was never disposed is reported.
     // On in programs whose own assembly is a debug build. Set it before the first buffer: it counts when a buffer is made.
     public static class XChecks {
