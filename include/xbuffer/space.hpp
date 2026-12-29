@@ -12,6 +12,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <span>
 #include <string_view>
 #include <type_traits>
@@ -110,6 +111,9 @@ inline constexpr std::uint32_t IS_CLEAN = 4;   // a message for players: blocks 
 inline constexpr std::uint32_t FOLLOWS = 8;    // the content came with apply() of a delta. Then nothing lays it out anew, for the
                                                // next frame changes the bytes where the sender has them
 inline constexpr std::uint32_t IS_SHARED = 16; // C++ of several libraries changes it, see expect_drops()
+// Nobody has to hear of a block, and the chains can be used.
+XBUFFER_INLINE bool is_usual(const Space& space) noexcept { return (space.careful & (IS_HELD | IS_TOLD)) == 0; }
+XBUFFER_INLINE bool is_clean(const Space& space) noexcept { return (space.careful & IS_CLEAN) != 0; }
 
 // Two libraries can change one message only if they have this number in common. The lowest byte is raised with every change of
 // Space, of SharedSpace in ext/share.hpp, of a class that they point to, or of the bytes of a message. With AddressSanitizer the
@@ -196,15 +200,39 @@ XBUFFER_INLINE void take_from_chain(Space& space, std::uint32_t chain, std::uint
     space.dead -= bytes;
 }
 // A block of this many bytes, a multiple of 8: its offset. From the chain of its size, or from the end; adds a piece if need be.
-// In a message for players it is all zeros, unless the caller says that it is going to write all of it.
-enum class Fill : std::uint32_t { some = 0, all = IS_CLEAN };
+// In a message for players it is all zeros, unless the caller says that it is going to write all of it. Every caller writes the
+// first 8 bytes: they have been a Dead, or become a Room.
+enum class Fill : bool { some, all };
+// Zeros for a new block at the end, and up to 24 bytes behind it, where there is nothing yet.
+XBUFFER_INLINE void clear_new(std::byte* place, std::size_t bytes) noexcept {
+    static_assert(COPY_SLACK >= 32);
+    if (bytes > 128) [[unlikely]] {
+        std::memset(place, 0, bytes);
+        return;
+    }
+    struct Zeros {
+        std::uint64_t a = 0, b = 0;
+    };
+    const auto clear_32 = [](std::byte* at) {   // not memset: GCC can make a `rep stos` of it, which takes 10 ns
+        store(at, Zeros{});
+        store(at + 16, Zeros{});
+    };
+    clear_32(place);
+    if (bytes > 32) {
+        clear_32(place + bytes - 32);
+        if (bytes > 64) {
+            clear_32(place + 32);
+            clear_32(place + bytes - 64);
+        }
+    }
+}
 struct NewBlock {
     std::uint32_t offset;
     std::byte* place;
 };
 // The same, or null if take_slowly() has to do it.
 XBUFFER_INLINE NewBlock take_quickly(Space& space, std::uint32_t bytes, Fill fill = Fill::some) noexcept {
-    if (!XBUFFER_POISON && (space.careful & ~static_cast<std::uint32_t>(fill)) == 0 && bytes <= MAX_SMALL_BLOCK) [[likely]] {
+    if (!XBUFFER_POISON && is_usual(space) && bytes <= MAX_SMALL_BLOCK) [[likely]] {
         const std::uint32_t chain = bytes / BLOCK_ALIGN - 1;
         if ((static_cast<std::uint64_t>(space.chains) >> chain & 1) != 0) {
             const std::uint32_t found = space.heads[chain];
@@ -217,7 +245,11 @@ XBUFFER_INLINE NewBlock take_quickly(Space& space, std::uint32_t bytes, Fill fil
         const std::uint32_t end = space.end;
         if (bytes <= space.room - end) [[likely]] {
             space.end = end + bytes;
-            return {end, at<true>(space.windows, end)};
+            std::byte* const place = at<true>(space.windows, end);
+            if (fill == Fill::some && is_clean(space)) {
+                clear_new(place, bytes);
+            }
+            return {end, place};
         }
     }
     return {0, nullptr};
@@ -232,15 +264,15 @@ XBUFFER_INLINE NewBlock take(Space& space, std::uint32_t bytes, Fill fill = Fill
 }
 // A block that nobody uses any more, or the end of one.
 XBUFFER_INLINE void give(Space& space, std::uint32_t offset, std::uint32_t bytes) noexcept {
-    if (XBUFFER_POISON || space.careful != 0 || bytes > MAX_SMALL_BLOCK) [[unlikely]] {
+    if (XBUFFER_POISON || !is_usual(space) || bytes > MAX_SMALL_BLOCK) [[unlikely]] {
         return give_slowly(space, offset, bytes);
     }
     if (offset + bytes == space.end && offset >= space.lowest) {
-        space.end = offset;
+        space.end = offset;   // what lies behind the end can be anything: whoever takes it clears it
         return;
     }
     std::byte* const block = at<true>(space.windows, offset);
-    if (block == nullptr) [[unlikely]] {
+    if (block == nullptr || is_clean(space)) [[unlikely]] {
         return give_slowly(space, offset, bytes);
     }
     space.dead += bytes;

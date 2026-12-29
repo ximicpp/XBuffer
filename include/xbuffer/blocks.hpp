@@ -149,7 +149,7 @@ inline constexpr std::uint32_t MIN_BYTES_TO_REMAP = 64u << 10;
 XBUFFER_NOINLINE bool lengthen_piece(Space& space, std::uint32_t bytes) noexcept {
     Piece* const piece = space.pieces;
     const std::uint32_t from = piece->from;
-    if (space.careful != 0 || bytes > MAX_USED - from) {
+    if (!is_usual(space) || bytes > MAX_USED - from) {
         return false;
     }
     const std::uint32_t room = std::min(static_cast<std::uint32_t>(round_up(bytes + bytes / 2)), MAX_USED - from);
@@ -158,7 +158,6 @@ XBUFFER_NOINLINE bool lengthen_piece(Space& space, std::uint32_t bytes) noexcept
         return false;
     }
     use_piece(space, static_cast<Piece*>(memory), room);
-    space.end = from + bytes;
     return true;
 }
 
@@ -356,7 +355,7 @@ XBUFFER_NOINLINE std::uint32_t take_slowly(Space& space, std::uint32_t bytes) {
         found = space.end;
         std::byte* const block = at(space.windows, found);
         open(block, bytes);
-        if ((space.careful & IS_CLEAN) != 0) {
+        if (is_clean(space)) {
             std::memset(block, 0, bytes);
         }
         space.end = found + bytes;
@@ -374,13 +373,15 @@ XBUFFER_NOINLINE void give_slowly(Space& space, std::uint32_t offset, std::uint3
 }
 // A block that whoever kept it for a while does not need any more.
 XBUFFER_NOINLINE void give_untold(Space& space, std::uint32_t offset, std::uint32_t bytes) noexcept {
-    if ((space.careful & IS_CLEAN) != 0) {
-        std::memset(at(space.windows, offset), 0, bytes);
-    }
     if (offset + bytes == space.end && offset >= space.lowest) {
         close(at(space.windows, offset), bytes);
         space.end = offset;
-    } else if ((space.careful & IS_HELD) != 0) {
+        return;
+    }
+    if (is_clean(space)) {
+        std::memset(at(space.windows, offset), 0, bytes);
+    }
+    if ((space.careful & IS_HELD) != 0) {
         space.dead += bytes;   // the chains are as they were, for the case that all this is undone
     } else {
         put_into_chain(space, offset, bytes);
@@ -392,13 +393,15 @@ XBUFFER_INLINE bool extend_block(Space& space, std::uint32_t offset, std::uint32
         return false;
     }
     if (bytes - before > space.room - space.end) {
-        return space.pieces != nullptr && offset == space.pieces->from && bytes >= MIN_BYTES_TO_REMAP && lengthen_piece(space, bytes);
+        if (space.pieces == nullptr || offset != space.pieces->from || bytes < MIN_BYTES_TO_REMAP || !lengthen_piece(space, bytes)) {
+            return false;
+        }
     }
     space.end = offset + bytes;
     if (XBUFFER_POISON || space.careful != 0) [[unlikely]] {
         std::byte* const more = at(space.windows, offset) + before;
         open(more, bytes - before);
-        if ((space.careful & IS_CLEAN) != 0) {
+        if (is_clean(space)) {
             std::memset(more, 0, bytes - before);
         }
         if ((space.careful & IS_TOLD) != 0) {

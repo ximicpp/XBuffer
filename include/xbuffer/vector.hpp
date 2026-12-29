@@ -11,6 +11,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <iterator>
 #include <memory>
 #include <new>
@@ -238,9 +239,11 @@ template <class T>
 XBUFFER_INLINE void XVectorAccess<T>::pop_back() const noexcept {
     image::expects(!empty(), "pop_back() of an empty list");
     std::uint32_t size = mHandle->size - 1;
-    if (mSpace.careful == 0 && (mHandle->at & 3) == 0) [[likely]] {   // it has room: as it is not empty, `at` is not 0
-        if constexpr (!image::IS_PLAIN<T>) {
-            image::release_below(mSpace, image::bytes_at(data() + size), 1, image::TABLE_OF<T>);
+    if (image::is_usual(mSpace) && (mHandle->at & 3) == 0) [[likely]] {   // it has room: as it is not empty, `at` is not 0
+        std::byte* const element = image::bytes_at(data() + size);
+        image::release_known<image::TABLE_OF<T>>(mSpace, element);
+        if (image::is_clean(mSpace)) {
+            std::memset(element, 0, sizeof(T));
         }
     } else {
         image::erase(mSpace, *mHandle, contents(), size, 1);

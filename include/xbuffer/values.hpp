@@ -48,7 +48,7 @@ XBUFFER_NOINLINE void change_text(Space& space, Handle& handle, std::string_view
 }
 // A handle without a block, as in a new record, and a short text need little.
 XBUFFER_NOINLINE void set_text(Space& space, Handle& handle, std::string_view text) {
-    if (!handle.in_block() && (space.careful & ~IS_CLEAN) == 0 && text.size() <= MAX_SMALL_BLOCK) [[likely]] {
+    if (!handle.in_block() && is_usual(space) && text.size() <= MAX_SMALL_BLOCK) [[likely]] {
         const std::uint32_t size = static_cast<std::uint32_t>(text.size());
         if (size <= LENGTH_IN_PLACE) {
             handle = text_in_place(text.data(), size);

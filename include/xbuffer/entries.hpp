@@ -123,7 +123,7 @@ XBUFFER_NOINLINE std::byte* insert_in_front(std::byte* at_key, std::byte* value,
 XBUFFER_NOINLINE std::byte* insert_entry(Space& space, Handle& map, const Contents& contents, std::uint32_t index, NewKey key) {
     const MapShape& shape = contents.map;
     const std::uint32_t size = map.size;
-    if (size >= MIN_MORE_ENTRIES && map.has_room() && space.careful == 0 && !shape.stays && contents.key->kind != Kind::string) {
+    if (size >= MIN_MORE_ENTRIES && map.has_room() && is_usual(space) && !shape.stays && contents.key->kind != Kind::string) {
         std::byte* content = content_of(space.windows, map);
         if (size == room_at(content).capacity) {
             content = grow_last_map(space, map, contents, 2 * size, key.bytes);
@@ -201,7 +201,7 @@ XBUFFER_NOINLINE void erase_entry(Space& space, Handle& map, const Contents& con
     std::byte* const at_key = parts.keys + std::size_t{index} * shape.key;
     release_entry(space, contents, at_key, parts.value(index, shape));
     Room& room = room_at(parts.keys);
-    const bool clean = (space.careful & IS_CLEAN) != 0;
+    const bool clean = is_clean(space);
     if (parts.places == nullptr && shape.stays && index != left) {
         parts.places = parts.keys + shape.places(room.capacity);
         number_places(parts.places, left + 1, shape.value);

@@ -139,6 +139,17 @@ XBUFFER_NOINLINE void release_below(Space& space, const std::byte* values, std::
         }
     }
 }
+// The same for one value of a type that the compiler knows. Often there is nothing below it.
+template <const Table& TABLE>
+XBUFFER_INLINE void release_known(Space& space, const std::byte* value) noexcept {
+    constexpr std::uint32_t FEW = 4;
+    const bool any = []<std::size_t... I>(const std::byte* at, std::index_sequence<I...>) XBUFFER_INLINE_LAMBDA {
+        return TABLE.slot_count > FEW || (object_at<Handle>(at + TABLE.slots[I].offset)->in_block() || ...);
+    }(value, std::make_index_sequence<TABLE.slot_count <= FEW ? TABLE.slot_count : 0>{});
+    if (any) {
+        release_below(space, value, 1, TABLE);
+    }
+}
 // The blocks belong to somebody else now.
 XBUFFER_INLINE void forget_blocks(std::byte* record, const Table& table) noexcept {
     for (std::uint32_t i = 0; i != table.slot_count; ++i) {
@@ -195,7 +206,7 @@ XBUFFER_NOINLINE void clear(Space& space, Handle& container, const Contents& con
         will_write(space, &room, sizeof(Room));
         will_end(space, content, bytes);
         release_elements(space, container, contents);
-        if ((space.careful & IS_CLEAN) != 0) {
+        if (is_clean(space)) {
             will_write(space, content, bytes);
             std::memset(content, 0, bytes);
         }
@@ -520,7 +531,7 @@ XBUFFER_NOINLINE std::byte* push_anyhow(Space& space, Handle& list, const Conten
 }
 XBUFFER_NOINLINE std::byte* push_with_room(Space& space, Handle& list, const Contents& contents) {
     const std::uint32_t size = list.size;
-    if (list.has_room() && space.careful == 0 && !XBUFFER_POISON) [[likely]] {
+    if (list.has_room() && is_usual(space) && !XBUFFER_POISON) [[likely]] {
         std::byte* const content = content_of(space.windows, list);
         const std::size_t used = std::size_t{size} * contents.stride;
         if (size < room_at(content).capacity) {   // it lies between the first and the last piece
@@ -551,13 +562,16 @@ XBUFFER_NOINLINE std::byte* push_slowly(Space& space, Handle& list, const Conten
     const std::uint32_t size = list.size;
     const std::size_t used = std::size_t{size} * stride;
     if (list.has_room() && size >= FIRST_ELEMENTS && used <= MAX_SMALL_BLOCK && begin + round_up(used) == space.end &&
-        begin > space.lowest && space.careful == 0 && !XBUFFER_POISON) {
+        begin > space.lowest && is_usual(space) && !XBUFFER_POISON) {
         const std::uint32_t bytes = static_cast<std::uint32_t>(round_up(2 * used));
         std::byte* const content = at<true>(space.windows, begin);
         if (content != nullptr && size == room_at(content).capacity && bytes <= space.room - begin) {
             space.end = begin + bytes;
             room_at(content).capacity = capacity_in(bytes + sizeof(Room), stride, 2 * std::uint64_t{size});
             list.size = size + 1;
+            if (is_clean(space)) {
+                clear_new(content + round_up(used), bytes - static_cast<std::size_t>(round_up(used)));
+            }
             return content + used;
         }
     }
@@ -568,7 +582,7 @@ XBUFFER_NOINLINE std::byte* push_slowly(Space& space, Handle& list, const Conten
 XBUFFER_INLINE void set_smaller_size(Space& space, Handle& list, const Contents& contents, std::byte* content, std::uint32_t size) noexcept {
     const std::uint32_t before = list.size;
     if (list.has_room()) {
-        if ((space.careful & IS_CLEAN) != 0) {
+        if (is_clean(space)) {
             const std::size_t stride = contents.stride;
             std::memset(content + size * stride, 0, (before - size) * stride);
         }

@@ -400,7 +400,7 @@ XBUFFER_COLD void start_ledger(Space& space) noexcept {
     }
     Book* const book = ::new (memory) Book;
     book->calls = &BOOK_CALLS;
-    if ((space.careful & IS_CLEAN) != 0) {   // what is dead in a message for players is 0
+    if (is_clean(space)) {   // what is dead in a message for players is 0
         book->pattern = std::byte{0};
     }
     space.ledger = book;

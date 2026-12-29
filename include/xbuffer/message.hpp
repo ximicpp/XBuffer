@@ -76,7 +76,6 @@ XErrc commit(Space& memory, Space& target, std::size_t bytes, std::size_t limit,
 // ---------------------------------------------------------------- the life of a buffer
 
 XBUFFER_INLINE bool is_held(const Space& space) noexcept { return (space.careful & IS_HELD) != 0; }
-XBUFFER_INLINE bool is_clean(const Space& space) noexcept { return (space.careful & IS_CLEAN) != 0; }
 
 XBUFFER_INLINE void show_empty(Space& space) noexcept {
     const std::uint32_t end = root_end(*space.table);
