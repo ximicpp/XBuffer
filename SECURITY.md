@@ -17,7 +17,7 @@ We aim to answer within 5 business days, and publish after a fix with a regressi
 In scope: any bytes that make one of these calls read or write outside its memory, run into undefined behavior, never end, or take
 memory beyond the limit of its receiver, or that do so when what was accepted is read or changed afterwards:
 
-- `load()`, `view()` and `commit()` of an `XReceiver<XLink::untrusted>`, and `to_host_order()` with one;
+- `load()`, `view()` and `commit()` of an `XReceiver<XLink::untrusted>`;
 - `view_fixed<XLink::untrusted, T>()`;
 - `handshake_check()`.
 

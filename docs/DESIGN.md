@@ -5,10 +5,10 @@ a C++ core, and for servers that spend most of their time on passing whole messa
 **handle**: where its content starts, counted from the beginning of the message, and how long it is. The version on
 `v3/native` stays as it is; the two are developed side by side and their messages are different.
 
-The core, [FORMAT.md](FORMAT.md) and [FINGERPRINT.md](FINGERPRINT.md) are those of this version. Until its part of the
-[plan](#13-the-plan) has replaced it, everything else in this branch, some tests, the demo and the other documents, is still
-what `v3/native` has, and is not built. The prototype that this design was tried with, and all measurements behind it, are
-in the history of this branch, `explore/offsets` in 5de0b1cb.
+What a program may rely on is in [API.md](API.md), the bytes are in [FORMAT.md](FORMAT.md); this page says why they are as they
+are, and how it is built. Still what `v3/native` has, and not built, are `ext/big_endian.hpp`, `contrib/debugger` with
+`tests/debugger`, the recipes in `packaging` and `bench/cppcon2024`. The prototype that this design was tried with, and all
+measurements behind it, are in the history of this branch, `explore/offsets` in 5de0b1cb.
 
 ## 1. What it has to do
 
@@ -219,12 +219,13 @@ The second window is there because a new message is filled exactly in its last p
 of 2.x to fill and send, with it 0.97.
 
 **Blocks.** A block comes from the chain of dead blocks of its size, or from the end. Chains: one for each size up to 256 bytes,
-then one for each factor of 4, of which the first 8 blocks are looked at. Their heads live in the buffer object and the links in the dead blocks, neither is in
-the format; a message that arrives has no chains, and its dead bytes come back with the next tidying. The last block goes back
-to the end. A list or a map that is the last block grows where it is. In messages for players a dead block is filled with zeros,
-so that no form contains old content. What lies behind the end can hold anything in every message: whoever takes it clears it,
-and a block at the end that is given back is not cleared, only the end moves. What is below a record or a list is given back from
-the last block to the first, so a program that fills it again gets the same block for the same field, and a delta has less to say.
+then one for each factor of 4, of which the first 8 blocks are looked at. Their heads live in the buffer object and the links in
+the dead blocks, neither is in the format; a message that arrives has no chains, and its dead bytes come back with the next
+tidying. The last block goes back to the end. A list or a map that is the last block grows where it is. In messages for players a
+dead block is filled with zeros, so that no form contains old content. What lies behind the end can hold anything in every
+message: whoever takes it clears it, and a block at the end that is given back is not cleared, only the end moves. What is below a
+record or a list is given back from the last block to the first, so a program that fills it again gets the same block for the same
+field, and a delta has less to say.
 
 **Tidying** lays the content out again without dead blocks. Blocks of 64 bytes or more that had room keep some: an eighth of
 their content at least, half of it at most, from 4 KB on all of it.
@@ -258,8 +259,8 @@ time, and the memory of a received object is 0.90 of 2.x, of a small one 0.71, o
 
 **Zeros.** In messages for players everything that is no longer content is zeroed at once, as
 [API.md](API.md#messages-exchanged-with-players) says: dead blocks, removed elements, the tail of a shortened text and the value
-that a map has given up. Room is zeroed when it is taken, up to 128 bytes with a few stores. A message with dropped records is tidied before its bytes go anywhere; if
-there is no memory for that, it is not given out, also not by the next call.
+that a map has given up. Room is zeroed when it is taken, up to 128 bytes with a few stores. A message with dropped records is
+tidied before its bytes go anywhere; if there is no memory for that, it is not given out, also not by the next call.
 
 In all other messages nobody clears new room, unlike on `v3/native`: it would cost 4 to 7% where messages are filled
 (`rich.new_fill_send`, GCC, 1.11 instead of 1.04 of 2.x). **So what `borrow()` and the frames of deltas give for a type without
@@ -334,16 +335,14 @@ came from:
 
 ### When references end
 
-This is the whole rule, for C++, C# and Python:
+[API.md](API.md#when-references-end) has the whole rule, for C++, C# and Python: calls for the whole message, rule 1, end all
+references; changes of its own list or map end one to an element, rule 2; nothing else does, rule 3. What it rests on:
 
-1. All references into a message end with `borrow()`, `next()`, `tidy()`, `load()`, `commit()`, `prepare()`, `apply()`,
-   `clear()`, `copy_from()`, `reserve()`, with moving and swapping it, for both buffers, with the beginning and the end of a
-   transaction, and with the buffer.
-2. A reference to an element ends when its own list gets or loses elements in front of it or has to grow; a reference to a value
-   of a map with [values that stay](#3-the-bytes) when its own key goes or the map has to grow. The first key that goes from a map
-   without room, as messages from elsewhere have them, also counts as growing: the map gets its places then.
-3. Nothing else ends one. Memory of a message is not given back before a call of rule 1, so breaking rule 2 does not touch
-   memory of somebody else. One exception: the list of 64 KB or more in [section 4](#4-the-memory-of-a-message).
+- Offsets count from the message, and a message grows by [pieces](#4-the-memory-of-a-message), so no block moves before a call of
+  rule 1. The memory of a message is not given back before either, so breaking rule 2 does not touch memory of somebody else. One
+  exception: the list of 64 KB or more that lies alone in the last piece.
+- [Values that stay](#3-the-bytes) in a map end only with their own key or when the map has to grow. The first key that goes from
+  a map without room, as messages from elsewhere have them, counts as growing: the map gets its places then.
 
 ### Coming in
 
@@ -371,7 +370,7 @@ has 0, and a program without deltas pays nothing:
 | `change` | a sender: are these the bytes that I have sent? | `next()`, if somebody has come in since the last one; and everything in the next row, but see `copy_from()` below |
 | `base` | a receiver: is this still the image that my frames change? | every call that writes the content or lays it out anew: `load()`, `commit()`, `clear()`, `copy_from()`, `apply()`, a tidying, a transaction that is committed. Not joining pieces, which changes no byte of the image |
 
-- `change` means what the number of [`v3/native`](API.md#change-numbers) means, the same number, the same bytes, as long as
+- `change` means what the number of `v3/native` means, the same number, the same bytes, as long as
   the note "nobody has come in" is there. `copy_from()` copies the number and the note if there is one. Otherwise the copy gets
   a number of its own. It copies `base` and that the content is a receiver's whenever it copies the image as it is, so an
   `XDeltaReceiver` can be copied together with its buffer. Moving a buffer takes everything along.
@@ -385,16 +384,8 @@ has 0, and a program without deltas pays nothing:
 
 ### States
 
-`busy` changes nothing. `load()` inspects the message first, so it reports a damaged one also in a buffer that is busy.
-
-| State | Root to change, `buffer[...]` | Constant root, `view` | `borrow`, `next`, `tidy` | `pack` | `transact` | `load` `commit` `prepare` `apply` `copy_from` `clear` `reserve` | Moved, swapped | Destroyed |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Empty, or moved from | takes memory, `T{}` | `T{}` | sends `T{}` | writes `T{}` | takes memory first | works | works | works |
-| With content | works | works | works | works | works | works | works | works |
-| Inside its own `transact()` | works, see above | sees the content as it is now | `busy` | `busy` | `busy` | `busy` | ends the program | ends the program |
-| Over its limit | works | works | works, says `over_limit` | works, says `over_limit` | commits if not larger than before | works | works | works |
-
-In C# `busy` is an `XError` or, where a call returns none, an exception; and so is what ends the program in C++.
+[API.md](API.md#states) has the table: what every call does in every state of a buffer. `tests/public/test_buffer.cpp` has a case
+for each cell. In C# `busy` is an `XError` or, where a call returns none, an exception; and so is what ends the program in C++.
 
 ### Mistakes
 
@@ -660,8 +651,8 @@ C# has to be at least as fast as C# on `v3/native` in every cell of [Bench.cs](.
 | change one number, make and apply the delta | 0.89 | 0.92 |
 | change 3% of the units, make and apply the delta | 0.92 | 0.94 |
 
-A transaction that changes one number takes 75 ns with 20 units and with 1,000. If it is one of the sender, making and applying the
-delta of 1,000 units takes 250 ns with it, and 1,500 ns without.
+A transaction that changes one number takes 75 ns with 20 units and with 1,000. If it is one of the sender, making and applying
+the delta of 1,000 units takes 250 ns with it, and 1,500 ns without.
 
 Judge a change by its instructions first and by its time in many places second: this machine has minutes in which everything
 takes 1.3 times as long. Public numbers come from an Apple M4 only.
@@ -778,6 +769,12 @@ sockets.
 
 **Part 7, review, documents, platforms.** An independent review of the whole, GUIDE, API, CSHARP, PERFORMANCE and README, one
 pass on every platform.
+- Built: the review found five defects, which are fixed and have tests: a handle to offset 0 that `view()` took, a memory handler
+  that throws inside a transaction and is caught there, loops of C# and of Python over a list that `realloc()` has moved, and a
+  loop over a map that did not compile for 32-bit hosts. The documents describe this version. The rules for programs, among them
+  [when references end](API.md#when-references-end) and the [states](API.md#states), moved from here to API.md.
+- Not done: `PERFORMANCE.md` still has the numbers of `v3/native` on an Apple M4, and what the first paragraph of this page names
+  is not ported.
 
 ## 14. What was decided against
 

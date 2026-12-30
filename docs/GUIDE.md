@@ -1,19 +1,21 @@
 # Guide
 
-XBuffer moves state between C++ programs that share the same types: server to server, and between Linux servers and Windows,
-macOS, iOS and Android clients. A message is a C++ struct whose strings, lists and maps lie with it in one block of memory. The
-program reads and changes the struct, and that block is what it sends.
+XBuffer moves state between programs that share the same types: server to server, and between Linux servers and Windows, macOS,
+iOS and Android clients. A message is a C++ struct whose strings, lists and maps lie with it in one block of memory. The program
+reads and changes the struct, and that block is what it sends. C# and Python programs work on the same memory, without a copy, and
+can share one message with C++ in the same process.
 
-This page shows how to use the library, one task at a time. What every call does in every case is in [API.md](API.md).
+This page shows how to use the library from C++, one task at a time. What every call does in every case is in [API.md](API.md).
+[CSHARP.md](CSHARP.md) and [the page for Python](../python/README.md) show the same for these languages.
 
 ## Does it fit?
 
-It fits when both ends are built from the same C++ types and the receiver changes the data or passes it on. Take something else
-when
+It fits when both ends are built from the same types and the receiver changes the data or passes it on. Take something else when
 
 | Your situation | Consider |
 | --- | --- |
-| A program at the other end is written in a language other than C++ or C# ([experimental](CSHARP.md)) | FlatBuffers, Cap'n Proto, Protocol Buffers |
+| A program at the other end is written in a language other than C++, [C#](CSHARP.md) or [Python](../python/README.md) (both experimental) | FlatBuffers, Cap'n Proto, Protocol Buffers |
+| A host has the highest byte first | the version of XBuffer on the branch [`v3/native`](https://github.com/ximicpp/XBuffer/tree/v3/native) |
 | Fields are renamed, removed or reordered between versions that talk to each other. XBuffer types only get new fields, in bytes that were kept for them | Protocol Buffers |
 | Data is made once and then only read | FlatBuffers, Cap'n Proto, cista |
 | Nothing matters more than the smallest message ([sizes](PERFORMANCE.md#a-character)) | zpp::bits |
@@ -21,7 +23,7 @@ when
 ## Start
 
 ```sh
-git clone --depth 1 https://github.com/ximicpp/XBuffer.git
+git clone --depth 1 --branch v3/handle https://github.com/ximicpp/XBuffer.git
 cd XBuffer
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --parallel
@@ -56,7 +58,7 @@ struct Unit {
 struct View {                           // what one client sees of the map
     std::uint64_t tick;
     XMap<std::uint32_t, Unit> units;
-    XSpare<12> spare;                   // room for fields of a later version
+    XSpare<16> spare;                   // room for fields of a later version
 };
 struct Move {
     std::uint32_t unit;
@@ -74,44 +76,54 @@ XBUFFER_CLIENT_MESSAGE(Move, "game.Move")
   reflection, `<xbuffer/ext/reflection.hpp>` makes these lines unnecessary.
 - `XBUFFER_CLIENT_MESSAGE` is for what is **exchanged with players**: no byte of it is anything but its content. Everything
   between your own programs is an `XBUFFER_MESSAGE`. Nothing reports a missing mark: players could then find deleted content in
-  frames, and what was in memory before in the padding of records.
+  frames, and whatever the server had in its memory before.
 - **End every message that is stored, or that programs of different ages exchange, with an `XSpare`**, in the first version.
   Without it any new field makes a new message, which older programs refuse.
 - Everything alive in a buffer is sent. What a player may see is an object of its own, apart from what only the server knows.
 
 ## Change and read
 
+Numbers are plain fields. Strings, lists and maps go through the buffer, `view[field]`, because only the buffer knows where in the
+message their content lies:
+
 ```cpp
 XBuffer<View> view(256 << 10);                    // at most this large; keep it, it keeps its memory
 
-XStatus status = view.edit([&](View& v) {         // plain references to plain structs
-    v.tick += 1;
-    v.units[7].name = "Archer";                   // a new unit, unless there is one
-    for (auto&& [id, unit] : v.units) {
-        unit.x += 1;
-    }
-});
-if (!status) {
-    std::fprintf(stderr, "%s\n", status.message());
+view->tick += 1;                                  // the root, like a pointer to a View
+Unit& archer = view[view->units][7];              // a new unit, unless there is one
+archer.x = 40;                                    // a plain reference to a plain struct
+view[archer.name] = "Archer";
+for (auto [id, unit] : view[view->units]) {
+    unit.health -= 1;
 }
-
-const std::int32_t health = view.read([](const View& v) {
-    const auto unit = v.units.find(7);
-    return unit != v.units.end() ? unit->second.health : 0;
-});
 ```
 
-- **All changes of the content happen in `edit()`.** Its references end with it. Inside it, a reference to an element of a
-  container ends when that container grows, as with `std::vector`, and all references to entries of a map end when a key comes to
-  it or goes.
-- `edit()` does not fail in the middle. It returns `over_limit` when the message is now larger than the limit of the buffer; the
-  changes are there all the same. For a change that must be given up then, use a [transaction](#change-everything-or-nothing).
-- Containers live inside a buffer. An `XString` on the stack, or a record with containers copied out of its buffer, is a mistake
-  that the compiler or the first run finds. Make a new element in its place, `v.path.emplace_back()`, and fill it there.
+What changes nothing takes a constant buffer. A function that works on a part of a message takes the part and the message:
+
+```cpp
+std::int32_t health_of(const XBuffer<View>& view, std::uint32_t id) {
+    const auto units = view[view->units];
+    const auto at = units.find(id);
+    return at != units.end() ? at->second.health : 0;
+}
+void rename(XSpace& in, Unit& unit, std::string_view name) {       // of any message that has units
+    in[unit.name] = name;
+}
+std::size_t letters(XConstSpace in, const Unit& unit) {            // and one that only reads
+    return in[unit.name].size();
+}
+```
+
+- **Know when references end.** A reference to an element ends when its own list grows, or loses something in front of it, as with
+  `std::vector`; other lists do not matter. All references end when the message is sent, received, or changed as a whole.
+  [The rule](API.md#when-references-end) has three sentences.
+- A change never fails: a message that has become larger than its limit is found when it is sent. A change that must be given up
+  then is a [transaction](#change-everything-or-nothing).
+- Containers live inside a buffer. Make a new element in its place, `emplace_back()`, and fill it there. A record with containers
+  is copied with `buffer.copy(to, source, from)`, also from another message, and taken from one list to another with
+  [`extract()`](API.md#containers).
 - For a count that came from outside call `try_resize()`, which can say no. `resize()` always succeeds: without memory
   [it ends the program](API.md#memory).
-- Many changes that belong together go into one `edit()`: opening one costs as much as a few writes, and the message is tidied up
-  once, at its end.
 
 ## Send
 
@@ -129,6 +141,12 @@ if (const XWire wire = view.borrow()) {           // valid until the buffer chan
     send(wire.data(), wire.size());
 }
 ```
+
+Both report `over_limit` if the content is larger than the limit of the buffer. The bytes are there all the same: what is too
+large for a client can still be stored.
+
+**A program that only calls `pack()` calls `view.tidy()` once after each round of changes.** `borrow()` takes out what is no
+longer in use when there is much of it; `pack()` changes nothing, and without `tidy()` the message in memory grows on and on.
 
 An image, what `borrow()` gives, has room in it for changes to come, so it is larger than a compact message. To make the
 compact one `pack()` walks through the content, which takes several times as long as copying the bytes of an image.
@@ -151,7 +169,7 @@ message, and takes the compact form only.
 
 | Call | What it does | For |
 | --- | --- | --- |
-| `load(buffer, bytes)` | copies the message into a buffer; it is an object at once | what is kept, changed or passed on |
+| `load(buffer, bytes)` | copies the message into a buffer; it is an object at once | what is kept, changed, copied from or passed on |
 | `view<T>(bytes)` | reads the message where it lies | an order that is carried out and forgotten |
 | `prepare<T>(size)`, `commit(buffer)` | lets the network write into the memory in which the message stays | large objects ([example](../examples/server_to_server.cpp)) |
 
@@ -161,16 +179,19 @@ void on_order(std::uint32_t players_unit, std::string_view packet) {
     if (!order) {
         return refuse(order.status().message());
     }
-    if (order->unit != players_unit || order->path.size() % 2 != 0) {      // nobody has looked at the values yet
+    const std::span<const std::int32_t> path = order[order->path];
+    if (order->unit != players_unit || path.size() % 2 != 0) {             // nobody has looked at the values yet
         return refuse("not an order of this player");
     }
-    move(order->unit, order->path);
+    move(order->unit, path);
 }
 ```
 
 - A message that is refused changes nothing: the buffer is as before.
 - **The check says that the message can be read safely. It says nothing about its values**: check them like those of any request.
 - Every message carries the fingerprint of its type: `wrong_type` means that the two programs were built with different fields.
+- A server that passes messages on receives with `prepare()`, changes a few fields and sends with `borrow()`: the message is
+  never copied, and the content below a field that nobody asks for is never looked at.
 
 ## Send only what changed
 
@@ -205,8 +226,10 @@ struct ClientSide {
 
 - Frames arrive in order, and none may be missing: a TCP connection, or a numbered channel of your own.
 - Frames are for receivers that trust the sender: server to client, server to server. A client sends whole messages.
-- The sender keeps a copy of the object, and compares all of it after an `edit()`. For a large object with small changes use
-  `sender.transact()`, which compares only the places that the change names.
+- The sender keeps a copy of the object and compares all of it, unless nobody has changed it. For a large object with small
+  changes use `sender.transact()`, which compares only the places that the change names. What only reads the object does so
+  through a constant reference, or it counts as a change.
+- **The program only reads the buffer of a receiver.** What it writes there is lost or worse, and only a debug build notices.
 - Frames contain bytes of both messages, so mark the type with `XBUFFER_CLIENT_MESSAGE` if players get them.
 
 ## Change everything or nothing
@@ -218,22 +241,23 @@ struct Player {
     std::int64_t gold;
     std::uint32_t unit;
     XMap<std::uint32_t, std::int32_t> items;
-    XSpare<8> spare;
+    XSpare<12> spare;
 };
 XBUFFER_RECORD(Player, gold, unit, items, spare)
 XBUFFER_MESSAGE(Player, "game.Player")
 
 XStatus buy(XBuffer<Player>& player, std::uint32_t item, std::int64_t price) {
     return transact(player, [&](const Player& p, XWriter& w) {
-        w.write(p.gold) -= price;                 // every place that is written is named first
-        w.entry(p.items, item) += 1;
+        w.write(p.gold) -= price;                 // the content is constant: every place that is written is named
+        w[p.items][item] += 1;
         return p.gold >= 0;                       // false: all is as before
     });
 }
 ```
 
 Everything is put back as well when the function throws, when the message would be over its limit, and when there is no memory.
-The content is `const`, so a write that was not named does not compile.
+The writer has all functions of the buffer: `w[p.name] = "Ada"`, `w[p.heroes].emplace_back()`. Functions that change the buffer
+itself can be called too; if they begin at its root, the whole message is saved first.
 
 ## Versions
 
@@ -247,7 +271,7 @@ struct Player2 {
     std::uint32_t unit;
     XMap<std::uint32_t, std::int32_t> items;
     std::uint32_t guild;                          // 0 in a message from version 1
-    XSpare<4> spare;
+    XSpare<8> spare;
 };
 XBUFFER_RECORD(Player2, gold, unit, items, guild, spare)
 XBUFFER_EVOLVES(Player2, Player)                  // does not compile if version 1 could not read it
@@ -292,30 +316,64 @@ const Position* read_position(std::span<const std::byte> message) {
 }
 ```
 
+## C# and Python
+
+Both work on the memory of the message, as C++ does, and send the same bytes. A small program that includes your header writes the
+C# or Python code of the types.
+
+```csharp
+using var view = new XBuffer<View>(limit: 256 << 10);
+View v = view.Root;
+v.tick += 1;                                      // fields are references into the message
+Unit archer = v.units.GetOrAdd(7);
+archer.x = 40;
+archer.name.Set("Archer");
+socket.Send(view.Pack());
+```
+
+```python
+view = messages.View(limit=256 << 10)
+view.root.tick += 1
+archer = view.root.units.add(7)
+archer.x, archer.name = 40, "Archer"
+socket.send(view.pack())
+```
+
+In one process they can work on a message of C++, and C++ on one of theirs, in turn, without a copy: game rules in C# on top of
+a C++ server, for example. All of them have the same rule for [when references end](API.md#when-references-end).
+[CSHARP.md](CSHARP.md#9-one-message-with-c) and [the page for Python](../python/README.md#7-one-message-with-c) show how.
+
+| | C++ | C# | Python |
+| --- | --- | --- | --- |
+| Read, change, send, receive, handshake | yes | yes | yes |
+| Transactions, deltas | yes | yes | no |
+| Fixed messages, `try_resize()` | yes | no | no |
+
 ## Threads
 
-One thread at a time uses a buffer. Any number may call `read()` and `pack()` at the same time while nobody changes it. Give
-each object that one thread owns, a player, a city, a view, a buffer of its own: it can then be sent, saved and moved to another
-server without the others. Nothing in the library is shared between two buffers.
+One thread at a time uses a buffer. Any number may read a constant one and `pack()` it at the same time while nobody changes it.
+Give each object that one thread owns, a player, a city, a view, a buffer of its own: it can then be sent, saved and moved to
+another server without the others.
 
 ## Errors
 
 - Calls that can fail return an [`XStatus`](API.md#results), or an object that has one; the compiler warns when it is ignored. The
   library throws nothing and works without exceptions and RTTI.
-- **Mistakes of the program end it** with a line that begins with `XBuffer: `, in release builds too: a container that grows
-  outside its buffer, a buffer that is destroyed inside its own `edit()`.
+- **Mistakes of the program end it** with a line that begins with `XBuffer: `, some of them in release builds too: a buffer that
+  is destroyed inside its own transaction, a field of another message that leads out of this one.
 - Debug builds look for more: [the list](API.md#settings). Run your tests once with AddressSanitizer: it then reports a
-  reference that is used after its container has changed.
-- [contrib/debugger](../contrib/debugger/README.md) shows the content in gdb, lldb and Visual Studio.
+  reference that is used after it has ended, in the line that uses it.
 
 ## Speed
 
 - **Keep buffers, strings and receivers.** A buffer that has been filled once needs no memory for the next message. Assign and
   `clear()` instead of making new ones.
 - `reserve(bytes)` on a new buffer whose size is known saves the growing. Very many small objects need it: an empty buffer takes
-  1 KB with the first `edit()`.
-- Between servers use `borrow()` at one end and `load()` or `prepare()` at the other: two copies of memory, whatever is in it.
-- In a loop over many objects, one `edit()` around the changes of an object, not one for each field.
+  1 KB with its first change.
+- Between servers use `borrow()` at one end and `prepare()` at the other: no copy but that of the network, whatever is in the
+  message.
+- In a loop take the access once, `const auto units = view[view->units];`. Finding the content costs little, but not nothing.
+- Lists of numbers, and of records without containers, are arrays: `data()`, `append()` and `assign()` take them as a whole.
 - State that is used together lies in one buffer. A thread that goes through thousands of small buffers waits for memory more
   often than one that goes through one large list.
 

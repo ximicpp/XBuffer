@@ -8,7 +8,7 @@
 | For C++26 [reflection](API.md#headers-and-targets) | GCC 16, or the P2996 Clang |
 | CMake | 3.20; or no CMake at all, see [below](#without-cmake) |
 | Other libraries | none |
-| Hosts | 64-bit and [32-bit](#32-bit-hosts); lowest byte first, or [highest](#hosts-with-the-highest-byte-first) |
+| Hosts | 64-bit and [32-bit](#32-bit-hosts), with the lowest byte first |
 
 The library is header-only and works with or without exceptions and RTTI. `pack()` writes the same bytes on all platforms, and
 each reads what the others send.
@@ -18,7 +18,7 @@ each reads what the others send.
 ```cmake
 include(FetchContent)
 FetchContent_Declare(xbuffer
-    URL https://github.com/ximicpp/XBuffer/archive/refs/heads/main.tar.gz)   # or refs/tags/vX.Y.Z.tar.gz
+    URL https://github.com/ximicpp/XBuffer/archive/refs/heads/v3/handle.tar.gz)   # or a commit: archive/COMMIT.tar.gz
 FetchContent_MakeAvailable(xbuffer)
 target_link_libraries(my_app PRIVATE XBuffer::core XBuffer::delta)
 ```
@@ -65,22 +65,21 @@ They need nothing but this:
   the same as elsewhere. The CMake targets do not set them, because they change every struct of the program.
 - 32-bit Windows programs are linked with `/LARGEADDRESSAWARE`, if they hold much.
 
-## Hosts with the highest byte first
-
-IBM Z and big-endian POWER, with GCC or Clang. The program links `XBuffer::big_endian` and converts each message with one call
-after `pack()` and one before `load()` ([API.md](API.md#big-endian-hosts)); deltas do it by themselves. For the programs at the
-other end nothing changes. Fixed messages do not compile there.
+On hosts with the highest byte first, such as IBM Z, the headers do not compile. The version on
+[`v3/native`](https://github.com/ximicpp/XBuffer/tree/v3/native) runs there.
 
 ## Notes for single compilers
 
 - **MSVC**: do not use `[[no_unique_address]]` in shared types; MSVC ignores it.
 - **MinGW-w64 GCC before 16** frees the `thread_local` variables of a thread before it runs their destructors
-  ([GCC bug 80816](https://gcc.gnu.org/bugzilla/show_bug.cgi?id=80816)): clear such a buffer before its thread ends. Each
-  `edit()` takes memory from the heap there. A MinGW library meets an MSVC program only through a C interface.
+  ([GCC bug 80816](https://gcc.gnu.org/bugzilla/show_bug.cgi?id=80816)): do not keep a buffer in one of them. A MinGW library
+  meets an MSVC program only through a C interface.
 - **Reflection**: `-std=c++26 -freflection` with GCC 16. CMake makes the target `XBuffer::reflection` when the compiler has it.
   The messages are the same as with `XBUFFER_RECORD` lines, so each end of a link chooses for itself.
-- **Shared libraries**: an `edit()` in one library may call code of another that grows containers, if both share the list of open
-  scopes: `XBUFFER_SHARED_SCOPES` in the [settings](API.md#settings).
+- **Shared libraries** can change each other's buffers if both have the same version of XBuffer, and AddressSanitizer both or
+  none; compilers and [settings](API.md#settings) can differ. Each buffer brings along the functions of the heap it came from, so
+  the library that made it stays loaded as long as it is used. It goes over as `void*`, from
+  [`XShared`](CSHARP.md#9-one-message-with-c) to `from()`, unless both have the same compiler.
 
 ## What is checked
 
@@ -90,6 +89,6 @@ A platform counts as supported when it has passed all tests, and reads and write
 | When | Where |
 | --- | --- |
 | Every pull request to `main`, on GitHub | Linux x86-64: GCC 13; Clang 18, also with AddressSanitizer and UndefinedBehaviorSanitizer. Windows x64: MSVC. macOS arm64: Apple clang. C# on Linux and Windows |
-| Before a release, with [`tools/native_targets.sh`](../tools/native_targets.sh) | Linux x86-64: GCC 16 and P2996 Clang with reflection. Windows x64 and x86: MSVC, clang-cl, MinGW-w64 GCC. Android arm64-v8a and armeabi-v7a. Linux i386, armhf and s390x. iOS simulator |
+| Before a release, with [`tools/native_targets.sh`](../tools/native_targets.sh) | Linux x86-64: GCC 16 and P2996 Clang with reflection. Windows x64 and x86: MSVC, clang-cl, MinGW-w64 GCC. Android arm64-v8a and armeabi-v7a. Linux i386 and armhf. iOS simulator |
 
 Not checked: consoles, a build inside an Unreal project.

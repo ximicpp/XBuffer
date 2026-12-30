@@ -79,7 +79,7 @@ world.gold.GetOrAdd(id) += 10;                                  // a new entry i
 
 ## 4. When views and references end
 
-As in C++ ([docs/DESIGN.md](DESIGN.md#when-references-end)):
+As in C++ ([docs/API.md](API.md#when-references-end)):
 
 1. **A call for the whole message ends all of them**: `Borrow`, `Tidy`, `Clear`, `Reserve`, `CopyFrom`, `Load`, `Prepare`,
    `Commit`, `Next`, `Apply` and `Dispose`, and `Transact` when it begins and when it ends. `Pack` and `SizeBytes` do not. Take
@@ -168,8 +168,8 @@ if (receiver.Apply(view, frame, Limit) != XError.Ok) AskForWhole();
 - `Next` of a buffer that was not touched since the last one takes some nanoseconds. Otherwise it compares the whole message,
   about a microsecond for 48 KB. After `sender.Transact(world, ...)` it compares only what that has looked at, if nobody has used
   `Root`.
-- `Next` throws for a message above its limit, and the next frame is whole then. `TryNext` returns `XError.OverLimit` together with
-  the frame, which counts.
+- `Next` throws for a message above its limit, and the next frame is whole then. `TryNext` returns `XError.OverLimit` together
+  with the frame, which counts.
 
 ## 8. Handshake
 
@@ -207,7 +207,7 @@ C++ code in the same process can read and change the same message: no copy, and 
 - Receiving returns an `XError`, with the names and numbers of `XErrc` in C++. A call that is not expected to fail, as for lack
   of memory, throws `XBufferException`, and wrong use throws `InvalidOperationException`.
 - `XChecks.Enabled`, on in debug builds, finds views that have ended by rule 2, also when C++ has ended them, and reports buffers
-  that were not disposed. If a `ref` that has ended was written to, the next call of rule 1 finds that and ends the program. Set it
-  before the first buffer. Do not measure with it.
+  that were not disposed. If a `ref` that has ended was written to, the next call of rule 1 finds that and ends the program. Set
+  it before the first buffer. Do not measure with it.
 
 C# has no fixed messages, and no arrays of strings or containers directly inside another container.

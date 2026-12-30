@@ -2,7 +2,7 @@
 
 | Directory | What it is for |
 | --- | --- |
-| `cppcon2024/` | One character against six libraries: the numbers of the README and of [PERFORMANCE.md](../docs/PERFORMANCE.md#a-character) |
+| `cppcon2024/` | One character against six libraries, for now only with `v3/native`: [PERFORMANCE.md](../docs/PERFORMANCE.md#a-character) |
 | `slg/` | A strategy game server against five formats: [PERFORMANCE.md](../docs/PERFORMANCE.md#a-strategy-game-server) |
 | `forward/` | A server that passes whole messages on over TCP, against 2.x and `v3/native` |
 | `core/` | The library against 2.x, operation by operation, with the limits for every change ([CONTRIBUTING.md](../CONTRIBUTING.md#speed)) |
@@ -38,23 +38,22 @@ source: `m[unit.name]` is the field itself with 2.x. A container has 12 bytes th
   place that the linker finds for it. A cell over its limit is measured two more times, with two other alignments, and the
   middle one of the three counts; if the cell stays unsteady, only when all three are over. These cells come last in the
   table.
-- Each run of a cell is one call of a function that is not inlined, as in a server that calls `edit()` where it handles an event.
-  When the runs were inlined into the loop that measures them, GCC prepared a part of `edit()` before the loop, or did not,
-  depending on the other cells of the program. That made small changes with the new library up to 3 ns faster than one call is.
+- Each run of a cell is one call of a function that is not inlined, as in a server that handles an event. When the runs were
+  inlined into the loop that measures them, GCC prepared a part of the work before the loop, or did not, depending on the other
+  cells of the program. That made small changes up to 3 ns faster than one call is.
 - `count` switches `rep movsb` off, which callgrind would count as one instruction per byte.
-- The cells `one.*` make one change per `edit()`. For them glibc keeps the heap it has: a program that has nothing else on
-  its heap otherwise measures the page faults of returning its end to the system.
+- The cells `one.*` make one change at a time, in 2.x with an `edit()` around each. For them glibc keeps the heap it has: a
+  program that has nothing else on its heap otherwise measures the page faults of returning its end to the system.
 - `cost.py memory` runs `memory.cpp`: 60,000 objects that all grow for the first time, and 40,000 with 50 random changes each,
   in a process that holds nothing else, with glibc and with jemalloc. `code` compiles files with one and with six message
   types: the difference is what one more type adds. `shared` runs two cells in a shared library and in a program.
-- `server.py` builds and runs `slg`, that of 2.x too, and fetches zpp::bits and cista into `--deps`. `score`
-  wants a win in the 15 cells but `UL.recv`, a ratio below 0.95 to the faster of zpp::bits and unchecked cista, and at most 1.05 of
-  2.x, in seven of them 1.15 to 1.25.
-  That is built with `XBUFFER_SCRUB=1`, as a server that sends players its buffers needs it, except for the cells A and B,
-  whose messages stay between servers. One batch can be off by a half, so the medians of nine count; that takes three
-  minutes. macOS cannot pin a process to a core: use `--cores 1 --cxx clang++` there. Players get marked messages as they lie in their buffer; the format `xbuffer_packed` packs them. `memory`
-  runs the whole server as one process, which may take 1.10 of the most frugal library.
-  `--core TREE`, a checkout of `v3/native`, adds that version to all of it, without a limit.
+- `server.py` builds and runs `slg`, that of 2.x too, and fetches zpp::bits and cista into `--deps`. `score` wants a win in all of
+  the 15 cells but `UL.recv`, a ratio below 0.95 to the faster of zpp::bits and unchecked cista, and at most 1.05 of 2.x, in seven
+  of them 1.15 to 1.25. That is built with `XBUFFER_SCRUB=1`, as a server that sends players its buffers needs it, except for the
+  cells A and B, whose messages stay between servers. One batch can be off by a half, so the medians of nine count; that takes
+  three minutes. macOS cannot pin a process to a core: use `--cores 1 --cxx clang++` there. Players get marked messages as they
+  lie in their buffer; the format `xbuffer_packed` packs them. `memory` runs the whole server as one process, which may take 1.10
+  of the most frugal library. `--core TREE`, a checkout of `v3/native`, adds that version to all of it, without a limit.
 - `forward.py` builds and runs `forward`: three processes on three cores, of which the middle one is measured. It gets units of
   300 bytes, players of 9 KB and regions of 86 KB over 8 connections, passes them on, reads the field that says where they go, or
   makes a few changes first. `cpu` is the processor time per message, the sockets included; the clock around the calls of the
@@ -76,6 +75,9 @@ macOS, or with `NATIVE=1`, it builds the same versions of the rivals from source
 processes and writes the medians to `OUT/rich.md`, for `RichCharacter`, the realistic character (`complexity_bench.cpp`), and
 `OUT/flat.md`, for `Character`, the flat one of the CppCon 2024 talk (`cppcon2024_bench.cpp`). The published tables are in
 `results/`, with the machine and the compiler.
+
+**The program and the published tables are those of `v3/native`.** Its part for XBuffer has not been ported to the interface of
+this branch yet, so run it there.
 
 The rules, the same for every library:
 
@@ -112,8 +114,8 @@ build/slg/slg_bench --mode proc --formats xbuffer --out proc.jsonl       # the m
 CMake uses the formats that it finds and names them; `-DZPP_BITS_INCLUDE=`, `-DCISTA_INCLUDE=` and `-DCEREAL_INCLUDE=` say where
 they are. `XBUFFER_ROOT` measures another checkout.
 
-A key is `<case>.<stage>`, timed over all messages of a cycle. The game's own logic is not timed. At scale M there are 10,000 units,
-1,500 clients and 4 ticks per cycle:
+A key is `<case>.<stage>`, timed over all messages of a cycle. The game's own logic is not timed. At scale M there are 10,000
+units, 1,500 clients and 4 ticks per cycle:
 
 | Case | What happens |
 | --- | --- |
