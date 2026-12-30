@@ -297,13 +297,23 @@ struct Inspection {
     std::uint64_t bad = 0;   // not 0: a byte has a value that pack() does not write
 };
 
-// A short string: 1 to 10 characters, and zeros behind them.
-XBUFFER_INLINE std::uint64_t inspect_inline_string(std::uint64_t word, std::uint32_t last) noexcept {
-    const std::uint32_t length = static_cast<std::uint32_t>(word >> 2 & 0x3f);
-    if (length <= 7) {
-        return std::uint64_t{length == 0} | word >> 8 >> 8 * length | last;
+// The bits of a string without a block that have to be 0, by the bits 1 to 5 of its word: with 1 to 10 characters those behind
+// them, else all. A table, because a wrong guess at the length of a text would take longer than all the rest.
+struct ZeroBits {
+    std::uint64_t word[32], last[32];
+};
+inline constexpr ZeroBits ZERO_BITS = [] {
+    ZeroBits zero{};
+    for (std::uint32_t i = 0; i != 32; ++i) {
+        const std::uint32_t length = i % 2 != 0 && i / 2 <= INLINE_LENGTH ? i / 2 : 0;   // odd for State::inline_string
+        zero.word[i] = length == 0 ? ~std::uint64_t{0} : 0xc0 | (length < 7 ? ~std::uint64_t{0} << 8 * (length + 1) : 0);
+        zero.last[i] = ~std::uint64_t{0} << (length < 7 ? 0 : 8 * (length - 7));
     }
-    return std::uint64_t{length > INLINE_LENGTH} | little(last) >> (8 * (length - 7) & 31);
+    return zero;
+}();
+XBUFFER_INLINE std::uint64_t inspect_inline_string(std::uint64_t word, std::uint32_t last) noexcept {
+    const std::uint32_t i = static_cast<std::uint32_t>(word >> 1 & 31);
+    return (word & ZERO_BITS.word[i]) | (little(last) & ZERO_BITS.last[i]);
 }
 
 // Looks at the head of a container. This decides everything about its place, and leaves the elements to the caller.
@@ -483,6 +493,7 @@ struct Reach {
     std::uint64_t end;      // the size of the message
     std::uint64_t sum = 0;  // the bytes in blocks so far
     std::uint64_t room = 0; // of the block for which the message is refused
+    std::uint64_t bad = 0;  // not 0: a head without a block is not as pack() writes it, and a copy would lead anywhere
 };
 
 template <const Table& TABLE>
@@ -493,16 +504,8 @@ XBUFFER_INLINE bool reaches_slot(Reach& reach, const std::byte* place) noexcept 
     constexpr Slot slot = TABLE.slots[SLOT];
     const std::uint64_t word = Head::word_at(place);
     const std::uint32_t size = Head::size_at(place);
-    if constexpr (slot.text != 0) {
-        if ((word & 1) == 0) {
-            // A text in the head, or none: not longer than it can be, and the last byte of the head is its final zero at the
-            // latest.
-            if (static_cast<std::uint8_t>(word) > (INLINE_LENGTH << 2 | 3) || little(size) >> 24 != 0) [[unlikely]] {
-                return false;
-            }
-            return true;
-        }
-    } else if ((word | size) == 0) {
+    if ((word & 1) == 0) {
+        reach.bad |= slot.text != 0 ? inspect_inline_string(word, size) : word | size;
         return true;
     }
     if ((word & 3) != static_cast<std::uint32_t>(State::exact)) [[unlikely]] {
@@ -573,7 +576,7 @@ XBUFFER_INLINE bool reaches_elements(Reach& outer, const std::byte* element, std
             return false;
         }
     }
-    outer.sum = reach.sum;
+    outer = reach;
     return true;
 }
 
@@ -585,7 +588,7 @@ XErrc inspect_reach(XBytes message) noexcept {
         return XErrc::not_compact;
     }
     Reach reach{message.data(), header.used};
-    if (reaches_elements<TABLE>(reach, message.data() + sizeof(Header), 1) && reach.sum <= reach.end) {
+    if (reaches_elements<TABLE>(reach, message.data() + sizeof(Header), 1) && reach.sum <= reach.end && reach.bad == 0) {
         return XErrc::ok;
     }
     return is_among_blocks(reach.room, root_end(TABLE), header.used) ? XErrc::not_compact : XErrc::damaged;
