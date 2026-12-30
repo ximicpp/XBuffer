@@ -1,8 +1,8 @@
 # The targets of the headers in include/xbuffer/: XBuffer::core for a program that uses the core alone, and one target for
 # each extension in include/xbuffer/ext/, which brings the core along.
 #
-# On this branch most extensions are still those of v3/native: they have no target, and are not installed, until their part
-# of the plan in docs/DESIGN.md has replaced them.
+# Two headers there have no target and are not installed: untyped.hpp is for the native library of C# and Python alone, and
+# big_endian.hpp is still that of v3/native.
 set(XBUFFER_TARGETS "")
 function(xbuffer_header_target name)
     string(TOUPPER ${name} suffix)
@@ -34,7 +34,8 @@ xbuffer_header_target(delta transact)
 xbuffer_header_target(share core)
 xbuffer_header_target(csharp core)
 xbuffer_header_target(python csharp)
-set(XBUFFER_EXTENSIONS handshake evolution fixed transact delta share csharp python reflection PARENT_SCOPE)   # those that work
+# What is installed of include/xbuffer/ext/: those that work, and the two headers that transact and delta include.
+set(XBUFFER_EXTENSIONS handshake evolution fixed transact delta share csharp python reflection changes delta_blocks PARENT_SCOPE)
 if(XBUFFER_HAS_REFLECTION)   # cmake/XBufferToolchain.cmake
     xbuffer_header_target(reflection core)
     target_compile_features(XBuffer_REFLECTION INTERFACE cxx_std_26)
