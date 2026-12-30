@@ -366,7 +366,7 @@ struct Watches {
     // program has taken out: then there is nothing to do. When C++ comes in it can throw what the program's memory handler
     // throws, and nothing has changed then. After that everything has been told once.
     void (*writes)(Watcher& self, Space& space, std::byte* place, std::uint32_t bytes);
-    // References to these bytes end: rule 2 in docs/DESIGN.md.
+    // References to these bytes end: rule 2 in docs/API.md.
     void (*ends)(Watcher& self, Space& space, std::byte* place, std::uint32_t bytes) noexcept;
     void (*takes)(Watcher& self, Space& space, std::uint32_t offset, std::uint32_t bytes) noexcept;
     // True: the watcher keeps the block for now. Nobody writes into it or takes it, and the watcher gives it back later itself.

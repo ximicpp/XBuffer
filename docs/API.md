@@ -4,6 +4,9 @@ The headers in [include/xbuffer](../include/xbuffer) are the interface; this pag
 call does in every state, what every code means, and the rules that hold across types. [GUIDE.md](GUIDE.md) shows how to use it.
 The bytes of messages, frames and hellos are in [FORMAT.md](FORMAT.md), the fingerprint in [FINGERPRINT.md](FINGERPRINT.md).
 
+The rules are those of [C#](CSHARP.md) and [Python](../python/README.md) too, which change the same memory with the same code.
+Their pages have what is different there.
+
 ## Headers and targets
 
 A program includes `<xbuffer/xbuffer.hpp>` and, for each extension it uses, one header more. Everything is in the namespace
@@ -17,15 +20,64 @@ A program includes `<xbuffer/xbuffer.hpp>` and, for each extension it uses, one 
 | `xbuffer/ext/handshake.hpp` | `XBuffer::handshake` | `handshake_hello()`, `handshake_check()` | core |
 | `xbuffer/ext/evolution.hpp` | `XBuffer::evolution` | `XBUFFER_EVOLVES` | core |
 | `xbuffer/ext/fixed.hpp` | `XBuffer::fixed` | `write_fixed()`, `view_fixed()` | core |
-| `xbuffer/ext/big_endian.hpp` | `XBuffer::big_endian` | `to_little_endian()`, `to_host_order()` for [hosts with the highest byte first](#big-endian-hosts) | core |
-| `xbuffer/ext/csharp.hpp` | `XBuffer::csharp` | for a small program of the build: it writes the C# code of the messages ([C#](CSHARP.md)) | core |
-| `xbuffer/ext/python.hpp` | `XBuffer::python` | the same for [Python](../python/README.md) | csharp |
-| `xbuffer/ext/share.hpp` | `XBuffer::share` | `XShared` and `XBuffer<T>::from()`: [one message shared with C#](CSHARP.md#9-one-message-with-c) | core |
-| `xbuffer/ext/untyped.hpp` | `XBuffer::untyped` | nothing for a program: C# is built on it | core |
+| `xbuffer/ext/share.hpp` | `XBuffer::share` | `XShared`: [a message that C# or Python changes too](CSHARP.md#9-one-message-with-c) | core |
+| `xbuffer/ext/csharp.hpp` | `XBuffer::csharp` | for a small program of the build: it writes the C# code of the messages ([C#](CSHARP.md#2-generate-the-c-types)) | core |
+| `xbuffer/ext/python.hpp` | `XBuffer::python` | the same for [Python](../python/README.md#2-generate-the-python-types) | csharp |
 | `xbuffer/ext/reflection.hpp` | `XBuffer::reflection` | records without `XBUFFER_RECORD` lines | core, C++26 |
 
-`XBuffer::core` includes the other headers of `include/xbuffer/` except `image.hpp`, which holds the [hooks](#hooks) and which
-no application includes.
+The other headers are the inside of the library, and so is everything in the namespace `xbuffer::image`
+([below](#inside-the-library)).
+
+## The content
+
+A record of a message is a plain C++ struct. Its numbers are read and written as they are. A string, a list or a map in it is a
+**handle** of 8 bytes, which says where in the message the content lies; so it is reached through the message, `buffer[field]`:
+
+| Field | In a buffer that can be changed | In a constant one, and in an `XView` |
+| --- | --- | --- |
+| Number, `bool`, enum, `std::array`, a record or an `XOptional` without containers | the field itself | the field itself |
+| `XString` | `XStringAccess` | `std::string_view` |
+| `XVector<T>` | `XVectorAccess<T>` | `std::span<const T>` |
+| `XMap<K, V>` | `XMapAccess<K, V>` | `XMapView<K, V>` |
+| `XOptional<T>` with containers in `T` | `XOptionalAccess<T>` | the field itself, to read |
+
+```cpp
+world->tick += 1;                                          // a number of the root
+Unit& unit = world[world->units].emplace_back();           // a list of the root, and a reference to its new element
+unit.hp = 80;
+world[unit.name] = "Archer";                               // a text of that element
+world[world->stock][7] += 3;                               // a new entry if there is none
+```
+
+- **An access is two addresses**, of the message and of the field. It is meant for one expression or one loop. `auto name =
+  world[unit.name]` is no text but a way to it; `const std::string name(world[unit.name])` is a copy.
+- **A field belongs to one message.** `other[unit.name]` compiles. A release build ends the program if the text would lie outside
+  of `other`, and otherwise gives wrong content; a [debug build](#settings) ends it in any case, at this line.
+- **A function that changes a part of any message takes the message as `XSpace&`**, the base class of every buffer:
+  `void rename(XSpace& in, Unit& unit)`. One that only reads takes an `XConstSpace` by value, to which buffers, views and the
+  `XWriter` of a transaction convert: `int strength(XConstSpace in, const Unit& unit)`.
+- **`buffer.copy(to, source, from)`** gives a record or a field the content of another one, with everything below it. `from`
+  belongs to `source`: this buffer, another one or a view. It can be a part of what `to` has now.
+- `buffer->` and `*buffer` of an empty buffer take its first memory. In a buffer that is not constant they count as a change
+  ([deltas](#change-numbers)), so what only reads does it through a constant one: `std::as_const(world)->tick`. Reading an empty
+  buffer that way gives `T{}` and takes no memory.
+
+### When references end
+
+This is the whole rule, for references, positions, iterators, texts and spans in C++, and for views in C# and Python:
+
+1. **A call for the whole message ends all of them**: `borrow()`, `next()`, `tidy()`, `load()`, `commit()`, `prepare()`,
+   `apply()`, `clear()`, `copy_from()` and `reserve()`, count on it also when one reports an error; moving or swapping the buffer,
+   for both of them; the beginning and the end of a transaction; and the end of the buffer. `pack()` and what only asks do not.
+2. **An element ends with changes of its own list or map**: a reference into a list when elements come or go in front of it, or
+   the list has to grow; a reference to a value of a map when a key comes or goes. A value that has containers or more than 32
+   bytes stays where it is: a reference to it ends only when its own key goes or the map has to grow. A map as it arrived has no
+   room, so the first key that goes from it counts as growing. A `std::string_view` ends when its text changes, and one of up to 7
+   bytes, which lies in the handle, also with the element that has the handle.
+3. **Nothing else ends one.** While a message grows, no block of it moves, and its memory is not given back before a call of rule
+   1. So a reference to one unit stays while other lists grow, and what is below an element stays when its list moves it. Breaking
+   rule 2 gives old content and touches nobody else's memory, with one exception: a list of 64 KB or more can grow as `realloc()`
+   does.
 
 ## Results
 
@@ -33,29 +85,30 @@ A call that can fail returns an `XStatus`, or an object with a `status()`; the c
 throws. What throws is the program's own: its functions, its memory handler, and the `std::string` or `std::vector` it passes
 to `pack()` when it cannot grow.
 
+Changes of the content return no status: they succeed. Without memory they ask the [memory handler](#memory), and without help
+from it they end the program.
+
 Where this page says that a call **ends the program**, it writes one line to `stderr` that begins with `XBuffer: ` and calls
-`std::abort()`, in release builds too. Where debug builds **say something once**, they write such a line and go on.
+`std::abort()`, in release builds too.
 
 | Code | Returned by | What is in the buffer |
 | --- | --- | --- |
 | `ok` | all | the change |
-| `over_limit` | `edit()` | **the change**, although the message is larger than the limit. It can be sent; the limit of the receiver decides |
+| `over_limit` | `borrow()`, `next()`, `pack()`, `pack_into()`, `tidy()`: the content is larger than the limit of the buffer | what was there. **The message, or the frame, is there all the same**: an object that is too large to be sent can still be stored |
 | | `transact()` | what was there before |
 | | `load()`, `view()`, `commit()`, `prepare()`, `apply()`: the message is over the receiver's limit | what was there before |
 | | `reserve()`: more than the limit of the buffer | what was there before |
-| `no_memory` | `edit()`, only when an empty buffer, the first `edit()` of a thread, or one inside those of four other buffers gets no memory at all; the function did not run | what was there before |
-| | `transact()`, `borrow()`, receiving, `copy_from()`, `reserve()`, `next()` | what was there before |
+| `no_memory` | `borrow()`, `next()`, `tidy()`, `transact()`, receiving, `copy_from()`, `reserve()` | what was there before |
 | `busy` | see [States](#states) | what was there before |
 | `refused` | `transact()`: the function returned `false` | what was there before |
 | `no_space` | `pack_into()`, `next_into()`, `whole_into()`; `size()` is what to provide | what was there before |
 | `wrong_type`, `damaged`, `not_compact`, `misaligned` | receiving | what was there before |
 | `need_whole` | `XDeltaReceiver::apply()`, `XDeltaSender::whole()` | what was there before |
 
-`XStatus::applied()` says whether the work of the call is in the buffer: yes for `ok`, and for `over_limit` of `edit()`.
-
-**A change that may not fit and then has to be refused as a whole is a `transact()`. An `edit()` is for changes that are never
-refused.** With two buffers, the one that can fail goes first, as a transaction, and the other follows with an `edit()`. If
-receivers get deltas of both, nest two transactions instead, so that `next()` compares only what was named in each:
+**A change that may not fit and then has to be refused as a whole is a `transact()`.** Any other change is made, and the call that
+sends the message says that it has become too large. With two buffers, the one that can fail goes first, as a transaction, and
+the other is changed afterwards. If receivers get deltas of both, nest two transactions instead, so that `next()` compares only
+what was named in each:
 
 ```cpp
 player_sender.transact(player, [&](const Player& p, XWriter& w) {
@@ -69,150 +122,174 @@ memory and the content stays as large as it was. So both are changed or none.
 
 ### Limits
 
-- The limit is compared with the size of the image after the content was tidied up. `edit()` returns `ok` whenever the compact
-  size of the content is within the limit, no matter which changes led there.
+- The limit is compared with the size of the message after it was tidied up. `borrow()` returns `ok` whenever the compact size of
+  the content is within the limit, no matter which changes led there. Only the buffer of a receiver of deltas is never laid out
+  anew.
 - Without a limit a message can have 2 GiB - 8 bytes, the most that the format allows. A larger limit counts as this one, for
   buffers and for receivers.
 - The limit of a buffer belongs to its content when it is moved: the buffer that takes the content takes the limit with it. The
   one it was taken from keeps its own.
-- A receiver looks at its own limit only. The limit of the target stays and counts from its next `edit()` on. The limit of a
-  trusted receiver protects against broken data and has to be clearly larger than that of the objects, or an object that is
-  over its limit can be stored but not loaded again.
-- A buffer over its limit can be made smaller with `transact()`: it commits if the compact size is within the limit, or not
-  larger than before. The result is `ok` then, although the content may still be over the limit. `edit()` returns `over_limit`
-  as long as it is.
+- A receiver looks at its own limit only. The limit of the target stays and counts when it is sent. The limit of a trusted
+  receiver protects against broken data and has to be clearly larger than that of the objects, or an object that is over its
+  limit can be stored but not loaded again.
+- `transact()` on a buffer over its limit commits if the compact size is within the limit, or not larger than before. The result
+  is `ok` then, although the content may still be over the limit.
 
 ## States
 
-What a call does in every state of the buffer it is called on. `busy` changes nothing and does not run the program's function.
+What a call does in every state of the buffer it is called on. `busy` changes nothing. `load()` looks at the message first, so it
+reports a damaged one also where the table says `busy`.
 
-| State | `edit` | `read` | `borrow`, `next` | `pack`, `pack_into` | `transact` | as a target: `load` `commit` `prepare` `apply` `copy_from` `clear` `reserve` | moved away | destroyed or replaced |
+| State | Root to change, `buffer[...]` | Constant root | `borrow` `next` `tidy` | `pack` `pack_into` | `transact` | as a target: `load` `commit` `prepare` `apply` `copy_from` `clear` `reserve` | Moved, swapped | Destroyed |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Empty, or moved from | takes memory, starts from `T{}` | reads `T{}` | sends `T{}` | writes `T{}` | as `edit` | works | works | works |
+| Empty, or moved from | takes memory, starts from `T{}` | `T{}` | sends `T{}` | writes `T{}` | takes memory first | works | works | works |
 | With content | works | works | works | works | works | works | works | works |
-| Inside its own `edit()` | joins it: returns `ok`, and the outer call reports the result | sees the content as it is now | `busy` | `busy` | `busy` | `busy` | **works**: the open `edit()` goes along | ends the program |
-| Inside its own `transact()` | `busy` | sees the content as it is now | `busy` | `busy` | `busy` | `busy` | works: the transaction goes along | ends the program |
-| In pieces, after a lack of memory | tries again to join them | works | joins them first, or `no_memory` | works | joins them first, or `no_memory` | works | works | works |
-| Over its limit | works | works | works | works | commits if not larger than before | works | works | works |
+| In several pieces, after growing | works | works | joins them first, or `no_memory` | works | joins them first, or `no_memory` | works | works | works |
+| Inside its own `transact()` | works, and is put back with the rest | sees the content as it is now | `busy` | `busy` | `busy` | `busy` | ends the program | ends the program |
+| Over its limit | works | works | works, says `over_limit` | works, says `over_limit` | commits if not larger than before | works | works | works |
 
-"Empty" takes no memory from the heap, and reading it writes nothing. "In pieces" needs no action by the program: everything
-but `borrow()`, `next()` and `transact()` works, and these try again. `reserve()` ahead of time avoids it.
+"Empty" takes no memory from the heap. "In several pieces" needs no action by the program: calls that report `no_memory` there
+change nothing and can be tried again.
 
 The other calls work in every state:
 
 | Call | Result |
 | --- | --- |
-| `size_bytes()` | the bytes of the image. Inside an open `edit()` or `transact()`, and in pieces, an upper bound |
+| `size_bytes()` | the bytes of the message so far, with what is no longer in use |
 | `pack_room()` | `size_bytes() + 32`: always enough for `pack_into()` |
 | `memory_bytes()` | the size of a message that fits without new memory, 0 when empty: `prepare()` for so many bytes takes nothing from the heap. In pieces, the room of all of them together. The heap gives about 100 bytes more for each buffer |
-| `limit()`, `set_limit()` | inside an open `edit()` or `transact()` the new limit counts at its end |
+| `limit()`, `set_limit()` | inside an open `transact()` the new limit counts at its end |
 
 And the calls that take a second object:
 
-- `copy_from(other)` returns `busy` if `other` is inside its own `edit()` or `transact()`. `copy_from()` of the buffer itself
-  does nothing and returns `ok`, or `busy` as in the table. The copy has the bytes and the [change number](#change-numbers) of
-  its source, so an `XDeltaReceiver` can be copied along with it. Only a source in pieces is packed instead, and the copy gets a
-  number of its own.
+- `copy_from(other)` returns `busy` if `other` is inside its own `transact()`. `copy_from()` of the buffer itself does nothing and
+  returns `ok`, or `busy` as in the table. The copy has the bytes of its source and, if nobody has changed that since the last
+  `next()`, its [change number](#change-numbers). It can follow the same deltas: copy the `XDeltaReceiver` along with it. Only a
+  source in pieces is laid out in the compact form instead.
 - `load(target, bytes)` must not get bytes that lie inside the target. Debug builds end the program.
 - `prepare(reuse, bytes)` takes the memory of `reuse`, or new memory if that is not enough. `reuse` is an empty buffer from then
   on, so no call can see a message that is half written; if the result is not `ok`, it is as before. `commit()` checks the
-  message, gives the memory to the target and clears the bytes behind the message. After a `commit()` that is not `ok` the bytes
-  are still there. After one that is `ok` the `XIncoming` holds nothing, and another `commit()` returns `wrong_type`. An `actual`
-  larger than `size()` is `damaged`, and no byte is read.
+  message and gives the memory to the target, without a copy. After a `commit()` that is not `ok` the bytes are still there.
+  After one that is `ok` the `XIncoming` holds nothing, and another `commit()` returns `wrong_type`. An `actual` larger than
+  `size()` is `damaged`, and no byte is read.
 
 ### Change numbers
 
-Every buffer with content has a number that stands for its bytes: the same number, the same bytes. `XDeltaSender` and
-`XDeltaReceiver` compare it to find out whether something else changed the buffer.
+Two numbers tell a sender and a receiver of [deltas](#deltas) whether anybody has changed a buffer. A program does not see them,
+only what follows:
 
-| The number | Calls |
-| --- | --- |
-| is new | `edit()` that ran its function, also if the function wrote nothing or threw; `transact()` that returns `ok`; `load()`, `commit()`, `apply()` and `clear()` that return `ok`; `borrow()`, `next()`, `transact()` and `reserve()` that joined pieces or laid the content out again |
-| is that of the source | `copy_from()`, see above |
-| goes along | moving the buffer |
-| stays | everything else: `busy`, a transaction that was put back, `reserve()`, `set_limit()`, `read()`, `pack()`, `borrow()` |
+- **`next()`** knows without a look at the content that nothing has changed if, since the last one, nobody has taken a root that
+  is not constant and no call has given the buffer other content. Then it costs some nanoseconds. Otherwise it compares the
+  content. That somebody took a root counts, whether anything was written or not.
+- **`apply()`** returns `need_whole` if the content of the buffer comes from anything but the last frame: after `load()`,
+  `commit()`, `clear()`, `copy_from()`, or a `transact()` that returned `ok`. Reading, `borrow()`, `pack()` and moving the buffer
+  do not disturb it.
+- **It cannot know that a program has written into the buffer of a receiver** with a plain reference, or by way of `buffer[...]`.
+  That is a mistake: the content is wrong from then on, or a list leads anywhere. Debug builds find it with the next `apply()`
+  and end the program. To change such a buffer use `transact()`, and ask for a whole frame.
 
-## Using a buffer
+## Threads
 
-- One thread at a time changes a buffer. `read()` and `pack()` never change it, so any number of threads may call them at the
-  same time. `borrow()` and `next()` may have to join pieces first and are not for a const buffer: one thread borrows and hands
-  the `XWire` to the others.
-- References into the content are valid until `edit()` returns, except those into a container that was moved to a larger block.
-  A key that comes to an `XMap`, or goes, ends all references to entries of that map and its iterators; references to what the
-  containers in the other entries hold stay valid.
-- The function of `edit()` returns nothing. The function of `read()` returns a value, not something that points into the buffer.
-- Inside `read()` there is no `edit()` of the same buffer: it ends the references. Debug builds end the program.
-- `edit()` calls on different buffers can nest. When the function throws, the scope is closed as usual, and what was changed
-  so far stays. `transact()` puts everything back instead.
-- A coroutine or thread switch, and `longjmp`, must not leave an open `edit()`.
+One thread at a time changes a buffer. Any number of threads may read a constant one, and `pack()` it, at the same time while
+nobody changes it. `borrow()` and `next()` may have to lay the content out and are not for a const buffer: one thread borrows and
+hands the `XWire` to the others. Different buffers have nothing to do with each other.
 
 ## Containers
 
-Four rules for `XString`, `XVector`, `XMap` and `XOptional`:
+Rules for `XString`, `XVector`, `XMap` and `XOptional` with containers:
 
-1. They live inside a buffer. Growing or filling one anywhere else ends the program with a message, no matter how short its
-   content is. A new element is made in place, `emplace_back()`, and then filled.
-2. They are not copied out of their buffer: that does not compile, for them and for every record that contains one. An
-   `XOptional` without containers can be copied. Assignment copies the content, also from another buffer.
+1. They are not copied and have no functions of their own: `buffer.copy()` copies the content, `buffer[field]` gives the
+   functions. Moving one takes the content along, within its message: records can be sorted, swapped and moved to another list of
+   the same message. Moving a record by hand into another message is a mistake.
+2. A new element is made in its place, `emplace_back()`, and then filled.
 3. An argument may be an element, or a part, of the container itself: `v.push_back(v[0])`, `v.append(v)`,
    `s.assign(s.view().substr(1))`.
-4. `resize()`, `reserve()` and everything else that grows always succeeds; without memory it asks the
-   [memory handler](#memory). For a count that came from outside use `try_resize()`, which returns `false` and does nothing if
-   the elements cannot fit under the limit of the buffer or the heap has no memory for them. It does not ask the handler.
+4. What grows always succeeds; without memory it asks the [memory handler](#memory). For a count that came from outside use
+   `try_resize()`, which returns `false` and does nothing if the elements cannot fit under the limit of the buffer or the heap has
+   no memory for them. It does not ask the handler.
+5. Positions are pointers and iterators, not numbers. `v.erase(0)` does not compile; `m.erase(0)` erases the key 0.
 
-New elements and values are `T{}`, with the default values of the C++ type, which have to be constants. The bytes of a missing `XOptional` are 0.
+| | Functions, besides those that only ask |
+| --- | --- |
+| `XStringAccess` | `=`, `assign()`, `append()`, `clear()`; `view()`, which also happens by itself where a `std::string_view` is wanted; comparisons |
+| `XVectorAccess<T>` | `[]`, `front()`, `back()`, `data()`, `begin()`; `emplace_back()`, `emplace_back(value)`, `push_back()`, `emplace(at)`, `insert(at, value)`, `insert(at, first, last)`; `append(range)`, `assign(range)`; `erase(at)`, `erase(first, last)`, `pop_back()`, `extract(at)`, `clear()`; `resize()`, `try_resize()`, `reserve()`; `erase_if(list, predicate)` |
+| `XMapAccess<K, V>` | `[key]`, which makes a new entry if there is none; `find()`, `contains()`, `begin()`; `erase(key)`, `erase(at)`, `clear()`, `reserve()` |
+| `XOptionalAccess<T>` | `= value` for a text, `emplace()`, `reset()`, `*`, `->` |
+| `XOptional<T>` without containers | the same as a plain value: `unit.price = 5`, `*unit.price += 1`, `unit.price.reset()`. It can be copied |
 
-Keys of an `XMap` are integers (not `bool`, `char` or the character types), enums, `XString`, and records of integers, enums and
-such records without padding. Integers and enums are ordered by their number, negative ones first; strings by their unsigned
-bytes and then their length; records field by field.
+- New elements and values are `T{}`, with the default values of the C++ type, which have to be constants. The bytes of a missing
+  `XOptional` are 0.
+- A text is any bytes. **No zero stands behind it**: a C function gets `std::string(buffer[text]).c_str()`.
+- `push_back()` and `insert()` of a value are for elements without containers, and for texts as `emplace_back("...")`.
 
-A walk through an `XMap` goes in the order of the keys. The iterators have random access, but they are not pointers, and the
-next entry need not be the next one in memory: when the values contain containers, the entries stay where they are while keys
-come and go between them, and a list in front of them holds the order. So a change moves a few bytes for each entry behind the
-key, not the entry with all its containers. A walk through such a map takes up to half as long again as through one whose
-entries lie in order, if all of it is in the cache. `pack()` writes the entries in order.
+**`extract(at)`** takes an element out of a list. Of a record with containers it returns an `XTaken<T>`, which holds the record
+and belongs to its message until it goes into a list again:
 
-`erase()`, `insert()` and `emplace()` take positions. `v.erase(0)` does not compile; `m.erase(0)` erases the key 0.
+```cpp
+XTaken<Unit> unit = alice[alice->units].extract(alice[alice->units].begin());
+bob[bob->units].push_back(std::move(unit));                // another player, another message: the content is copied
+```
+
+Within one message nothing is copied. If it goes nowhere, its content is given back. After a call of
+[rule 1](#when-references-end) it can only be dropped: putting it into a list then ends the program, and so does putting it in
+twice. It must not live longer than its buffer.
+
+**Maps.** Keys are integers (not `bool`, `char` or the character types), enums, `XString`, and records of integers, enums and such
+records without padding. Integers and enums are ordered by their number, negative ones first; strings by their unsigned bytes and
+then their length; records field by field. `find()`, `contains()` and `erase()` take a key of a text as `std::string_view`.
+
+A walk goes in the order of the keys: `for (auto [key, value] : world[world->stock])`. Keys and values lie in arrays of their own,
+so an entry is made for the loop, with the key (a text as `std::string_view`) and a reference to the value. The iterators have
+random access, but they are no pointers. A key that comes or goes moves the keys behind it, and the values too if they have no
+containers and at most 32 bytes. Larger ones stay where they are, and the list of their places, 4 bytes for each, moves instead.
 
 ### Memory
 
-When a growing container gets no memory, the library asks for twice the size, for the size it needs, then for its reserve of
-64 KB, and then calls the handler of `set_memory_handler()`. The handler can free memory and return `true` to try again, or
-throw. It must not touch a buffer that is inside its own `edit()`. Without a handler, or when it returns `false`, this ends the
-program. One block over 2 GiB, or blocks of one `edit()` that together exceed 2 GiB - 8, end the program without asking.
+An empty buffer has no memory from the heap; the object itself has 328 bytes on 64-bit hosts. Its first change takes about 1 KB,
+or what the record needs if that is more. A program with very many smaller objects calls `reserve()` before it, with their usual
+size: `reserve(bytes)` gives a message exactly this room.
 
-What the content gives up is used again by what comes later, so most changes leave the message as large as it was. The content
-is laid out again when more than three quarters of the message are not in use at the end of an `edit()`. `borrow()` and `next()`
-do it when more than a quarter is not in use, or an eighth that is at least 1 KB, because these bytes would be sent. A buffer
-that has grown gets a little more than it needs; `reserve(bytes)` gives a message exactly this room. A list that is emptied keeps
-a small block, and one that is full gets no extra room when the content is laid out again.
+A message that outgrows its memory goes on in another piece, about twice as large as the message so far. Nothing is moved, so no
+reference ends. The next `borrow()`, `next()`, `tidy()` or `transact()` puts the pieces into one and leaves room for small
+changes.
 
-The first `edit()` of an empty buffer takes about 1 KB, or what the record needs if that is more. A program with very many
-smaller objects calls `reserve()` before it, with their usual size. The first `edit()` of a thread also takes 3 KB for the state
-of the open ones, for up to four inside each other; the thread keeps them until it ends.
+When a change gets no memory, the library asks the heap for less, only what is needed, then takes its reserve of 64 KB if that is
+free and enough, and then calls the handler of `set_memory_handler()`. The handler can free memory and return `true` to try
+again, or throw. It must not touch the buffer that grows. Without a handler, or when it returns `false`, this ends the program.
+A message over 2 GiB - 8 bytes ends the program without asking. Asked are only changes of the content, among them the first one
+of an empty buffer, and what `XWriter` saves. All other calls report `no_memory`.
 
-In the image each list that an `edit()` made has 8 bytes in front of it, for the number of elements that it has room for. An
-object with many small lists that is sent often as an image is smaller after `pack()` and `load()`, once, when it is complete.
+What the content gives up is used again by what comes later, so most changes leave the message as large as it was. The rest goes
+when the content is laid out again:
 
-Only containers that grow inside the function of an `edit()` or `transact()`, and what `XWriter` saves, ask the handler. All
-other calls report `no_memory`: the first block of an empty buffer and the state of an `edit()`, before the function runs;
-`borrow()`, `next()`, receiving, `copy_from()`, `reserve()`. An `edit()` that gets no memory at its end leaves the content in
-pieces and returns `ok`.
+| Call | When |
+| --- | --- |
+| `borrow()` | more than a quarter of the message is not in use, or an eighth that is at least 1 KB, because these bytes would be sent. A whole frame of a delta does the same |
+| `tidy()` | more than three quarters are not in use; or as `borrow()` if the message is in pieces |
+| `next()` | more than three quarters are not in use, because every byte that moves is one that the frame has to contain |
+| all three | whatever is not in use, if the message is over its limit |
+
+**A program that only calls `pack()` has to call `tidy()` once after each round of changes.** `pack()` changes nothing, so without
+`tidy()` such a message grows for as long as the program runs. If there is nothing to do it costs two comparisons.
+
+In an image each list or map with room for more has 8 bytes in front of it, and the room. An object with many small lists that
+is sent often as an image is smaller after `pack()` and `load()`, once, when it is complete.
 
 ### Messages exchanged with players
 
 `XBUFFER_CLIENT_MESSAGE` marks a type for which all bytes that the content gives up are zeroed at once: freed blocks, removed
-elements, shortened tails. No form of such a message contains anything but its content. Its records have no padding, which is
-checked at compile time; between the key and the value of an `XMap` entry there can be some, which the library keeps at 0.
-Types that come from players are marked too, because they may be sent on.
+elements, shortened texts. No form of such a message contains anything but its content. Its records have no padding, which is
+checked at compile time. Types that come from players are marked too, because they may be sent on.
 
-In the records of other messages padding goes along as the program left it, in every form. Two messages with the same content can
+**In all other messages nobody clears memory that is new or given up.** What `borrow()` and the frames of deltas give of them can
+contain removed content, and any bytes that the process had in this memory before. They are for programs of your own. `pack()`
+writes nothing but the content, and the padding of records as the program left it. So two messages with the same content can
 differ there.
 
 Two programs understand each other when only one of them has the mark, so a type can get it later. An image from a program
 without the mark can still contain removed content. A program with the mark therefore lays the content out again in `load()` and
-`commit()`: `size_bytes()` can then be smaller than the message, and `no_memory` is possible. After an `apply()` it is `borrow()` or
-`next()` that does so. `view()` only reads.
+`commit()`: `size_bytes()` can then be smaller than the message, and `no_memory` is possible. After an `apply()` it is `borrow()`
+or `next()` that does so. `view()` only reads.
 
 ## Receiving
 
@@ -237,44 +314,55 @@ The first check that fails decides the result:
 | 3 | mark, format version and fingerprint are those of the type | `wrong_type` |
 | 4 | `used` is the number of bytes, a multiple of 8, and has room for the header and the root | `damaged` |
 | 5 | `used` is within the limit of the receiver | `over_limit` |
-| 6 | only untrusted: in the header the bit `CLEAN` is set, and `dead` and `free` are 0 | `not_compact` |
+| 6 | only untrusted: in the header the bit `CLEAN` is set, and `dead` is 0 | `not_compact` |
 | 7 | only untrusted: the content, by walking through it | `damaged`, or `not_compact` for a block with room to spare. With several faults either is right |
 | 8 | there is memory for the content | `no_memory` |
 
 `load()` copies, so its bytes can start anywhere. An untrusted message is checked as a whole before the target changes.
 
 A `view()` on an untrusted link takes messages that `load()` refuses. It checks that every block lies in the message, that all
-blocks together are not larger than the message, that texts end with a zero, and that `bool` and the flag of an `XOptional` are 0
-or 1. So whatever it takes can be read completely, in a time that depends on the size of the message alone. But two lists can
-share their bytes, and in a map whose keys do not ascend `find()` can miss a key that is there. Use `load()` for a message that is
-kept or passed on.
+blocks together are not larger than the message, and that `bool` and the flag of an `XOptional` are 0 or 1. So whatever it takes
+can be read completely, in a time that depends on the size of the message alone. But two lists can share their bytes, in a map
+whose keys do not ascend `find()` can miss a key that is there, and there can be bytes behind a text or in an empty `XOptional`.
+
+**What is kept, passed on or copied into another message is received with `load()`; `view()` is for reading.** `buffer.copy()` out
+of such a view takes what is wrong along, and then every receiver with the full check refuses the whole message it became a part
+of.
 
 Not checked are the values of enums, the bytes in an `XSpare`, and whether text is UTF-8 or contains zeros.
 
 ## Transactions
 
-`transact(buffer, f)` calls `f(const T&, XWriter&)`. The content is const, so a write that was not named does not compile.
+`transact(buffer, f)` calls `f(const T&, XWriter&)`, which returns `true` to keep the changes. The content is const, and the
+writer `w` is the way to change it, so a write that was not named does not compile:
 
-| Call of `XWriter` | Saves | Returns |
+| | Saved for the case that all is put back | Returns |
 | --- | --- | --- |
-| `write(value)` | the value and everything below it | the value, to write to |
-| `append(vector)`, `insert(vector, at)` | the elements, without what is below them | the new element, `X{}` |
-| `erase(vector, at)`, `erase_if(vector, predicate)` | the elements that move or go | |
-| `entry(map, key)` | the entry and everything below it, or the entries that move for a new one | the value |
-| `erase(map, key)` | the entries that move or go | was there an entry? |
+| `w.write(value)` | the value and everything below it | the value, to write to |
+| `w[text]`, `w[list]`, `w[map]`, `w[optional]` | what each function changes, by itself | the functions of [the access](#containers) of this field |
+| `w[list][i]`, `front()`, `back()`, `w[map][key]`, `*w[optional]` | the element and everything below it; for a new entry only what moves | the element, to write to |
+| `emplace_back()` and other new elements | nothing: they are new | the new element, `T{}` |
+| a walk, `find()`, `begin()`, `data()` | nothing | constants. What is to change is named then: `w.write(*at)` |
+| `w.copy(to, source, from)` | what `to` has | |
 
 - Every call checks the address, in release builds too: old content is saved, content that this transaction added is not, and a
   value of another buffer ends the program.
-- `write(root)` is always right and saves everything.
-- If the result is not `ok`, or the function throws, the image is byte for byte the one before.
+- `w.write(root)` is always right and saves everything.
+- **Functions that the transaction calls can change the buffer itself**, and that is put back too. What `buffer[...]` does with
+  containers is saved piece by piece. Taking the root, `buffer->`, saves the whole message, once, because nobody sees what is
+  written to it.
+- If the result is not `ok`, or the function throws, the message is byte for byte the one before.
 - Transactions on different buffers can nest. The result of the inner one stands, whatever becomes of the outer one.
-- Without memory inside the function, for new content or for what is saved, the [memory handler](#memory) is asked.
+- Without memory inside the function, for new content or for what is saved, the [memory handler](#memory) is asked. What it throws
+  leaves `transact()` like any other exception. If the function catches that and goes on, the result is `no_memory` and
+  everything is put back, because a change may have ended in the middle. Use the functions of the writer if the handler throws:
+  those of `buffer[...]` that are `noexcept` end the program then.
 
 ## Deltas
 
 `XDeltaSender` keeps a copy of the content its receivers have. `next()` compares it with the image and writes the bytes that
 changed; if only `XDeltaSender::transact()` changed the buffer since the last frame, it compares only the places that were
-named. `XDeltaReceiver` applies the frames in order.
+named, and if nobody changed it, [nothing](#change-numbers). `XDeltaReceiver` applies the frames in order.
 
 - One sender for one buffer and one audience. Receivers that join get `whole()`; the others do not notice.
 - After `need_whole` the receiver asks the sender for `restart()` or `whole()`.
@@ -282,11 +370,13 @@ named. `XDeltaReceiver` applies the frames in order.
   `need_whole` itself.
 - `next()` for a buffer without changes writes a frame that is `empty()`. It is not counted at either end, so it can be sent or
   not. A receiver that is up to date returns `ok` for it and changes nothing; one that missed a frame returns `need_whole`.
+- `next()` that returns `over_limit` has written the frame, and it counts: send it, or call `restart()`. With any other error
+  nothing was written and nothing is lost.
 - The two ends may have different [versions](#evolution) of the type.
-- An `XDeltaReceiver` belongs to one buffer. Anything else that gives this buffer a new [change number](#change-numbers) makes
-  the next `apply()` return `need_whole`, unless the frame is whole.
-- A frame has 13 to 17 bytes besides the changes, and for each block of 64 bytes with a change 2 or more besides the bytes that
-  changed. Elements that move in a list or a map count as changed.
+- An `XDeltaReceiver` belongs to one buffer, which the program only reads: see [change numbers](#change-numbers). The buffer can
+  be sent on, with `borrow()`, `pack()` or a sender of its own.
+- A frame has 13 bytes or a few more besides the changes, and for each block of 64 bytes with a change 2 or more besides the
+  bytes that changed. Elements that move in a list or a map count as changed.
 
 The receiver trusts the sender, but writes nothing before the whole frame was checked, in this order:
 
@@ -294,7 +384,7 @@ The receiver trusts the sender, but writes nothing before the whole frame was ch
 | --- | --- | --- |
 | 1 | the frame has a complete header, and a whole one says its size | `damaged` |
 | 2 | its mark, version and flags are those of a delta; in a whole frame the fingerprint is that of the type | `wrong_type` |
-| 3 | not in a whole frame: stream, number and the change number of the buffer are the expected ones | `need_whole` |
+| 3 | not in a whole frame: stream, number and the content of the buffer are the expected ones | `need_whole` |
 | 4 | the new size of the message is within the limit | `over_limit` |
 | 5 | the new size has room for the header and the root, every place lies inside it, and the frame ends where its last one does | `damaged` |
 | 6 | there is memory for the content | `no_memory` |
@@ -319,8 +409,8 @@ each field that a later version added. [FORMAT.md](FORMAT.md#the-hello) has the 
 Version 1 of a record keeps an `XSpare<N>` and declares nothing. Version 2 takes its new fields from these bytes and says so:
 
 ```cpp
-struct PlayerV1 { std::uint64_t id; xbuffer::XString name; std::uint32_t level; xbuffer::XSpare<16> rest; };
-struct PlayerV2 { std::uint64_t id; xbuffer::XString name; std::uint32_t level; std::uint32_t guild; xbuffer::XSpare<12> rest; };
+struct PlayerV1 { std::uint64_t id; xbuffer::XString name; std::uint32_t level; xbuffer::XSpare<12> rest; };
+struct PlayerV2 { std::uint64_t id; xbuffer::XString name; std::uint32_t level; std::uint32_t guild; xbuffer::XSpare<8> rest; };
 XBUFFER_RECORD(PlayerV1, id, name, level, rest)
 XBUFFER_RECORD(PlayerV2, id, name, level, guild, rest)
 XBUFFER_EVOLVES(PlayerV2, PlayerV1)
@@ -355,76 +445,39 @@ handshake.
 
 A record without containers (`XOptional` is allowed) can be sent without a buffer. `write_fixed(out, value)` writes exactly
 `fixed_size<T>` bytes, 16 more than the record has, and returns their number, or returns 0 and writes nothing if `out` is smaller.
-`view_fixed<Link, T>(message)` returns the value where it lies in the message. [FORMAT.md](FORMAT.md#fixed-messages) has the bytes.
+`view_fixed<Link, T>(message)` returns the value where it lies in the message. [FORMAT.md](FORMAT.md#fixed-messages) has the
+bytes.
 
 `view_fixed()` returns null if the message does not have `fixed_size<T>` bytes, does not start at a multiple of 8, or has another
 header. On an untrusted link it also returns null if a `bool` is neither 0 nor 1, an `XOptional` without a value is not all 0, or
 there is something in the padding: it takes only what `write_fixed()` can write. Versions of a record read each other's messages
-by the rules of [Evolution](#evolution). There is no conversion for big-endian hosts; both functions do not compile there.
-
-## Big-endian hosts
-
-The numbers of a message have their lowest byte first. A host with the highest byte first, such as IBM Z, keeps the numbers in
-its buffers in its own order, so a program reads and writes them as anywhere, and what `pack()` and `borrow()` give it has that
-order too. Such a program links `XBuffer::big_endian`, without which nothing compiles there, and converts on the way:
-
-```cpp
-std::string message;
-if (buffer.pack(message) && xbuffer::to_little_endian<Unit>(message)) {
-    send(message);
-}
-
-const xbuffer::XReceiver<xbuffer::XLink::untrusted> receiver(limit);
-xbuffer::XStatus status = xbuffer::to_host_order<Unit>(receiver, message);
-if (status) {
-    status = receiver.load(buffer, message);
-}
-```
-
-- Both calls convert the bytes where they are, at any address and without memory. On all other hosts they do nothing and return
-  `ok`, so one source serves both.
-- What `borrow()` gives lies in the buffer. It is copied, and the copy is converted.
-- `to_host_order()` comes before `load()`, `view()` and `commit()`, with the same receiver. It writes nothing outside the message,
-  whatever has arrived. If it does not return `ok`, the message is refused with the code that `load()` has for it on other hosts,
-  and its bytes are of no use any more; otherwise the receiver goes on with its checks. On a trusted link it returns `damaged` for
-  an image in which a block or a free block is not inside the message.
-- A message that was not converted is one of another type: `wrong_type` from the receiver, and from the conversion if it is
-  called twice.
-- Converted are the numbers of the content and what the library needs to find it. The bytes of an `XSpare`, of padding and of free
-  blocks stay as they are. So an older version of a type hands on fields that it does not know, and two programs on such hosts
-  that exchange messages without the conversion need the same version. Messages are stored after `to_little_endian()`.
-- [Deltas](#deltas) take no call: the frames are the same on every host, and `XDeltaSender` and `XDeltaReceiver` convert a copy
-  of the content by themselves. So on such a host `apply()` needs memory too, where the content has its old size, and `next()`
-  compares all of it after a transaction. A frame from there has a few more bytes: numbers in blocks that became free count as
-  changed. A frame after which a block would not be inside the message is `damaged`.
-- Fingerprints and the [handshake](#handshake) are the same on all hosts. [Fixed messages](#fixed-messages) are not converted.
+by the rules of [Evolution](#evolution).
 
 ## Settings
 
-| Macro | Values | |
-| --- | --- | --- |
-| `XBUFFER_DEBUG` | 0, 1 | wrong use is reported where it happens. 1 by default without `NDEBUG` or with AddressSanitizer |
-| `XBUFFER_SHARED_SCOPES` | 0, 1, 2 | for an `edit()` that is opened in one shared library and grows containers in another: 2 in the library that exports the list of open scopes and has `XBUFFER_DEFINE_SHARED_SCOPES` in one source file, 1 in the others |
-| `XBUFFER_BIG_ENDIAN` | defined by `XBuffer::big_endian` | the program converts its messages, so the headers compile on a [big-endian host](#big-endian-hosts) |
+There is one: `XBUFFER_DEBUG`, 0 or 1. With 1 wrong use is reported where it happens. It is 1 by default without `NDEBUG`, and
+with AddressSanitizer.
 
-All files of a program or library use the same values. Different ones do not link, except with Apple's linker, which does not
-notice.
+All files of a program or library use the same value. Different ones do not link, except with Apple's linker, which does not
+notice. The messages in memory are the same with both, so a debug build of a C++ program can share one with a release build of
+the [native library](CSHARP.md#9-one-message-with-c) of C#.
 
 With `XBUFFER_DEBUG` the program ends with a message on:
 
-- a buffer that is changed inside its own `read()`, and `load()` of bytes that lie in the target;
-- `edit()` calls that end in another order than they began: `longjmp()` out of one, or a coroutine that went on in another thread;
-- a `transact()` that leaves a map out of order, or a list that a write to an element that is gone has damaged.
+- a field of another buffer, `other[unit.name]`, and a record that was moved or copied by hand from one message into another;
+- a reference that has ended: at once if `buffer[...]` gets a field from it, and at the next calls of
+  [rule 1](#when-references-end), or when the buffer ends, if something was written through it;
+- an index that is not below the size, a position of another container, `pop_back()` of an empty list, the value of an empty
+  `XOptional`;
+- a write into the buffer of a [receiver of deltas](#change-numbers), and `load()` of bytes that lie in the target.
 
-An image from a trusted link in which a block, a flag, a final zero or the order of the keys is wrong is `damaged`: otherwise
-nobody looks at that. And three things are said once, on stderr, because they need not be a mistake: a container that takes 16
-times the limit of its buffer, for which `try_resize()` is the better call if the count came from outside, `pack()` of records with
-padding, and a call of `XWriter::write()` that saves more than 16 KB.
+An image from a trusted link in which a block, a flag or the order of the keys is wrong is `damaged`: otherwise nobody looks at
+that. And one line is written to `stderr`, once, when `pack()` writes less than a quarter of a message: a [`tidy()`](#memory) is
+missing.
 
-With AddressSanitizer in addition, references that a change has ended are reported in the line that uses them: into what a
-container gave up, to entries of a map after a key has come or gone, and all references after the `edit()` and the bytes of
-`borrow()` after the next one. For that the memory of a scope is not used again before its end (up to 64 MB), and after each
-`edit()` the message moves to another block. This takes time and memory.
+With AddressSanitizer in addition, a reference that has ended is reported in the line that uses it, also if it only reads. For all
+this every call of rule 1 moves the message to other memory, and what was given up is kept for a while: blocks up to 256 KB,
+and the last two memories of each buffer. This takes time and memory.
 
 ## What does not compile
 
@@ -434,45 +487,22 @@ their own `alignas`; records that contain themselves; `std::array<T, 0>`; paddin
 padding or with fields that are no keys; an `XSpare` that is not a direct field of a record; default values that are not
 constants; a version of a record that breaks a rule of [Evolution](#evolution); a fixed message with containers.
 
-## Hooks
+For its use: a copy of a record with containers, of a buffer or of a sender; `push_back()` of a record with containers; a text or
+an optional that is changed without its buffer; every change of a constant buffer, of a view, and of what `buffer[...]` gives
+for them; an index as a position; a view of a temporary; a write in a transaction that was not named, and a function of a
+transaction that does not return `bool`. The compiler warns about an `XStatus` or an `XTaken` that nobody looks at.
 
-What the core offers to extensions, in `image.hpp`, `type.hpp`, `format.hpp` and `walk.hpp`, all in the namespace
-`xbuffer::image`:
+## Inside the library
 
-| Hook | Used by |
-| --- | --- |
-| `Type`, `Field`, `Message` and `type_of<T>()`: the description, a constant in C++ | reflection fills it; big endian, C#, fixed messages, the handshake, evolution, debuggers read it |
-| `EVOLVES_FROM<T>`: which fields the fingerprint covers | evolution |
-| `buffer_of()`, `bytes_of()`, `lay_out()`, `open_image()`, `open_same_image()`, `image_written()`: the image, to read and to write | delta, big endian |
-| `message_of()`, `fingerprint_of()`: which message a buffer holds | delta, C# |
-| `change_of()`: the same number means the same bytes; every change gives a new one, unique in the process | delta |
-| `load()`, `prepare()`, `commit()`, `clear()`, `reserve()`, `copy()`, `pack_into()` without a C++ type | C#; `copy()` also big endian |
-| `begin()`, `end()`, `give_up()`: a scope without a C++ function around it, with a `Held` for one that can be put back. `EndReport` says which old bytes the core wrote at the end, and whether it laid the content out again | transactions, delta, C# |
-| `place_of()`, `compact_size()` | transactions |
-| `Head`, `State`, `Room`, `Header`, signposts and free blocks in `format.hpp`; `inspect_header()`, `inspect_head()` in `walk.hpp` | big endian |
-| `inspect_flag()`, `inspect_gap()` in `walk.hpp` | fixed messages |
-| `Edit`, `Transaction`, `DeltaSender`, `DeltaReceiver`: the calls without the type of the message | the headers themselves, C# |
+Everything in `xbuffer::image` can change with any release. The extensions, C# and Python are built on these parts of it, which
+[DESIGN.md](DESIGN.md) describes:
 
-The containers have no hook that runs on a write.
-
-A program whose types the C++ compiler never sees, as a client in C#, describes them at run time. `ext/untyped.hpp` makes from
-a `Type` the tables that the compiler makes from a C++ type: `make_type()` for each type, `make_message()` for a message. With
-such a table a `Buffer` is packed, copied, laid out and compared by the same functions as any other; `load()` and `commit()` with
-a `Care` say how much of a message is looked at. `ext/untyped_content.hpp` changes the containers. It follows the templates in
-`content.hpp`, `vector.hpp` and `map.hpp` step by step, and `tests/public/test_untyped.cpp` holds the two against each other:
-**whoever changes when a container grows, gives back or gets signposts changes it in both places**.
-
-A scope with a `Held` can be put back:
-
-- Until `end()` the core writes no byte that was in the message before, except in the containers that the caller changes: their
-  heads, their elements, and the 8 bytes with the capacity in front of the elements. The caller keeps a copy of what it is going
-  to change, puts it back, and calls `give_up()`: then every byte, the free blocks and the number of the last change are as they
-  were.
-- What the scope gives up stays as it is until `end()`. So such a scope needs more memory than an `edit()`.
-- If the content is in pieces at the end, it is laid out in another block. Without memory for that `end()` returns `no_memory`,
-  the scope stays open, and the caller has to put it back.
-- `edit()`, `borrow()`, `load()` and all other calls that change the buffer return `busy` as long as it is open.
-
-`open_image()` gives the memory for a message of a known size. Whoever writes it, the header too, calls `image_written()`, and
-says there whether the header has the flag `CLEAN`: a marked type without it is laid out again before it is sent. For a message
-that keeps its size `open_same_image()` does it without a check, and `image_written()` is only needed if the header changed.
+| Part | Where | Used by |
+| --- | --- | --- |
+| `Type`, `Field`, `Message` and `type_of<T>()`: the description of a type, a constant in C++ | `type.hpp` | reflection fills it; C#, Python, fixed messages, the handshake and evolution read it |
+| `EVOLVES_FROM<T>`: which fields the fingerprint covers | `type.hpp` | evolution |
+| `Table`: where the containers of a type are, for the functions that work without the C++ type | `layout.hpp`, `ext/untyped.hpp` | the core itself, C#, Python |
+| `Space`: the object behind an `XBuffer`, which all languages in one process share | `space.hpp` | C#, Python, `XShared` |
+| `Watcher`: who has to hear of changes | `space.hpp` | transactions, checks |
+| `hold()`, `keep()`, `go_back()`: a state to go back to; `change_of()`, `base_of()`: the [change numbers](#change-numbers); `open_image()` | `ext/changes.hpp` | transactions, deltas |
+| `Transaction`, `DeltaSender`, `DeltaReceiver`: the calls without the type of the message | the extensions | C# |

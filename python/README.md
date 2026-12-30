@@ -100,7 +100,7 @@ use `resize()` and then the array.
 
 ## 5. When views end
 
-The rule is that of C++ ([docs/DESIGN.md](../docs/DESIGN.md#when-references-end)):
+The rule is that of C++ ([docs/API.md](../docs/API.md#when-references-end)):
 
 1. **A call for the whole message ends all views**: `borrow`, `tidy`, `clear`, `reserve`, `copy_from`, `load`, `prepare`,
    `commit` and `close`. `pack` does not. Take them from `root` again.
@@ -152,7 +152,8 @@ Python in the process of a C++ program, or a C++ library in Python, can work on 
 ## 8. Errors, checks and speed
 
 - Wrong use raises what Python raises for its own types: `IndexError`, `KeyError`, `TypeError`, `OverflowError`; `ReferenceError`
-  for a view that has ended, `ValueError` for a buffer that is closed, `BufferError` for memory that is in use.
+  for a view that has ended, `ValueError` for a buffer that is closed, `BufferError` for memory that is in use, `RuntimeError` in
+  a loop over a list or a map that has changed.
 - The memory is given back when the buffer, its views and its arrays are gone, or with `close()` or `with`.
 - `python -X dev` or `xbuffer.enable_checks()` finds views that have ended by rule 2, also when C++ has ended them. Do not
   measure with it.

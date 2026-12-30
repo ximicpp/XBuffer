@@ -38,12 +38,12 @@ if(MINGW AND XBUFFER_TOP_LEVEL)
 endif()
 if(XBUFFER_BUILD_TESTS)
     enable_testing()
-    # The other tests still use the library of v3/native. They come back into the build with their part of
-    # the plan in docs/DESIGN.md.
+    # tests/debugger, with contrib/debugger, is still that of v3/native.
     add_subdirectory(tests/api)
     add_subdirectory(tests/format)
     add_subdirectory(tests/public)
     add_subdirectory(tests/extensions)
+    add_subdirectory(tests/package)
     add_subdirectory(csharp/tests)
     add_subdirectory(python/tests)
 endif()

@@ -2,7 +2,17 @@
 
 Published numbers, how they were measured, and their limits. Compression is never timed; "zstd" is the size after zstd at level 3.
 
-Times are from an Apple M4 (macOS 27.2, Apple clang 21 `-O3`), one process at a time, begun when the machine was at least 85% idle.
+**All numbers on this page are those of the version on [`v3/native`](https://github.com/ximicpp/XBuffer/tree/v3/native).** The one
+on this branch has another format and other code, and has not been measured against other libraries on this machine. What is known
+of its speed is relative to 2.x and to `v3/native`, on x86-64 in the cloud:
+
+- [the core](DESIGN.md#11-speed), operation by operation, and C#;
+- [servers](DESIGN.md#in-a-server): messages that are passed on, the game server of the demo, and the strategy game server below.
+  There this version takes at most 0.95 of the time of the faster of zpp::bits and cista in all cells but one: to check and read
+  the order of a player, some 40 ns, takes 1.16 of it with GCC and 0.92 with Clang.
+
+Times are from an Apple M4 (macOS 27.2, Apple clang 21 `-O3`), one process at a time, begun when the machine was at least 85%
+idle.
 
 ## A character
 
@@ -86,13 +96,13 @@ without its check, in each cell:
 | The client receives | The same: 0.45, 0.68, 0.58, 0.87 and 0.67 |
 | The server receives orders, with the bounds check | 0.85 |
 
-XBuffer is faster in all 15 cells. The distance is smallest where a client applies what changed in its view in peace, a few numbers
-in a large object. Two steps that are not among the cells are slower: a client takes 1.66 times as long as with zpp::bits to send an
-order, a new message of about 120 bytes, and 1.07 times as long as with cista to apply a change in peace to data that is not in its
-caches.
+XBuffer is faster in all 15 cells. The distance is smallest where a client applies what changed in its view in peace, a few
+numbers in a large object. Two steps that are not among the cells are slower: a client takes 1.66 times as long as with zpp::bits
+to send an order, a new message of about 120 bytes, and 1.07 times as long as with cista to apply a change in peace to data that
+is not in its caches.
 
-**Memory**: the whole run as one process on Linux x86-64 takes 569 MiB with glibc and 573 with jemalloc, 1.01 and 1.07 times as much
-as with the most frugal library, Protocol Buffers.
+**Memory**: the whole run as one process on Linux x86-64 takes 569 MiB with glibc and 573 with jemalloc, 1.01 and 1.07 times as
+much as with the most frugal library, Protocol Buffers.
 
 ## Limits of these numbers
 

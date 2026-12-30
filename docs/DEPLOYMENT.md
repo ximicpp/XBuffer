@@ -30,7 +30,7 @@ What to decide and check before XBuffer runs between your servers and clients. H
 | | Guaranteed | Not guaranteed |
 | --- | --- | --- |
 | `load()`, `commit()` on `XLink::untrusted` | The message is one that `pack()` could have written: nothing is outside it, nothing overlaps, keys ascend, and there is nothing in it but content | Who sent it, that nobody changed a value on the way, that a value makes sense |
-| `view()` on `XLink::untrusted` | Everything that can be read lies inside the message, and reading all of it takes time in proportion to its size | The above, and the order of keys and that two lists do not share bytes |
+| `view()` on `XLink::untrusted` | Everything that can be read lies inside the message, and reading all of it takes time in proportion to its size | The above, the order of keys, that two lists do not share bytes, and that others take [what is copied from it](API.md#receiving) |
 | Everything on `XLink::trusted` | The message has the right type and size | Everything else: **whoever can write such a message can make the program read and write anywhere** |
 
 After any check an enum can hold any number, a string any bytes, a `float` a NaN. Treat them as the arguments of a request from
@@ -42,8 +42,8 @@ only your own programs write. Apply deltas there only: they have no other check.
 ## What players can find in a message
 
 An `XBUFFER_CLIENT_MESSAGE` contains nothing but its content, in every form: removed elements and shortened texts are zeroed at
-once, and its records have no padding. Other messages can still have removed content in an image and in deltas, and padding
-in every form.
+once, and its records have no padding. In an image and in the deltas of any other message there can be removed content and
+whatever the program had in that memory before, and in every form the padding of its records.
 
 What came from one player and goes to another was loaded over `XLink::untrusted`, so there is nothing hidden in it that the
 sender could have put there, except in an `XSpare`, whose bytes nobody looks at.
@@ -57,7 +57,7 @@ sender could have put there, except in an `XSpare`, whose bytes nobody looks at.
 | A client | What it can hold |
 
 The limit is what keeps a message of a few hundred bytes from taking a lot of memory. A buffer's own limit is for the program:
-`edit()` reports when an object has outgrown it, and `transact()` refuses the change.
+the call that sends or stores an object reports that it has outgrown it, and `transact()` refuses the change.
 
 Without memory a growing container ends the program ([the order of attempts](API.md#memory)). A server that has to survive this
 frees something in `set_memory_handler()`, and bounds what a player can add to an object with the limit of its buffer or

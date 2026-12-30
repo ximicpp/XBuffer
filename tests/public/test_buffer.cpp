@@ -1,4 +1,4 @@
-// What every call does in every state of a buffer: the table "States" of docs/DESIGN.md, one case for each cell. Then the
+// What every call does in every state of a buffer: the table "States" of docs/API.md, one case for each cell. Then the
 // limits, moving, when references end, and the sizes a buffer tells. What ends the program is in test_ends_program.cpp, and what
 // happens inside transact() in tests/extensions.
 #include "heap.hpp"
