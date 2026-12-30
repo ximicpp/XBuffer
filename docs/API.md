@@ -243,10 +243,10 @@ The first check that fails decides the result:
 `load()` copies, so its bytes can start anywhere. An untrusted message is checked as a whole before the target changes.
 
 A `view()` on an untrusted link takes messages that `load()` refuses. It checks that every block lies in the message, that all
-blocks together are not larger than the message, that texts end with a zero, and that `bool` and the flag of an `XOptional` are 0
-or 1. So whatever it takes can be read completely, in a time that depends on the size of the message alone. But two lists can
-share their bytes, and in a map whose keys do not ascend `find()` can miss a key that is there. Use `load()` for a message that is
-kept or passed on.
+blocks together are not larger than the message, that a container without a block is as `pack()` writes it, that texts end with a
+zero, and that `bool` and the flag of an `XOptional` are 0 or 1. So whatever it takes can be read completely, or copied into a
+buffer, in a time that depends on the size of the message alone. But two lists can share their bytes, and in a map whose keys do
+not ascend `find()` can miss a key that is there. Use `load()` for a message that is kept or passed on.
 
 Not checked are the values of enums, the bytes in an `XSpare`, and whether text is UTF-8 or contains zeros.
 

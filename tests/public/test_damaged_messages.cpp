@@ -1,7 +1,7 @@
 // The untrusted link against the checker of tests/format, which shares no code with the library: both take the same
 // messages and refuse the same ones with the same code, a refused message changes nothing, and what is taken packs to the
 // same bytes again. view() only makes sure that the content can be read: it takes every message that load() takes, and
-// what it takes besides can be read to its end and searched.
+// what it takes besides can be read to its end, searched, and copied into a buffer.
 //
 //   test_damaged_messages [SEED [MESSAGES]]     best with the address and undefined behaviour sanitizers
 #include "../format/random_messages.hpp"
@@ -61,6 +61,11 @@ std::string packed(const lib::XBuffer<Message>& buffer) {
 }
 
 template <class Message>
+checker::Value content_in(const lib::XBuffer<Message>& buffer) {
+    return buffer.read([](const Message& message) { return test::content_of(message); });
+}
+
+template <class Message>
 class Test {
 public:
     explicit Test(std::uint64_t seed) : mRandom(seed) {
@@ -99,7 +104,7 @@ private:
         const Bytes bytes(test::from_wire<Message>(message));
         lib::XBuffer<Message> buffer;
         EXPECT(UNTRUSTED.load(buffer, bytes));
-        EXPECT(buffer.read([](const Message& unit) { return test::content_of(unit); }) == content);
+        EXPECT(content_in(buffer) == content);
         EXPECT(packed(buffer) == message);
         const auto view = UNTRUSTED.template view<Message>(bytes);
         EXPECT(view && test::content_of(*view) == content);
@@ -171,6 +176,12 @@ private:
         if (expected.verdict == Verdict::ok) {
             EXPECT(content == expected.content);
         }
+        // Into new blocks, and into those that the messages before have left.
+        lib::XBuffer<Message> made;
+        for (lib::XBuffer<Message>* const to : {&made, &mCopy}) {
+            EXPECT(to->edit([&](Message& unit) { unit = *view; }));
+            EXPECT(content_in(*to) == content);
+        }
         // Keys in the wrong order may not be found, but nobody looks for them outside the message.
         for (const auto& item : view->bag) {
             EXPECT(view->bag.contains(item.first) || expected.verdict != Verdict::ok);
@@ -187,6 +198,7 @@ private:
 
     Random mRandom;
     lib::XBuffer<Message> mTarget;
+    lib::XBuffer<Message> mCopy;
     std::string mBefore;
     std::map<Verdict, int> mCounts;
     int mViews[2] = {};  // taken by view(): damaged ones, and those without a fault
@@ -216,6 +228,53 @@ void one_block_for_many_strings() {
     EXPECT((status ? UNTRUSTED.template view<Message>(Bytes(message)).status().code() : status.code()) == lib::XErrc::damaged);
 }
 
+// A string without a block, with every value in its first byte that says so, and one more byte that is wrong: view() takes only
+// those that load() takes. A copy of another one would keep its size and lead out of the buffer.
+template <class Message>
+void strings_without_a_block() {
+    const auto fill = [](Message& unit, std::string_view name) {
+        unit.name = name;
+        auto& item = unit.items.emplace_back();
+        item.name = name;
+        item.marks.push_back(1);
+    };
+    lib::XBuffer<Message> target;  // which has blocks for all of them
+    EXPECT(target.edit([&](Message& unit) { fill(unit, "a name that needs a block"); }));
+    int taken = 0;
+    for (const std::string_view name : {"", "a", "1234567", "12345678", "1234567890", "a name that needs a block"}) {
+        lib::XBuffer<Message> buffer;
+        EXPECT(buffer.edit([&](Message& unit) { fill(unit, name); }));
+        const std::string message = packed(buffer);
+        const Bytes bytes(test::from_wire<Message>(message));
+        const auto whole = UNTRUSTED.template view<Message>(bytes);
+        REQUIRE(whole);
+        for (const auto* const string : {&whole->name, &whole->items[0].name}) {
+            const auto head = static_cast<std::size_t>(reinterpret_cast<const std::byte*>(string) - lib::XBytes(bytes).data());
+            for (int change = 0; change != 128 * 12 * 3; ++change) {
+                const std::size_t at = static_cast<std::size_t>(change / 3 % 12);
+                std::string damaged = message;
+                damaged[head + at] = "\0\1\x80"[change % 3];
+                damaged[head] = static_cast<char>(change / 36 * 2);
+                test::gWhere = "\"" + std::string(name) + "\", change " + std::to_string(change);
+                if (!test::from_wire<Message>(UNTRUSTED, damaged)) {
+                    continue;
+                }
+                const Bytes given(damaged);
+                const auto view = UNTRUSTED.template view<Message>(given);
+                const lib::XErrc code = UNTRUSTED.load(buffer, given).code();
+                EXPECT(view.status().code() == code || name.size() > 10);  // load() also refuses a block of no string
+                if (view) {
+                    EXPECT(target.edit([&](Message& unit) { unit = *view; }));
+                    EXPECT(content_in(target) == test::content_of(*view));
+                    ++taken;
+                }
+            }
+        }
+    }
+    test::gWhere.clear();
+    EXPECT(taken > 1000);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -225,5 +284,7 @@ int main(int argc, char** argv) {
     Test<game::Unit<game::Marked>>(seed).run(messages);
     one_block_for_many_strings<game::Unit<game::Lib>>();
     one_block_for_many_strings<game::Unit<game::Marked>>();
+    strings_without_a_block<game::Unit<game::Lib>>();
+    strings_without_a_block<game::Unit<game::Marked>>();
     return test::finish("test_damaged_messages");
 }
